@@ -234,8 +234,11 @@ test("gives up on what takes too long, the response and its body", async () => {
     assert.rejects(sendOn("own, limited", "/endless"), new RegExp(late)),
     assert.rejects(sendOn("own, limited", "/parts"), new RegExp(late)),
     // The slowest of several doesn't take the bodies of the others along. Their time begins when they are all there.
-    sendOn("several, limited", "/slow,/parts,/endless").then(async (response) => {
-      assert.equal(await response.text(), [late, "one two", `its body: ${late}`].join("\n"));
+    // The bodies of many are read ahead, and what there is of one by then must not pass for all of it.
+    ...[1, 8].map(async (many) => {
+      const response = await sendOn("several, limited", `/slow,${"/parts,".repeat(many)}/endless`);
+      const whole = Array(many).fill("one two");
+      assert.equal(await response.text(), [late, ...whole, `its body: ${late}`].join("\n"));
     }),
   ]);
   assert.ok(performance.now() - started < 4000);

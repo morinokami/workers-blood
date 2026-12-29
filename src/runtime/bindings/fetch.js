@@ -50,20 +50,22 @@ export const fetching = {
    */
   async sendAll(event, target, timeout, cf, redirect, ...requests) {
     const fetcher = fetcherOf(target);
+    const ahead = new ReadAhead(requests.length);
     const results = await Promise.allSettled(
       requests.map(async (request) => {
         const sent = await sendInTime(event, fetcher, timeout, { cf, redirect }, request);
         sent.limit.stop();
-        return sent;
+        return { ...sent, body: ahead.bodyOf(sent.response) };
       }),
     );
+    ahead.stop();
     return results.flatMap((result) => {
       if (result.status === "rejected") return [false, ...describeError(result.reason)];
-      const { response, limit } = result.value;
+      const { response, limit, body } = result.value;
       limit.release();
       // The program gets the bodies only now, when the slowest server has answered.
       if (!response.webSocket) limit.start();
-      return [true, ...describeResponse(response)];
+      return [true, ...describeResponse(response, body)];
     });
   },
 
@@ -179,6 +181,88 @@ class Limit {
         new DOMException("The operation was aborted due to timeout", "TimeoutError"),
       ),
     );
+  }
+}
+
+/**
+ * How many responses can be open without anybody reading them. On 2026-12-30, Cloudflare allowed eight at a time, but its
+ * documentation only grants six connections.
+ */
+const MOST_OPEN = 6;
+
+/** How many bytes one call reads ahead at most: half of the memory that a Worker has. */
+const MOST_AHEAD = 64 * 1024 * 1024;
+
+/**
+ * Reads bodies into memory while the program can't, because it still waits for other responses. An event can only have so
+ * many responses open from servers on Cloudflare's network, and every further request waits. A response is open until all
+ * of its body is there, and the rest of a large body doesn't come before somebody reads the beginning. So the program would
+ * wait for the other responses, and they for the program.
+ */
+class ReadAhead {
+  /** How many are open or still to come. One that fails stays among them, which only makes this read more. */
+  #open;
+  #left = MOST_AHEAD;
+  /** @type {(ReadableStreamDefaultReader<Uint8Array> | ReadableStreamBYOBReader)[]} */
+  #readers = [];
+
+  /** @param {number} responses */
+  constructor(responses) {
+    this.#open = responses;
+  }
+
+  /**
+   * Returns what has the body of a response that is there now, as if nobody had read any of it.
+   * @param {Response} response
+   */
+  bodyOf(response) {
+    const { body, webSocket } = response;
+    if (!body && !webSocket) this.#close();
+    if (!body || this.#open <= MOST_OPEN) return response;
+    const [whole, copy] = body.tee();
+    // When this fails, so does the other half, and there the program finds out.
+    this.#read(copy).catch(() => this.#close());
+    return whole;
+  }
+
+  /** What is left of the bodies comes when the program reads it. */
+  stop() {
+    this.#left = 0;
+    for (const reader of this.#readers) reader.cancel().catch(() => {});
+  }
+
+  #close() {
+    this.#open -= 1;
+    if (this.#open === MOST_OPEN) this.stop();
+  }
+
+  /** @param {ReadableStream<Uint8Array>} stream */
+  async #read(stream) {
+    const reader = readerOf(stream);
+    this.#readers.push(reader);
+    // `tee` gives no more than this at a time.
+    /** @type {Uint8Array} */
+    let space = new Uint8Array(16_384);
+    while (this.#left > 0) {
+      const { done, value } = await reader.read(space);
+      if (done) return this.#close();
+      this.#left -= value.length;
+      space = new Uint8Array(value.buffer);
+    }
+    await reader.cancel();
+  }
+}
+
+/**
+ * A reader that fills what it is given takes half the time, but not every stream that JavaScript made has one. The other
+ * kind brings its own.
+ * @param {ReadableStream<Uint8Array>} stream
+ */
+function readerOf(stream) {
+  try {
+    return stream.getReader({ mode: "byob" });
+  } catch {
+    return stream.getReader();
   }
 }
 

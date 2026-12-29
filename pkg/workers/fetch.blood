@@ -73,8 +73,9 @@ pub fn fetch(request: Request, options: FetchOptions = .{}) -> Response needs { 
     Fetch.fetch(.Internet, request, options)?
 }
 
-/// Sends several requests at once, and waits for all of the responses, which come in the same order.
-/// Cloudflare opens at most six connections at a time, and lets the others wait.
+/// Sends several requests at once, and waits for all of the responses, which come in the same order. Cloudflare only lets
+/// a few of them be open at a time, each until all of its body is there. When there are more than six, this therefore
+/// reads the first bodies into memory while it waits for the others, up to 64 MB in all.
 pub fn fetch_all(requests: [Request], options: FetchOptions = .{}) -> Vec<Result<Response, Error>> needs { Fetch } {
     Fetch.fetch_all(.Internet, requests, options)
 }

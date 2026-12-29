@@ -34,7 +34,9 @@ export const stream = {
 
   /** @param {BodySource} source */
   read(source) {
-    return (source instanceof ReadableStream ? new Response(source) : source).arrayBuffer();
+    if (!(source instanceof ReadableStream)) return source.arrayBuffer();
+    // Of a body that broke off, workerd returns what `tee` has kept as if that were all. Through a pipe, it fails instead.
+    return new Response(source.pipeThrough(new IdentityTransformStream())).arrayBuffer();
   },
 
   /** @param {BodySource} source */

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
 import { afterEach, test, vi } from "vite-plus/test";
 import { fetching } from "../../src/runtime/bindings/fetch.js";
 import { Event } from "../../src/runtime/event.js";
@@ -106,6 +107,116 @@ test("has no time limit for a WebSocket that is open", async () => {
     signals.map(({ aborted }) => aborted),
     [false, false],
   );
+});
+
+/**
+ * Sends requests to servers on Cloudflare's network. Eight responses can be open there, and the next one comes when the
+ * body of one of them has ended, which it only does when somebody reads it. Returns the bodies that Blood gets.
+ * @param {number} count
+ * @param {(i: number) => Iterator<unknown> | AsyncIterator<unknown> | Promise<void> | void} partsOf the parts of a body,
+ *   or nothing for a response without one, which can take its time
+ * @returns {Promise<any[]>}
+ */
+async function sendAll(count, partsOf) {
+  let open = 0;
+  /** @type {(() => void)[]} */
+  const waiting = [];
+  const close = () => {
+    open -= 1;
+    for (const goOn of waiting.splice(0)) goOn();
+  };
+  const fetcher = /** @type {any} */ ({
+    async fetch(/** @type {Request} */ { url }) {
+      while (open === 8) await /** @type {Promise<void>} */ (new Promise((r) => waiting.push(r)));
+      open += 1;
+      const parts = await partsOf(Number(new URL(url).pathname.slice(1)));
+      if (!parts) {
+        close();
+        return new Response(null, { status: 204 });
+      }
+      const pull = async (/** @type {ReadableStreamDefaultController} */ controller) => {
+        try {
+          const { done, value } = await parts.next();
+          if (!done) return controller.enqueue(new TextEncoder().encode(String(value)));
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+        close();
+      };
+      return new Response(new ReadableStream({ pull }, { highWaterMark: 0 }));
+    },
+  });
+  const event = new Event("fetch", { owner: "", env: {}, ctx: {} });
+  /** @type {[boolean, string, string, string[], null][]} */
+  const requests = [];
+  for (let i = 0; i < count; i++)
+    requests.push([false, "GET", `https://example.com/${i}`, [], null]);
+  const sent = await fetching.sendAll(event, fetcher, undefined, undefined, undefined, ...requests);
+  // Four for each: `true`, the status, how many headers there are, which is none, and the body.
+  assert.equal(sent.length, 4 * count);
+  return sent.filter((_, i) => i % 4 === 3);
+}
+
+/** @param {any} body */
+const textOf = (body) => (body instanceof ReadableStream ? new Response(body) : body).text();
+
+test(
+  "reads bodies ahead, because other responses don't come before that",
+  { timeout: 5000 },
+  async () => {
+    const bodies = await sendAll(30, (i) => {
+      if (i === 8) return;
+      return (async function* () {
+        yield `${i} is `;
+        // Up to seven that never end leave room for the others.
+        if (i < 7) await new Promise(() => {});
+        if (i === 7) throw new Error("it broke off");
+        yield "whole";
+      })();
+    });
+    for (const [i, body] of bodies.slice(0, 7).entries()) {
+      const { value } = await body.getReader().read();
+      assert.equal(new TextDecoder().decode(value), `${i} is `);
+    }
+    await assert.rejects(textOf(bodies[7]), /it broke off/);
+    assert.equal(bodies[8], undefined);
+    const texts = await Promise.all(bodies.slice(9).map(textOf));
+    assert.deepEqual(
+      texts,
+      texts.map((_, i) => `${i + 9} is whole`),
+    );
+  },
+);
+
+test("reads no more ahead than it has to", async () => {
+  const megabyte = "x".repeat(1024 * 1024);
+  /**
+   * How many megabytes of an endless body get read while others take their time.
+   * @param {number} count
+   * @param {number} slow
+   */
+  const readAhead = async (count, slow) => {
+    let read = 0;
+    await sendAll(count, (i) => {
+      if (i > 0) return i <= slow ? setTimeout(200) : undefined;
+      return (function* () {
+        for (;;) {
+          read += 1;
+          yield megabyte;
+        }
+      })();
+    });
+    const atOnce = read;
+    await setTimeout(50);
+    assert.equal(read, atOnce);
+    return read;
+  };
+  assert.equal(await readAhead(6, 5), 0);
+  // It ends when no more than six are left, or when it has read 64 MB.
+  const [few, many] = await Promise.all([readAhead(20, 5), readAhead(8, 7)]);
+  assert.ok(few < 20, `read ${few} MB`);
+  assert.ok(many >= 64 && many < 70, `read ${many} MB`);
 });
 
 test("lets go of a response that Cloudflare drops", async () => {
