@@ -1,0 +1,336 @@
+namespace workers
+
+/// A request method. `Other` holds one that isn't listed, the way the client spelled it.
+@derive(Eq)
+pub enum Method {
+    Get
+    Head
+    Post
+    Put
+    Patch
+    Delete
+    Options
+    Other(str)
+}
+
+impl std.Show for Method {
+    fn show(m: Self, mut s: str) { s.push(m.name()) }
+}
+
+pub fn Method.name(m: Method) -> view str {
+    match m {
+        .Get => "GET"
+        .Head => "HEAD"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Options => "OPTIONS"
+        .Other(name) => name
+    }
+}
+
+/// The method `name` spells. Methods are case-sensitive: `get` is `.Other("get")`.
+pub fn Method.from_name(name: str) -> Method {
+    match name {
+        "GET" => .Get
+        "HEAD" => .Head
+        "POST" => .Post
+        "PUT" => .Put
+        "PATCH" => .Patch
+        "DELETE" => .Delete
+        "OPTIONS" => .Options
+        _ => .Other(copy_of(name))
+    }
+}
+
+/// Header names and values in the order they were added. Names are lowercase, and looking one up
+/// ignores its case.
+///
+/// JavaScript refuses a name or a value that HTTP doesn't allow, such as one with a line break in
+/// it, when the message is sent. So a header can't smuggle another one in.
+@derive(Eq, Show)
+pub struct Headers { priv entries: Vec<(str, str)> = [] }
+
+pub fn Headers.new() -> Headers { Headers {} }
+
+/// Headers whose names are in lower case already. This doesn't copy them, as `Headers.from_pairs` does.
+priv fn headers_of(move entries: Vec<(str, str)>) -> Headers { Headers { entries } }
+
+pub fn Headers.from_pairs(pairs: [(str, str)]) -> Headers {
+    let h = Headers.new()
+    for i in 0..pairs.len() { h.append(pairs[i].0, pairs[i].1) }
+    h
+}
+
+pub fn Headers.len(h: Headers) -> u64 { h.entries.len() }
+
+pub fn Headers.is_empty(h: Headers) -> bool { h.entries.is_empty() }
+
+/// Every name and value.
+pub fn Headers.entries(h: Headers) -> [(str, str)] { h.entries.view_of() }
+
+pub fn Headers.contains(h: Headers, name: str) -> bool { h.get(name) is .Some(_) }
+
+/// The first value of `name`. When a request or a fetched response has a header more than once, that is
+/// all its values, joined with `, `. Only `set-cookie` stays apart, and `get_all` has every one of those.
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    for entry in h.entries {
+        if std.text.eq_ignore_ascii_case(entry.0, name) { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
+/// Every value of `name`.
+pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
+    [entry.1.clone() for entry in h.entries if std.text.eq_ignore_ascii_case(entry.0, name)]
+}
+
+/// Adds a header, next to the ones that have the same name.
+pub fn Headers.append(mut h: Headers, name: str, value: str) {
+    // To the compiler, the name in lower case is still a part of `name`.
+    h.entries.push((copy_of(std.text.ascii_lower_str(name)), copy_of(value)))
+}
+
+/// Adds a header in place of the ones that have the same name.
+pub fn Headers.set(mut h: Headers, name: str, value: str) {
+    h.remove(name)
+    h.append(name, value)
+}
+
+pub fn Headers.remove(mut h: Headers, name: str) {
+    h.entries.retain { entry => !std.text.eq_ignore_ascii_case(entry.0, name) }
+}
+
+/// What a request or a response carries.
+@derive(Eq, Show)
+pub enum Body {
+    Empty
+    Text(str)
+    Bytes(Vec<u8>)
+    /// A body that JavaScript holds, such as the one of the request that is being handled. It can be
+    /// read once, or passed on without being copied.
+    Stream(Stream)
+    /// The response went out already, through `workers.send`, `workers.stream` or a WebSocket.
+    Sent
+}
+
+/// The whole body as text. Bytes that aren't UTF-8 become U+FFFD.
+pub fn Body.text(b: Body) -> str needs { Streams } fails { Error } {
+    match b {
+        .Text(text) => text.clone()
+        .Bytes(bytes) => std.text.from_utf8_lossy(bytes)
+        .Stream(stream) => text_from(Streams.read(stream)?)
+        .Empty => ""
+        .Sent => fail went_out()
+    }
+}
+
+/// The whole body.
+pub fn Body.bytes(b: Body) -> Vec<u8> needs { Streams } fails { Error } {
+    match b {
+        .Text(text) => std.bytes.of_str(text)
+        .Bytes(bytes) => bytes.clone()
+        .Stream(stream) => Streams.read(stream)?
+        .Empty => []
+        .Sent => fail went_out()
+    }
+}
+
+/// The value that the body is as JSON. For the body of a request that a client sent, use `Request.json`.
+pub fn Body.json<T: std.Json>(b: Body) -> T needs { Streams } fails { Error } { decode_json<T>("the body", b.bytes()?)? }
+
+/// The value `bytes` spells in JSON. `what` says in the error where they are from.
+priv fn decode_json<T: std.Json>(what: str, bytes: [u8]) -> T fails { Error } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail bad_json("$what isn't UTF-8") }
+    std.json.decode<T>(text) catch { e => fail bad_json("$what isn't the expected JSON: ${e.format()}") }
+}
+
+priv fn bad_json(move message: str) -> Error { Error { name: "BadJson", message } }
+
+/// Hands the body to `each`, one piece after another, as it arrives.
+pub fn Body.each_chunk(b: Body, each: [u8] -> () fails E) needs { Streams } fails { Error, E } {
+    match b {
+        .Text(text) => each(text)?
+        .Bytes(bytes) => each(bytes)?
+        .Stream(stream) => {
+            errdefer Streams.cancel(stream)
+            while Streams.next(stream)? is .Some(chunk) { each(chunk)? }
+        }
+        .Empty => {}
+        .Sent => fail went_out()
+    }
+}
+
+/// Gives up on a body that nobody is going to read. Without this, the answer to a `workers.fetch` stays in memory until
+/// the event is over, and a handler that serves a WebSocket can go on for hours.
+pub fn Body.cancel(b: Body) needs { Streams } { if b is .Stream(stream) { Streams.cancel(stream) } }
+
+/// Why a `.Sent` body can't be read or stored.
+priv fn went_out() -> Error { Error { message: "the body went out already: `body.tee()` makes two of one" } }
+
+/// An HTTP request: the one a handler answers, or one to send with `workers.fetch`.
+@derive(Eq, Show)
+pub struct Request {
+    pub method: Method = .Get
+    /// The whole URL, such as `https://example.com/notes?page=2`.
+    pub url: str
+    pub headers: Headers = Headers.new()
+    pub body: Body = .Empty
+    /// Whether a client sent this request to the Worker, or it was made of such a one:
+    /// `workers.Request { url, ..req.clone() }`. Whoever sends it on then also sends on what Cloudflare knows about the
+    /// client, for `workers.cf_properties`, and hands the client a redirect rather than following it.
+    pub is_incoming: bool = false
+}
+
+pub fn Request.new(method: Method, url: str, move body: Body = .Empty) -> Request {
+    Request { method: method.clone(), url: copy_of(url), body }
+}
+
+pub fn Request.get(url: str) -> Request { Request.new(.Get, url) }
+
+/// A POST request. A form or JSON goes into it with a function of its own:
+/// `workers.fetch(workers.Request.post(url).with_json(order))?`.
+pub fn Request.post(url: str, move body: Body = .Empty) -> Request { Request.new(.Post, url, body) }
+
+pub fn Request.put(url: str, move body: Body = .Empty) -> Request { Request.new(.Put, url, body) }
+
+pub fn Request.patch(url: str, move body: Body = .Empty) -> Request { Request.new(.Patch, url, body) }
+
+pub fn Request.delete(url: str) -> Request { Request.new(.Delete, url) }
+
+/// Sets a header, in place of the ones that have the same name.
+pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
+    r.headers.set(name, value)
+    r
+}
+
+/// Puts `value` in the body as JSON.
+pub fn Request.with_json<T: std.Json>(move r: Request, value: T) -> Request {
+    r.headers.set("content-type", "application/json")
+    r.body = .Text(std.json.encode(value))
+    r
+}
+
+/// The whole body as text. Bytes that aren't UTF-8 become U+FFFD.
+pub fn Request.text(r: Request) -> str needs { Streams } fails { Error } { r.body.text()? }
+
+/// The whole body.
+pub fn Request.bytes(r: Request) -> Vec<u8> needs { Streams } fails { Error } { r.body.bytes()? }
+
+/// The value that the body is as JSON. One that isn't the expected JSON fails with status 400, which is what the client
+/// gets for sending it unless the handler catches the failure.
+pub fn Request.json<T: std.Json>(r: Request) -> T needs { Streams } fails { Error } {
+    let bytes = r.body.bytes()?
+    decode_json<T>("the body", bytes) catch { e => fail Error { status: 400, ..e } }
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> { r.headers.get(name) }
+
+/// Where the path starts and where it ends in `url`. A URL without a host is all path.
+priv fn path_span(url: str) -> (u64, u64) {
+    let start: u64 = 0
+    // Only what is before the path can be a scheme: `/go/https://example.com` has none.
+    let scheme = std.text.find_byte_from(url, 0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    if url[scheme..].starts_with("://") {
+        start = std.text.find_byte_from(url, scheme + 3, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+    }
+    let end = std.text.find_byte_from(url, start, { b => b == '?' || b == '#' }) ?? url.len()
+    (start, end)
+}
+
+/// The path of the URL, such as `/notes`, still percent-encoded.
+pub fn Request.path(r: Request) -> view str {
+    let (start, end) = path_span(r.url)
+    if start == end { "/" } else { r.url[start..end] }
+}
+
+/// What follows the `?` of the URL, still encoded.
+pub fn Request.query_string(r: Request) -> view str {
+    let (_, start) = path_span(r.url)
+    if start == r.url.len() || r.url.byte(start) != '?' { return "" }
+    let end = std.text.find_byte_from(r.url, start, { b => b == '#' }) ?? r.url.len()
+    r.url[start + 1..end]
+}
+
+/// The first value of the query parameter `name`, decoded: `new year` for `?tag=new%20year`.
+pub fn Request.query(r: Request, name: str) -> Option<str> {
+    let query = r.query_string()
+    let at: u64 = 0
+    while next_field(query, mut at) is .Some((key, value)) {
+        if key == name { return .Some(value) }
+    }
+    .None
+}
+
+/// Every query parameter in order, decoded.
+pub fn Request.query_pairs(r: Request) -> Vec<(str, str)> { form_pairs(r.query_string()) }
+
+/// An HTTP response: the answer of a handler, or what `workers.fetch` got.
+@derive(Eq, Show)
+pub struct Response {
+    pub status: u16 = 200
+    pub headers: Headers = Headers.new()
+    pub body: Body = .Empty
+}
+
+/// What goes with the content of a response: `Response.text("no such note\n", status: 404)`.
+@derive(Copy)
+pub struct Response.Options {
+    pub status: u16 = 200
+}
+
+priv fn response(content_type: str, move body: Body, options: Response.Options) -> Response {
+    let headers = Headers.new()
+    headers.append("content-type", content_type)
+    Response { status: options.status, headers, body }
+}
+
+priv const TEXT_PLAIN: str = "text/plain;charset=UTF-8"
+
+pub fn Response.text(text: str, options: Response.Options = .{}) -> Response {
+    response(TEXT_PLAIN, .Text(text.clone()), options)
+}
+
+pub fn Response.html(html: str, options: Response.Options = .{}) -> Response {
+    response("text/html;charset=UTF-8", .Text(html.clone()), options)
+}
+
+/// A list that stands in the call needs its type: `Response.json<Vec<str>>(["a", "b"])`.
+pub fn Response.json<T: std.Json>(value: T, options: Response.Options = .{}) -> Response {
+    response("application/json", .Text(std.json.encode(value)), options)
+}
+
+pub fn Response.bytes(move bytes: Vec<u8>, content_type: str, options: Response.Options = .{}) -> Response {
+    response(content_type, .Bytes(bytes), options)
+}
+
+/// A response without a body, such as `Response.empty(204)`.
+pub fn Response.empty(status: u16) -> Response { Response { status } }
+
+/// Sends the client to `location`: with 302 to look there this time, and with 301 from now on.
+pub fn Response.redirect(location: str, status: u16 = 302) -> Response {
+    Response.empty(status).with_header("location", location)
+}
+
+pub fn Response.with_status(move r: Response, status: u16) -> Response {
+    r.status = status
+    r
+}
+
+/// Sets a header, in place of the ones that have the same name.
+pub fn Response.with_header(move r: Response, name: str, value: str) -> Response {
+    r.headers.set(name, value)
+    r
+}
+
+/// Adds a header next to the ones that have the same name.
+pub fn Response.with_added_header(move r: Response, name: str, value: str) -> Response {
+    r.headers.append(name, value)
+    r
+}
+
+pub fn Response.header(r: Response, name: str) -> Option<str> { r.headers.get(name) }
+
+/// Whether the status says that the request succeeded.
+pub fn Response.is_ok(r: Response) -> bool { r.status >= 200 && r.status < 300 }

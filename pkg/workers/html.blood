@@ -1,0 +1,122 @@
+namespace workers
+
+/// Answers with a page, and lets `change` see and change some of its elements on the way to the client:
+///
+///     workers.rewrite_html(workers.fetch(req)?, ["title", "a[href]"]) { element =>
+///         match element.selector {
+///             "title" => element.append(.Text(" (a copy)"))
+///             _ => element.set_attribute("rel", "nofollow")
+///         }
+///     }?
+///
+/// `change` gets every element that one of the CSS `selectors` finds, one after another, while the page arrives. An
+/// element that two of them find comes twice. What `change` puts into the page doesn't come to it, and what is in an
+/// element that it removes still does. The page waits for `change`, which can look something up meanwhile.
+///
+/// The page always goes to the client, so this only works in `on_fetch`. The answer begins before the first element,
+/// with the status and the headers of `page`. When `change` fails, it breaks off, so that the client can tell that the
+/// page isn't whole. The handler returns what this returns, and it is too late to set a header on that.
+///
+/// Any body is read as HTML, so look at its `content-type` first when it could be a script or an image.
+///
+/// This is Cloudflare's `HTMLRewriter`, and there is none in a test. What `change` does to an element can be tested
+/// with `workers.Element.new`.
+pub fn rewrite_html(move page: Response, selectors: [str], change: (mut Element) -> () fails E) -> Response needs { Js } fails { Error, E } {
+    // The page gets another length on its way.
+    page.headers.remove("content-length")
+    let head = args().ref(EVENT).int(page.status.to_i64()).headers(page.headers).body(page.body).texts(selectors)
+    let started = call_host("html.rewrite", head, payload_of(page.body))?
+    let turns = started.ref()
+    errdefer { let _ = try turns.call("fail", [.text("the handler failed")]) }
+    loop {
+        let r = call_host("html.next", args().ref(turns))?
+        if r.is_null() { break }
+        let element = Element { selector: r.text(), tag_name: r.text(), attributes: .from_pairs(r.pairs()) }
+        change(mut element)?
+        tell_host("html.change", args().ref(turns).text(element.tag_name).values(element.changes))?
+    }
+    page.body = .Sent
+    page
+}
+
+/// An element of a page that `workers.rewrite_html` is changing.
+///
+/// Pages can leave out the end tags of some elements, such as `</li>` and `</body>`. Then Cloudflare treats the next
+/// end tag that it finds, such as `</ul>`, as the end of the element: `append` puts something in front of that tag, and
+/// `remove` removes everything up to it, with the tag. Of several such elements in a row, only the first gets its
+/// `append` or `after`. If there is no end tag at all, both are lost.
+@derive(Eq, Show)
+pub struct Element {
+    /// The one of the selectors that found the element.
+    pub selector: str
+    /// The name of its tag, in lower case. Another one can be assigned to it: `element.tag_name = "h2"`.
+    pub tag_name: str
+    // Their names don't have a case, like those of headers.
+    priv attributes: Headers
+    /// The methods of Cloudflare's `Element` to call, each with its arguments.
+    priv changes: Vec<Js.Value> = []
+}
+
+/// Something to put into a page.
+pub enum Element.Content {
+    /// Shows up in the page as it is, whatever is in it. This is the one for text that somebody else wrote, but not
+    /// inside a `<script>` or a `<style>`, where browsers read it as code.
+    Text(str)
+    /// Becomes a part of the page, with all elements and scripts in it.
+    Html(str)
+}
+
+/// An element for a test:
+///
+///     let link = workers.Element.new("a[href]", "a", [("href", "https://example.com/")])
+///     mark(mut link)
+///     assert link.attribute("rel") == .Some("nofollow")
+///
+/// Two elements are equal when they were made alike, and the same was done to them.
+pub fn Element.new(selector: str, tag_name: str, attributes: [(str, str)] = []) -> Element {
+    Element { selector: copy_of(selector), tag_name: copy_of(tag_name), attributes: .from_pairs(attributes) }
+}
+
+/// The value of an attribute, spelled as in the page: the `&` in a link is often an `&amp;`.
+pub fn Element.attribute(e: Element, name: str) -> Option<str> { e.attributes.get(name) }
+
+/// Sets an attribute, in the same spelling. A `"` in the value becomes `&quot;`, so that it can't end the attribute.
+pub fn Element.set_attribute(mut e: Element, name: str, value: str) {
+    e.attributes.set(name, value)
+    e.changes.push(.List([.text("setAttribute"), .text(name), .text(value)]))
+}
+
+pub fn Element.remove_attribute(mut e: Element, name: str) {
+    e.attributes.remove(name)
+    e.changes.push(.List([.text("removeAttribute"), .text(name)]))
+}
+
+/// Puts something in front of the element.
+pub fn Element.before(mut e: Element, move content: Element.Content) { e.insert("before", content) }
+
+/// Puts something right behind the element, and in front of what an earlier call put there.
+pub fn Element.after(mut e: Element, move content: Element.Content) { e.insert("after", content) }
+
+/// Puts something in front of everything that is in the element.
+pub fn Element.prepend(mut e: Element, move content: Element.Content) { e.insert("prepend", content) }
+
+/// Puts something behind everything that is in the element.
+pub fn Element.append(mut e: Element, move content: Element.Content) { e.insert("append", content) }
+
+/// Puts something in the place of everything that is in the element.
+pub fn Element.set_inner_content(mut e: Element, move content: Element.Content) { e.insert("setInnerContent", content) }
+
+/// Puts something in the place of the element.
+pub fn Element.replace(mut e: Element, move content: Element.Content) { e.insert("replace", content) }
+
+/// Removes the element with everything that is in it.
+pub fn Element.remove(mut e: Element) { e.changes.push(.List([.text("remove")])) }
+
+/// Removes the tags of the element. What is between them stays in the page.
+pub fn Element.remove_and_keep_content(mut e: Element) { e.changes.push(.List([.text("removeAndKeepContent")])) }
+
+priv fn Element.insert(mut e: Element, move method: str, move content: Element.Content) {
+    let is_html = content is .Html(_)
+    let text = match move content { .Text(text) | .Html(text) => text }
+    e.changes.push(.List([.Text(method), .Text(text), .Object([("html", .bool(is_html))])]))
+}

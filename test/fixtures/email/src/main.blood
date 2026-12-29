@@ -1,0 +1,100 @@
+/// Sends mail and takes mail, as the path or the address says, for `test/workerd/email.test.js`.
+namespace email_fixture
+
+const KEPT: workers.Kv.Namespace = workers.kv("KEPT")
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => answer(req) }
+        workers.on_email { message => try decide(message) }
+    }
+}
+
+fn answer(req: workers.Request) -> workers.Response needs { workers.Live } {
+    match try send(req) {
+        .Ok(id) => .text(id)
+        .Err(e) => .text("$e", status: 400)
+    }
+}
+
+/// Sends a mail that has what the path says, and returns its ID.
+fn send(req: workers.Request) -> str needs { workers.Live } fails { workers.Error } {
+    let binding = workers.email(req.query("binding") ?? "MAIL")
+    match req.path() {
+        "/simple" => binding.send(
+            from: .new("shop@example.com"),
+            to: [.new(req.query("to") ?? "ada@example.com")],
+            subject: req.query("subject") ?? "Hi",
+            text: .Some("Hello"),
+        )?
+        "/full" => binding.send(full())?
+        "/nobody" => binding.send(from: .new("shop@example.com"), subject: "Hi", text: .Some("Hello"))?
+        "/header" => binding.send(
+            from: .new("shop@example.com"),
+            to: [.new("ada@example.com")],
+            subject: "Hi",
+            text: .Some("Hello"),
+            headers: .from_pairs([("X-Order", "7\r\nBcc: eve@example.com")]),
+        )?
+        path => binding.send(from: .new(path), to: [.new(path)], subject: path.to_owned(), html: .Some("<p>Hello"))?
+    }
+}
+
+fn full() -> workers.Email.Outgoing {
+    .{
+        from: .{ email: "shop@example.com", name: .Some("The \"Bücher\" shop") },
+        to: [.new("ada@example.com"), .{ email: "grace@example.com", name: .Some("Grace") }],
+        cc: [.new("cc@example.com")],
+        bcc: [.new("bcc@example.com")],
+        reply_to: .Some(.new("help@example.com")),
+        subject: "Fünf Bücher 📚",
+        text: .Some("Hello\n"),
+        html: .Some("<p>Hello <img src=\"cid:logo\">"),
+        attachments: files(),
+        headers: .from_pairs([("X-Order", "7 ü"), ("List-Unsubscribe", "<https://example.com>")]),
+    }
+}
+
+fn files() -> Vec<workers.Email.Attachment> {
+    [
+        .{ filename: "order.bin", type: "application/octet-stream", content: [0, 255, 10] },
+        .{ filename: "logo.svg", type: "image/svg+xml", content: std.bytes.of_str("<svg/>"), content_id: .Some("logo") },
+    ]
+}
+
+/// Does what the address of the mail says.
+fn decide(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    match message.to {
+        "facts@example.com" => KEPT.put("facts", "${message.from} ${message.to} ${message.size} ${message.headers}")?
+        "text@example.com" => {
+            KEPT.put("text", message.raw.text()?)?
+            KEPT.put("text again", "${try message.raw.text()}")?
+        }
+        "bytes@example.com" => KEPT.put("bytes", message.raw.bytes()?)?
+        "body@example.com" => KEPT.put_body("body", message.raw)?
+        "echo@example.com" => {
+            let request = workers.Request.post("https://mirror/", message.raw.clone())
+            KEPT.put_body("echo", workers.service_binding("MIRROR").fetch(request)?.body)?
+        }
+        "team@example.com" => {
+            message.forward("ada@example.com")?
+            message.forward("grace@example.com", .from_pairs([("X-Score", "0.1 ü")]))?
+        }
+        "bot@example.com" => {
+            let reply = try message.reply(from: .new(message.to), subject: "Hi there", text: .Some("I am a bot"))
+            if reply is .Err(e) { message.reject("no reply: $e") }
+        }
+        "shop@example.com" => {
+            let whole = full()
+            message.reply(
+                from: whole.from, reply_to: whole.reply_to, subject: whole.subject, text: whole.text, html: whole.html,
+                attachments: whole.attachments, headers: whole.headers,
+            )?
+            message.forward("team@example.com")?
+        }
+        "nothing@example.com" => {}
+        "failure@example.com" => fail workers.Error { message: "the database is down" }
+        "trap@example.com" => { assert message.size == 0 }
+        _ => message.reject("nobody is ${message.to}")
+    }
+}

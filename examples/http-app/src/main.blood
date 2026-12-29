@@ -1,0 +1,82 @@
+/// An API for notes, written with Blood's package `http`. Workers KV keeps the notes. Everybody can change them, so
+/// don't leave it on the internet like this.
+///
+///     curl http://localhost:8787/notes -d '{"text": "Buy garlic"}'
+///     curl http://localhost:8787/notes
+///
+/// The same program also runs as a server without Workers: see `server.blood`.
+namespace http_app_example
+
+@derive(std.Json, Eq, Show)
+struct Note { id: str, text: str }
+
+/// What a client sends to add a note.
+@derive(std.Json)
+struct Note.Draft { text: str }
+
+/// The API. The `derive` makes an `http.App` of it, `Notes.Http.App`, and a client, `Notes.Http.Client`.
+@derive(http.Api)
+service Notes {
+    @http.get(path: "/notes")
+    fn list() -> Vec<str> fails { StoreError }
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: str) -> Note fails { std.NotFound, StoreError }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(draft)
+    fn add(draft: Note.Draft) -> Note fails { StoreError }
+
+    @http.delete(path: "/notes/{id}")
+    fn delete(id: str) fails { StoreError }
+}
+
+/// The notes are out of reach. Clients only see the status.
+@derive(Copy, Show)
+struct StoreError {}
+
+impl http.Status for StoreError {
+    fn status(_e: Self) -> u16 { 503 }
+}
+
+const STORE: workers.Kv.Namespace = workers.kv("NOTES")
+
+layer Notes.InKv: Notes needs { workers.Kv, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn list() -> Vec<str> fails { StoreError } {
+        [key.name.clone() for key in (STORE.list() catch { e => fail store_error(e) }).keys]
+    }
+
+    fn get(id: str) -> Note fails { std.NotFound, StoreError } {
+        let note = STORE.get_json<Note>(id) catch { e => fail store_error(e) }
+        note ?? fail std.NotFound {}
+    }
+
+    fn add(draft: Note.Draft) -> Note fails { StoreError } {
+        let id = std.Uuid.v7() catch { _ => fail StoreError {} }
+        let note = Note { id: id.text(), text: draft.text.clone() }
+        STORE.put_json(note.id, note) catch { e => fail store_error(e) }
+        note
+    }
+
+    fn delete(id: str) fails { StoreError } { STORE.delete(id) catch { e => fail store_error(e) } }
+}
+
+fn store_error(e: workers.Error) -> StoreError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("KV: $e")
+    StoreError {}
+}
+
+pub fn main() {
+    provide { workers.Live, Notes.InKv, Notes.Http.App } { workers.http.on_fetch() }
+}
+
+test "a note can be added, read and deleted" {
+    provide { workers.Memory, Notes.InKv, Notes.Http.App, http.Call.Loopback } {
+        let api = Notes.Http.Client { base: "http://localhost" }
+        let note = api.add(Note.Draft { text: "Buy garlic" })?
+        assert api.get(note.id)? == note
+        assert api.list()? == [note.id.clone()]
+        api.delete(note.id)?
+        assert (try api.get(note.id)) is .Err(e) && e.status() == .Some(404)
+    }
+}

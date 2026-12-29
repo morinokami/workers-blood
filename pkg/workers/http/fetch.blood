@@ -1,0 +1,179 @@
+namespace workers.http
+
+/// Sends the requests of `http.Client` to `to`: `.Internet` is whoever the URL names, and a service binding or a
+/// Durable Object gets every request, whatever the host in its URL is.
+///
+///     provide { workers.http.Fetch(.Internet), http.Call.FromClient } {
+///         let notes = Notes.Http.Client { base: "https://notes.example.com" }
+///         notes.list()?
+///     }
+///
+/// Of the timeouts that a request has, only `total_ms` counts. Bodies in gzip and Brotli arrive decompressed;
+/// `http.Client.Decompress` takes care of the other encodings. As everywhere in `http`, redirects, cookies and
+/// retries are up to `http.Client.Redirects`, `Cookies` and `Retry`.
+pub layer Fetch(to: workers.Fetcher): http.Client needs { workers.Fetch, workers.Streams } {
+    let issuer: http.BodyMintCap = http.next_client_issuer()
+    let bodies: std.sync.Mutex<Vec<Download>> = std.sync.Mutex.new<Vec<Download>>([])
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let response = workers.Fetch.fetch(to, outgoing(req), options(req)) catch { e => fail not_sent(req, e) }
+        let slot = std.sync.Mutex.with(bodies) { mut bodies =>
+            bodies.push(download_of(req, response.body))
+            bodies.len().to_u32() - 1
+        }
+        http.OpenedResponse.new(response.status, decoded(response.headers), http.BodyHandle.mint(issuer, slot, 0))
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.parts(issuer, handle) else { fail foreign_handle() }
+        std.sync.Mutex.with(bodies) { mut bodies => next_chunk(mut bodies[slot], max_bytes)? }
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.unpack(issuer, move handle) else { fail foreign_handle() }
+        std.sync.Mutex.with(bodies) { mut bodies => cancel(mut bodies[slot]) }
+    }
+
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let at_once = if max_in_flight == 0 { http.CLIENT_DEFAULT_BATCH_MAX_IN_FLIGHT } else { max_in_flight }
+        let results: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        let start: u64 = 0
+        while start < reqs.len() {
+            // What is sent together has one timeout.
+            let timeout = reqs[start].timeout.total_ms
+            let end = start + 1
+            while end < reqs.len() && end - start < at_once && reqs[end].timeout.total_ms == timeout { end += 1 }
+            let group = reqs[start..end]
+            let responses = workers.Fetch.fetch_all(to, [outgoing(req) for req in group], options(group[0]))
+            for i in 0..group.len() { results.push(try buffered(group[i], responses[i])) }
+            start = end
+        }
+        results
+    }
+}
+
+priv fn foreign_handle() -> http.ClientError {
+    http.invalid_body_handle_error(.Get, "", "the body is from another client")
+}
+
+/// A response body on its way.
+priv struct Download {
+    method: http.Method
+    url: str
+    /// What JavaScript has of it, until that is all read.
+    stream: Option<workers.Stream>
+    /// What arrived beyond the size that was asked for.
+    rest: std.bytes.Bytes
+}
+
+priv fn download_of(req: http.ClientRequest, body: workers.Body) -> Download {
+    let rest = std.bytes.Bytes.new()
+    let stream: Option<workers.Stream> = .None
+    match body {
+        .Text(text) => rest.push_str(text)
+        .Bytes(bytes) => rest.push_bytes(bytes)
+        .Stream(source) => stream = .Some(source)
+        .Empty | .Sent => {}
+    }
+    Download { method: req.method, url: req.url.clone(), stream, rest }
+}
+
+priv fn next_chunk(mut d: Download, max_bytes: u64) -> http.ClientBodyChunk
+    needs { workers.Streams } fails { http.ClientError } {
+    while d.rest.is_empty() && d.stream is .Some(stream) {
+        let next = workers.Streams.next(stream) catch { e => fail not_read(d.method, d.url, e) }
+        match next {
+            .Some(bytes) => d.rest.push_bytes(bytes)
+            .None => d.stream = .None
+        }
+    }
+    let count = std.num.min<u64>(max_bytes, d.rest.len())
+    let data = d.rest.view_range(0, count).to_vec()
+    d.rest.consume(count)
+    http.ClientBodyChunk { data, done: d.rest.is_empty() && d.stream is .None }
+}
+
+/// Gives up on what is left.
+priv fn cancel(mut d: Download) needs { workers.Streams } {
+    if d.stream is .Some(stream) { workers.Streams.cancel(stream) }
+    d.stream = .None
+    d.rest = std.bytes.Bytes.new()
+}
+
+/// `response` with its whole body.
+priv fn buffered(req: http.ClientRequest, response: Result<workers.Response, workers.Error>) -> http.ClientResponse
+    needs { workers.Streams } fails { http.ClientError } {
+    let answer = match response {
+        .Ok(whole) => whole.clone()
+        .Err(e) => fail not_sent(req, e)
+    }
+    let headers = decoded(answer.headers)
+    let body: Vec<u8> = []
+    answer.body.each_chunk { chunk =>
+        // The size of the other bodies is left out: a Worker's memory ends before the limit for a batch does.
+        http.client_batch_append(req, answer.status, headers, 0, mut body, chunk)?
+    } catch {
+        workers.Error { name, message, .. } => fail not_read(req.method, req.url, workers.Error { name, message })
+        _ => ?
+    }
+    http.ClientResponse { status: answer.status, headers, body, method: req.method, url: req.url.clone() }
+}
+
+priv fn outgoing(req: http.ClientRequest) -> workers.Request {
+    let headers = workers.Headers.new()
+    for header in req.headers.entries() {
+        headers.append(header.name, std.text.from_utf8_lossy(header.value.view_of()))
+    }
+    if req.body.default_content_type() is .Some(content_type) && !headers.contains("content-type") {
+        headers.append("content-type", content_type)
+    }
+    let body: workers.Body = match req.body {
+        .Empty => .Empty
+        .Bytes(data) => .Bytes(data.clone())
+        .Text(data) | .Json(data) => .Text(data.clone())
+    }
+    workers.Request { method: .from_name(http.method_name(req.method)), url: req.url.clone(), headers, body }
+}
+
+priv fn options(req: http.ClientRequest) -> workers.FetchOptions {
+    let total = req.timeout.total_ms
+    workers.FetchOptions {
+        redirect: .Some(.Manual),
+        timeout: if total == 0 { .None } else { .Some(std.time.millis(total.to_i64())) },
+    }
+}
+
+priv fn incoming(headers: workers.Headers) -> http.ClientHeaders {
+    let incoming = http.ClientHeaders.new()
+    for (name, value) in headers.entries() { incoming.append(name, value) ?? () }
+    incoming
+}
+
+/// The headers of a response whose body the platform has decompressed.
+priv fn decoded(headers: workers.Headers) -> http.ClientHeaders {
+    let kept = incoming(headers)
+    if kept.get("content-encoding") is .Some("gzip" | "br") {
+        kept.remove("content-encoding")
+        kept.remove("content-length")
+    }
+    kept
+}
+
+priv fn not_sent(req: http.ClientRequest, e: workers.Error) -> http.ClientError {
+    failure(req.method, req.url, e, .Transport { detail: e.message.clone() })
+}
+
+priv fn not_read(method: http.Method, url: str, e: workers.Error) -> http.ClientError {
+    failure(method, url, e, .BodyRead { detail: e.message.clone() })
+}
+
+/// What `http` calls `e`, which is `kind` for a failure on the way.
+priv fn failure(method: http.Method, url: str, e: workers.Error, move kind: http.RequestError) -> http.ClientError {
+    let known: http.RequestError = match e.name {
+        "TimeoutError" => .Timeout { phase: .Total }
+        // JavaScript refuses the request, most likely for its URL. Sending it again wouldn't help.
+        "TypeError" => .InvalidUrl { detail: e.message.clone() }
+        _ => kind
+    }
+    http.ClientError.Request { method, url: url.clone(), kind: known }
+}

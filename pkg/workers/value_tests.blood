@@ -1,0 +1,122 @@
+namespace workers
+
+/// Values and the bytes they cross as, in both directions. `test/runtime/codec.test.js` has the same bytes.
+fn values() -> Vec<(Js.Value, str)> {
+    [
+        (.Undefined, "00")
+        (.Null, "01")
+        (.Bool(false), "02")
+        (.Bool(true), "03")
+        (.Number(1.5), "04 000000000000f83f")
+        (.Number(-0.0), "04 0000000000000080")
+        (.int(9_007_199_254_740_991), "04 ffffffffffff3f43")
+        (.int(-9_007_199_254_740_991), "04 ffffffffffff3fc3")
+        (.Number(std.f64.INFINITY), "04 000000000000f07f")
+        (.int(9_007_199_254_740_992), "05 0000000000002000")
+        (.int(std.i64.MAX), "05 ffffffffffffff7f")
+        (.int(std.i64.MIN), "05 0000000000000080")
+        (.Text(""), "06 00000000")
+        (.Text("a\0é😀"), "06 08000000 6100c3a9f09f9880")
+        (.Text("\u{feff}x"), "06 04000000 efbbbf78")
+        (.Text("a text that isn't short, ü"), "06 1b000000 612074657874207468617420 69736e2774 2073686f72742c20 c3bc")
+        (.Bytes([]), "07 00000000")
+        (.Bytes([0, 128, 255]), "07 03000000 0080ff")
+        (.timestamp(std.time.Timestamp { ns: 1_500_000_000 }), "08 0000000000709740")
+        (.List([]), "09 00000000")
+        (.List([.Null, .List([.Bool(true)])]), "09 02000000 01 09 01000000 03")
+        (.Object([]), "0a 00000000")
+        (.Object([("a", .Text("b")), ("", .Object([]))]), "0a 02000000 01000000 61 06 01000000 62 00000000 0a 00000000")
+        (.Object([("__proto__", .Null)]), "0a 01000000 09000000 5f5f70726f746f5f5f 01")
+        (.Ref(Js.context()), "0b 03000000")
+    ]
+}
+
+fn bytes_of(hex: str) -> Vec<u8> fails { std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = bytes.push_hex_decoded(std.text.replace(hex, " ", ""))?
+    bytes.into_vec()
+}
+
+fn encoded(value: Js.Value) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    encode_value(mut out, value)
+    out.into_vec()
+}
+
+test "puts values into the same bytes as JavaScript, and gets them out again" {
+    for (value, hex) in values() {
+        let bytes = bytes_of(hex)?
+        assert encoded(value) == bytes
+        let at: u64 = 0
+        assert decode_value(bytes, mut at) == value
+        assert at == bytes.len()
+    }
+}
+
+test "knows NaN, which equals nothing" {
+    let bytes = bytes_of("04 000000000000f87f")?
+    assert encoded(.Number(std.f64.NAN)) == bytes
+    let at: u64 = 0
+    assert decode_value(bytes, mut at).as_f64() is .Some(n) && n != n
+}
+
+test "replaces what isn't UTF-8 with the same characters as JavaScript" {
+    let cases = [
+        ("06 03000000 61ff62", "a\u{fffd}b")
+        ("06 03000000 e28278", "\u{fffd}x")
+        ("06 03000000 eda080", "\u{fffd}\u{fffd}\u{fffd}")
+        ("06 05000000 c0aff09f98", "\u{fffd}\u{fffd}\u{fffd}")
+    ]
+    for (hex, text) in cases {
+        let at: u64 = 0
+        let value = decode_value(bytes_of(hex)?, mut at)
+        assert value.as_str() == .Some(text)
+    }
+}
+
+test "writes what only Blood sends" {
+    let args = args().payload().binding("DB").json(r#"{"n":[1,null,2]}"#).ref(Js.context())
+        .stream(.from_js(workers.internal.event()))
+    let expected = bytes_of("0c 0e 02000000 4442 0d 10000000 7b226e223a5b312c6e756c6c2c325d7d 0b 03000000 0f 01000000")?
+    assert args.out.into_vec() == expected
+}
+
+test "reads the values of a list one after another" {
+    let r = reader_of(encoded(.List([
+        .Text("a"), .Number(3.0), .Bool(true), .Bytes([1]), .timestamp(std.time.Timestamp { ns: 2_000_000 }), .Number(2.0)
+        .Undefined, .Text("b"), .Null, .Number(4.0), .Ref(Js.context()), .Null, .List([.Null])
+        .Number(1.0), .Text("name"), .Text("value")
+    ])))
+    assert !r.is_null()
+    assert (r.text(), r.number(), r.bool(), r.vec()) == ("a", 3.0, true, [1])
+    let time = std.time.Timestamp { ns: 2_000_000 }
+    assert (r.timestamp(), r.timestamp()) == (time, time)
+    assert (r.option_text(), r.option_text(), r.option_int(), r.option_int()) == (.None, .Some("b"), .None, .Some(4))
+    assert (r.option_ref(), r.option_timestamp()) == (.Some(Js.context()), .None)
+    assert r.value() == .List([.Null])
+    assert r.pairs() == [("name", "value")]
+    assert reader_of([]).is_null()
+}
+
+test "rounds a time up to what the platform counts in" {
+    let cases: Vec<(u64, f64, f64)> = [(0, 0.0, 0.0), (1, 1.0, 1.0), (1_000_000, 1.0, 1.0), (1_000_000_001, 1001.0, 2.0), (60_000_000_000, 60_000.0, 60.0)]
+    for (ns, ms, seconds) in cases {
+        let d = std.time.nanos(ns)
+        assert (ms_of(d), seconds_of(d)) == (ms, seconds)
+    }
+}
+
+test "tells integers from other numbers" {
+    let ints = [Js.Value.Number(3.0).as_i64(), Js.Value.Number(3.5).as_i64(), Js.Value.Text("3").as_i64()]
+    assert ints == [.Some(3), .None, .None]
+    for n in [0i64, -1, 9_007_199_254_740_993, std.i64.MAX, std.i64.MIN] { assert Js.Value.int(n).as_i64() == .Some(n) }
+    for x in [std.f64.NAN, std.f64.INFINITY, 1e300, 9_223_372_036_854_775_808.0] { assert Js.Value.Number(x).as_i64() == .None }
+}
+
+test "says where in the world a Durable Object should be" {
+    let rooms = durable_objects("ROOMS")
+    let by_name = args().fetcher(rooms.get_by_name("a", location_hint: .Some("weur")))
+    assert by_name.out.into_vec() == bytes_of("09 04000000 0e 05000000 524f4f4d53 06 04000000 6e616d65 06 01000000 61 06 04000000 77657572")?
+    let by_id = args().fetcher(rooms.get_by_id("b", location_hint: .Some("weur")))
+    assert by_id.out.into_vec() == bytes_of("09 04000000 0e 05000000 524f4f4d53 06 02000000 6964 06 01000000 62 06 04000000 77657572")?
+}

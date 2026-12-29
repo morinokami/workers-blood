@@ -1,0 +1,105 @@
+# Workers KV
+
+[Workers KV](https://developers.cloudflare.com/kv/) keeps values by key, and is quick to read from anywhere in the world. A write can take a minute or longer to
+show everywhere, and a key accepts one write a second. For something that many people change at once, use a [Durable Object](classes.md#durable-objects).
+
+In `cloudflare.config.ts`, `env` gives a namespace a name, and `workers.kv` finds it by that name:
+
+```ts
+env: { NOTES: bindings.kv() },
+```
+
+```blood
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+@derive(std.Json, Eq, Show)
+struct Note { title: str, done: bool = false }
+
+fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
+    let note = NOTES.get_json<Note>(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" }
+    let finished = Note { done: true, ..note }
+    NOTES.put_json(id, finished)?
+    finished
+}
+```
+
+| Function                                         | What it does                                                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `get(key)`, `get_bytes(key)`, `get_json<T>(key)` | Reads a value as text, as bytes, or decoded from JSON. `.None` when there is none                 |
+| `put(key, value)`, `put_json(key, value)`        | Stores text or bytes, or something as JSON                                                        |
+| `get_body(key)`, `put_body(key, body)`           | The same for bodies. They don't pass through your program, and can have the 25 MiB that KV allows |
+| `get_with_metadata(key)`                         | The value with the [metadata](#listing) that was stored next to it                                |
+| `delete(key)`                                    | Deletes a key                                                                                     |
+| `list(…)`                                        | The keys, at most 1000 at a time                                                                  |
+
+`put` takes options for how long the value lasts:
+
+```blood
+fn log_in(token: str, user: str) needs { workers.Kv } fails { workers.Error } {
+    SESSIONS.put(token, user, ttl: .Some(std.time.seconds(12 * 60 * 60)))?
+}
+```
+
+Large values go to the client straight from KV:
+
+```blood
+fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+    match NOTES.get_body(req.path())? {
+        .Some(body) => workers.Response { body }.with_header("content-type", "image/png")
+        .None => .empty(404)
+    }
+}
+```
+
+## Listing
+
+`list` returns the keys in order, and a cursor when there are more. A key can have metadata, such as `.text(title)`, or `.json(info)` for anything with `@derive(std.Json)`. It
+comes with the list, which saves reading every value:
+
+```blood
+fn add(id: str, note: Note) needs { workers.Kv } fails { workers.Error } {
+    NOTES.put_json(id, note, metadata: .text(note.title))?
+}
+
+/// The title of every note, from the metadata alone.
+fn titles() -> Vec<str> needs { workers.Kv } fails { workers.Error } {
+    let titles: Vec<str> = []
+    let cursor: Option<str> = .None
+    loop {
+        let page = NOTES.list(prefix: "note:", cursor: cursor)?
+        for key in page.keys { titles.push(key.metadata_json<str>()? ?? "untitled") }
+        if page.cursor is .None { return titles }
+        cursor = page.cursor.clone()
+    }
+}
+```
+
+Every `put` replaces the metadata too, and one without `metadata` removes it. So this list calls a note `untitled` after `finish` from above. What `get_with_metadata` and `list`
+return as metadata is JSON. To store it again as it is, there is `.Json(…)`:
+
+```blood
+/// Gives a note another ID. Its metadata goes along, but a `ttl` doesn't: only `list` tells when a key expires.
+fn move_to(id: str, new_id: str) needs { workers.Kv } fails { workers.Error } {
+    let note = NOTES.get_with_metadata(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" }
+    NOTES.put(new_id, note.value, metadata: .Json(note.metadata ?? "null"))?
+    NOTES.delete(id)?
+}
+```
+
+On Cloudflare, `list` can be up to a minute behind. When this was measured, a new key was missing for 20 to 40 seconds, while `get` in the same place found it
+at once. `cf dev` and `blood test` list it right away. A list that always has to be right belongs in [D1](sql.md) or a [Durable Object](storage.md).
+
+## Good to know
+
+- The first deployment creates the namespace on Cloudflare. For one that is there already, name its ID: `bindings.kv({ id: "…" })`.
+- `npx cf kv keys put tea --body hello --namespace-id NOTES --local` stores something on your computer, also while `cf dev` runs. The name of the binding is the ID there, unless
+  the configuration has one.
+- In the terminal where `cf dev` runs, pressing `e` opens Cloudflare's [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/), which is at
+  `http://localhost:8787/cdn-cgi/local/explorer`. It shows and changes what KV, R2 and D1 have on your computer.
+- `cache_ttl` makes reads of the same key quicker, and lets them be that much out of date: `NOTES.get(id, cache_ttl: .Some(std.time.seconds(300)))`. The least is 30 seconds, and
+  without it, Cloudflare takes 60.
+- Cloudflare remembers for that long too that a key wasn't there. Whoever asks for it before it is written, for example before the handler of a queue has stored a result, can go
+  on getting nothing for a minute. `cf dev` and `blood test` find it at once.
+- Metadata is at most 1024 bytes of JSON. It can't have an integer past 2^53, which JavaScript would round. `put` fails then. Write such an integer as text.
+- In a test, `workers.Memory` has every namespace, and each starts empty. Nothing expires there, because its clock stands still. To see what happens when a key is gone, bring a
+  clock that you can move, as in [the test of `is_stale`](r2.md#testing).

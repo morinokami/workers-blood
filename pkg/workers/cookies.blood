@@ -1,0 +1,121 @@
+namespace workers
+
+/// What a browser may do with a cookie. The defaults suit a session.
+pub struct CookieOptions {
+    /// How long the browser keeps the cookie. Without it, that is until the browser is closed.
+    pub max_age: Option<std.time.Duration> = .None
+    /// The cookie comes back with requests for this path and for the ones below it.
+    pub path: str = "/"
+    /// Shares the cookie with this host and all its subdomains. Without it, only the host that sets the cookie
+    /// gets it back.
+    pub domain: Option<str> = .None
+    /// Whether the cookie only travels over HTTPS.
+    pub secure: bool = true
+    /// Whether the cookie is hidden from the scripts in a page.
+    pub http_only: bool = true
+    pub same_site: SameSite = .Lax
+}
+
+/// Whether a cookie comes along with a request that another site started.
+@derive(Copy, Eq)
+pub enum SameSite {
+    /// Never, not even when someone follows a link.
+    Strict
+    /// Only when the browser opens the page with a GET request, such as for a link.
+    Lax
+    /// Always. Browsers take this only for a cookie that is `secure`.
+    None
+}
+
+impl std.Show for SameSite {
+    fn show(s: Self, mut out: str) {
+        out.push(match s {
+            .Strict => "Strict"
+            .Lax => "Lax"
+            .None => "None"
+        })
+    }
+}
+
+/// Gives the browser a cookie. The value can be any text, and `Request.cookie` gets it back as it was:
+///
+///     workers.Response.redirect("/").with_cookie("session", token, max_age: .Some(std.time.seconds(3600)))
+///
+/// A `max_age` of zero deletes the cookie, if `path` and `domain` are the ones that it was set with. Browsers ignore a
+/// cookie when its name and its encoded value have more than 4096 bytes together.
+///
+/// The name is a token such as `session_id`. The path starts with `/`, neither it nor the domain can hold a `;`, and
+/// `SameSite.None` goes with `secure`. Anything else is a mistake in the program, and stops it.
+pub fn Response.with_cookie(move r: Response, name: str, value: str, options: CookieOptions = .{}) -> Response
+    requires is_cookie(name, options) {
+    let cookie = "$name="
+    std.enc.push_percent(mut cookie, value, .Component)
+    cookie.push("; Path=${options.path}; SameSite=${options.same_site}")
+    if options.domain is .Some(domain) { cookie.push("; Domain=$domain") }
+    // Rounded up, because zero would delete the cookie.
+    if options.max_age is .Some(d) { cookie.push("; Max-Age=${(d.ns + 999_999_999) / 1_000_000_000}") }
+    if options.secure { cookie.push("; Secure") }
+    if options.http_only { cookie.push("; HttpOnly") }
+    r.with_added_header("set-cookie", cookie)
+}
+
+/// Whether the header of such a cookie says what it should, and nothing else. Without `Secure`, browsers would ignore
+/// a cookie with `SameSite=None`.
+priv fn is_cookie(name: str, options: CookieOptions) -> bool {
+    let domain_fits = match options.domain {
+        .Some(domain) => fits_attribute(domain)
+        .None => true
+    }
+    let path_fits = options.path.starts_with("/") && fits_attribute(options.path)
+    is_token(name) && path_fits && domain_fits && (options.secure || options.same_site != .None)
+}
+
+/// Whether `text` is what HTTP calls a token.
+priv fn is_token(text: str) -> bool {
+    let bytes: [u8] = text
+    for b in bytes {
+        let allowed = match b {
+            '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true
+            _ => std.text.is_ascii_alnum(b)
+        }
+        if !allowed { return false }
+    }
+    bytes.len() > 0
+}
+
+/// Whether `text` can be the value of an attribute without ending it.
+priv fn fits_attribute(text: str) -> bool {
+    let bytes: [u8] = text
+    for b in bytes {
+        if b < ' ' || b > '~' || b == ';' { return false }
+    }
+    true
+}
+
+/// The first cookie called `name`, decoded. A client can send whatever it likes, so this is no proof of anything
+/// unless the value is hard to guess.
+pub fn Request.cookie(r: Request, name: str) -> Option<str> {
+    for cookie in r.cookies() {
+        if cookie.0 == name { return .Some(cookie.1.clone()) }
+    }
+    .None
+}
+
+/// Every cookie that came with the request, by name and value, decoded.
+pub fn Request.cookies(r: Request) -> Vec<(str, str)> {
+    let header = r.header("cookie") ?? ""
+    let cookies: Vec<(str, str)> = []
+    for field in std.text.split(header, ";") {
+        if std.text.find_byte_from(field, 0, { b => b == '=' }) is .Some(equals) {
+            cookies.push((std.text.trim(field[..equals]), cookie_value(field[equals + 1..])))
+        }
+    }
+    cookies
+}
+
+priv fn cookie_value(raw: str) -> str {
+    let value = std.text.trim(raw)
+    // Some servers put quotes around it.
+    let quoted = value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"")
+    if quoted { decoded(value[1..value.len() - 1]) } else { decoded(value) }
+}

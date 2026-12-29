@@ -1,0 +1,75 @@
+namespace workers.sql
+
+/// What the texts of the errors come to, the first one that fits. SQLite's end in the name of an error code. The
+/// others are Cloudflare's: https://developers.cloudflare.com/d1/observability/debug-d1/
+priv const MEANINGS: [(str, sql.Error); 26] = [
+    ("UNIQUE constraint failed", .UniqueViolation)
+    ("FOREIGN KEY constraint failed", .ForeignKeyViolation)
+    ("constraint failed", .Constraint)
+    ("SQLITE_CONSTRAINT", .Constraint)
+    ("SQLITE_BUSY", .Busy)
+    ("SQLITE_LOCKED", .Busy)
+    ("is overloaded", .Busy)
+    ("exceeded timeout", .Timeout)
+    ("CPU time limit", .Timeout)
+    ("SQLITE_MISMATCH", .Decode)
+    ("integer overflow", .Decode)
+    ("SQLITE_ERROR", .Usage)
+    ("SQLITE_AUTH", .Usage)
+    ("SQLITE_TOOBIG", .Usage)
+    ("SQLITE_RANGE", .Usage)
+    ("Wrong number of parameter bindings", .Usage)
+    ("only the last statement can have parameters", .Usage)
+    ("did not contain a statement", .Usage)
+    ("No SQL statements detected", .Usage)
+    ("state.storage.transaction()", .Transaction)
+    ("SQL is not enabled", .Usage)
+    ("connection lost", .Connection)
+    ("disconnected", .Connection)
+    ("Cannot resolve D1 DB", .Connection)
+    ("object to be reset", .Connection)
+    ("code was updated", .Connection)
+]
+
+/// The variant of `sql.Error` for `e`.
+priv fn meaning(e: workers.Error) -> sql.Error {
+    // A TypeError and the like: the call itself was wrong.
+    if e.name != "Error" { return .Usage }
+    for text in ["syntax error", "incomplete input", "unrecognized token"] {
+        if e.message.contains(text) { return .Syntax { at: offset(e.message) } }
+    }
+    for i in 0..MEANINGS.len() {
+        if e.message.contains(MEANINGS[i].0) { return MEANINGS[i].1 }
+    }
+    .Internal
+}
+
+/// `e` with a position in `statement`, when it has one in what was sent for it.
+priv fn in_original(move e: workers.Error, statement: str, params: [sql.Val]) -> workers.Error {
+    let (start, end) = offset_digits(e.message)
+    if start == end { return e }
+    let at = original_position(statement, params, offset(e.message))
+    workers.Error { message: "${e.message[..start]}$at${e.message[end..]}", ..e }
+}
+
+/// The number in `near "x": syntax error at offset 7: SQLITE_ERROR`, or 0.
+priv fn offset(message: str) -> u64 {
+    let (start, end) = offset_digits(message)
+    std.text.parse_u64(message[start..end]) ?? 0
+}
+
+priv fn offset_digits(message: str) -> (u64, u64) {
+    let start = (std.text.rfind(message, "at offset ") ?? return (0, 0)) + 10
+    (start, std.text.skip_bytes(message, start, { b => std.text.is_ascii_digit(b) }))
+}
+
+/// What the log says about `e`.
+priv fn reason(e: workers.Error) -> str {
+    if e.message.contains("too many SQL variables") {
+        return "${e.message} (a query can have at most 100 parameters: split it, and send the parts in a sql.batch())"
+    }
+    e.message.clone()
+}
+
+/// A mistake in how the database is used, which `meaning` takes for `sql.Error.Usage`.
+priv fn wrong(message: str) -> workers.Error { workers.Error { name: "UsageError", message: message.clone() } }

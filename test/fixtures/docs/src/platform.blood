@@ -1,0 +1,46 @@
+/// The code in `docs/platform.md`.
+namespace docs_fixture.platform
+
+@derive(std.Json)
+struct Limits { size: u64 = 100 }
+
+/// `LIMITS` of the configuration, or the usual limits when there is none.
+fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
+    match std.sys.Env.var("LIMITS") {
+        .Some(json) => std.json.decode(json)?
+        .None => .{}
+    }
+}
+
+@derive(std.Json)
+struct Rates { usd: str }
+
+fn rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env } fails { workers.Error } {
+    let .Some(key) = std.sys.Env.var("RATES_KEY") else { fail workers.Error { message: "RATES_KEY isn't set" } }
+    let request = workers.Request.get("https://api.example.com/rates").with_header("authorization", "Bearer $key")
+    workers.fetch(request)?.body.json()?
+}
+
+/// Tries three times, and waits longer each time.
+fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env, std.sys.Clock, std.Log } fails { workers.Error } {
+    for attempt in 1i64..3 {
+        let failure = match try rates() {
+            .Ok(found) => return found
+            .Err(e) => e
+        }
+        std.Log.warn("no rates", [.Int("attempt", attempt), .Str("why", failure.message)])
+        std.time.sleep(std.time.seconds(attempt))
+    }
+    rates()?
+}
+
+/// Something that nobody can guess, such as the name of a session.
+fn token() -> str needs { std.sys.Random } fails { workers.Error } {
+    let bytes = std.sys.Random.bytes(16) catch { _ => fail workers.Error { message: "there are no random bytes" } }
+    std.enc.hex_str(bytes)
+}
+
+test "has the usual limits unless the configuration says otherwise" {
+    provide { std.sys.Env.Empty } { assert limits()?.size == 100 }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LIMITS", r#"{"size":3}"#)])?) } { assert limits()?.size == 3 }
+}

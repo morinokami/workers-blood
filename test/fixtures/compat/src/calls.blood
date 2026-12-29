@@ -1,0 +1,509 @@
+/// The rest of what is public, for which `main.blood` has no use: every call with all of its options and with the types of
+/// what it returns, in functions with the shortest rows. `test/compat.test.js` names the functions and types that are
+/// missing.
+namespace compat.calls
+
+@derive(std.Json)
+struct Tea { name: str }
+
+// Requests and responses.
+
+fn requests(url: str, tea: Tea) -> Vec<workers.Request> {
+    [
+        .new(.Get, url, .Empty), .get(url), .post(url, .Empty), .put(url, .Empty), .patch(url, .Empty), .delete(url)
+        workers.Request.post(url).with_json(tea).with_header("a", "b")
+    ]
+}
+
+fn read(req: workers.Request) -> str needs { workers.Streams, workers.Platform } fails { workers.Error } {
+    let headers = req.headers.clone()
+    let _: () = headers.set("a", "1")
+    let _: () = headers.append("a", "2")
+    let _: () = headers.remove("b")
+    let _: (Option<str>, Vec<str>, u64) = (headers.get("a"), headers.get_all("a"), headers.len())
+    let _: (bool, bool, Vec<(str, str)>) = (headers.contains("a"), headers.is_empty(), headers.entries().to_vec())
+    let _: (Option<str>, Option<str>, Vec<(str, str)>) = (req.header("accept"), req.cookie("name"), req.cookies())
+    let _: (Option<str>, Vec<(str, str)>) = (req.query("page"), req.query_pairs())
+    let (body, copy): (workers.Body, workers.Body) = req.body.tee()?
+    let _: () = copy.cancel()
+    let _: () = body.each_chunk { chunk => assert !chunk.is_empty() }?
+    let _: (Vec<u8>, str, Tea) = (req.bytes()?, req.text()?, req.json<Tea>()?)
+    let _: (Vec<u8>, str, Tea) = (req.body.bytes()?, req.body.text()?, req.body.json<Tea>()?)
+    let place: Tea = workers.cf_properties<Tea>()?
+    let method: workers.Method = .from_name(req.method.name())
+    "${method.name()} ${req.path()} ${req.query_string()} ${place.name}"
+}
+
+fn form(req: workers.Request) -> bool needs { workers.Streams } fails { workers.Error } {
+    let form: workers.Form = .new()
+    for (name, value) in req.form()?.entries() { let _: () = form.append(name, value) }
+    let sent = workers.Request.post("/").with_form(form)
+    form.is_empty() || form.len() > 9 || form.contains("name") || sent.body is .Empty
+}
+
+fn pairs() -> (workers.Headers, workers.Form) { (.from_pairs([("a", "b")]), .from_pairs([("a", "b")])) }
+
+fn responses(move png: Vec<u8>, tea: Tea) -> Vec<workers.Response> {
+    let options = workers.Response.Options { status: 201 }
+    [
+        .bytes(png, "image/png", options), .text("tea", options), .html("tea", options), .json(tea, options), .empty(204)
+        workers.Response.redirect("/", 303).with_status(307).with_header("a", "b").with_added_header("a", "c")
+    ]
+}
+
+fn routes(req: workers.Request) -> workers.Response {
+    let r: workers.Router = workers.router(req)
+    let _: () = r.any("/any/*rest") { path => .text(named(path)) }
+    let _: () = r.get("/:name") { path => .text(named(path)) }
+    let _: () = r.post("/:name") { path => .text(named(path)) }
+    let _: () = r.put("/:name") { path => .text(named(path)) }
+    let _: () = r.patch("/:name") { path => .text(named(path)) }
+    let _: () = r.delete("/:name") { path => .text(named(path)) }
+    let search: workers.Method = .Other("SEARCH")
+    let _: () = r.on(search, "/:name") { path => .text(named(path)) }
+    r.finish()
+}
+
+fn named(path: workers.Router.Path) -> str { if path.contains("name") { path.get("name") } else { path.get("rest") } }
+
+/// Handlers of a program's own kind, for every answer and every outcome that the library takes.
+pub fn on_get<A: workers.Answer<workers.Response> + std.Storable>(handler: workers.Request -> A) needs { workers.Js, workers.Streams } {
+    workers.on_fetch(handler)
+}
+
+pub fn at_night<O: workers.Outcome>(handler: workers.Scheduled -> O) needs { workers.Js } { workers.on_scheduled(handler) }
+
+pub fn define(name: str) needs { workers.Js, workers.Streams } {
+    let _: () = workers.on_call(name) { call => try call.arg<Tea>(0) }
+    let _: () = workers.on_command(name) { _ => () }
+    let _: () = workers.on_queue { _ => () }
+    let _: () = workers.on_email { _ => () }
+    let _: () = workers.on_tail { _ => () }
+    let _: () = workers.define_workflow(name) { _ => () }
+    let _: () = workers.define_entrypoint(name) { entrypoint => admin(entrypoint) }
+    let _: () = workers.define_durable_object(name) { object => room(object) }
+}
+
+fn admin(entrypoint: workers.Entrypoint) needs { workers.Js, workers.Streams } {
+    let _: () = entrypoint.on_fetch { _ => workers.Response.empty(204) }
+    let _: () = entrypoint.on_call("count") { call => try call.arg<Tea>(0) }
+    let _: () = entrypoint.on_command("reset") { _ => () }
+}
+
+fn room(object: workers.DurableObject) needs { workers.Js, workers.Streams } {
+    let _: () = object.on_start() { }
+    let _: () = object.on_fetch { _ => workers.Response.empty(204) }
+    let _: () = object.on_call("count") { call => try call.arg<Tea>(0) }
+    let _: () = object.on_command("reset") { _ => () }
+    let _: () = object.on_alarm { _ => () }
+    let _: () = object.on_websocket_message { _, _ => () }
+    let _: () = object.on_websocket_close { _, _ => () }
+    let _: () = object.on_websocket_error { _, _ => () }
+}
+
+// Other servers and Workers.
+
+fn others(to: workers.Fetcher, req: workers.Request) needs { workers.Fetch, workers.WebSockets } fails { workers.Error } {
+    let options = workers.FetchOptions { timeout: .Some(std.time.seconds(5)), redirect: .Some(.Manual), cf: .Undefined }
+    let response: workers.Response = workers.fetch(req, options)?
+    let _: (u16, bool, Option<str>) = (response.status, response.is_ok(), response.header("etag"))
+    let _: Vec<Result<workers.Response, workers.Error>> = workers.fetch_all([req.clone()], options)
+    let _: workers.Response = to.fetch(req, options)?
+    let _: Vec<Result<workers.Response, workers.Error>> = to.fetch_all([req.clone()], options)
+    let _: (workers.WebSocket, workers.WebSocket) = (to.connect_websocket(req, options)?, workers.connect_websocket(req, options)?)
+}
+
+fn ring(to: workers.Fetcher) needs { workers.Fetch } fails { workers.Error } { to.command("ring", [.int(1)])? }
+
+fn redirects() -> [workers.Redirect; 3] { [.Follow, .Manual, .Error] }
+fn sites() -> [workers.SameSite; 3] { [.Strict, .Lax, .None] }
+fn ranges() -> [workers.R2.Range; 2] { [.From { offset: 0, length: .Some(1) }, .Suffix(10)] }
+fn contents() -> [workers.Element.Content; 2] { [.Text("1"), .Html("2")] }
+
+fn rewrite(move page: workers.Response) -> workers.Response needs { workers.Js } fails { workers.Error } {
+    workers.rewrite_html(page, ["a"]) { element => change(mut element) }?
+}
+
+fn change(mut element: workers.Element) {
+    if element.attribute("href") is .None { return element.remove() }
+    let _: () = element.set_attribute("a", "b")
+    let _: () = element.remove_attribute("c")
+    for content in contents() {
+        let _: () = element.before(content.clone())
+        let _: () = element.prepend(content.clone())
+        let _: () = element.append(content.clone())
+        let _: () = element.after(content.clone())
+        let _: () = if element.selector == "i" { element.set_inner_content(content.clone()) } else { element.replace(content.clone()) }
+    }
+    if element.tag_name == "b" { element.remove_and_keep_content() }
+}
+
+fn link() -> workers.Element { .new("a[href]", "a", [("href", "/")]) }
+
+// Storage.
+
+fn kv(notes: workers.Kv.Namespace, tea: Tea, body: workers.Body) needs { workers.Kv } fails { workers.Error } {
+    let get = workers.Kv.GetOptions { cache_ttl: .Some(std.time.seconds(60)) }
+    let put = workers.Kv.PutOptions { ttl: .None, expires_at: .None, metadata: .json(tea) }
+    let list = workers.Kv.ListOptions { prefix: "a", limit: .Some(10), cursor: .None }
+    let _: () = notes.put("a", "tea", put)?
+    let _: () = notes.put_json("a", tea, put)?
+    let _: () = notes.put_body("a", body, put)?
+    let _: (Option<str>, Option<Tea>) = (notes.get("a", get)?, notes.get_json<Tea>("a", get)?)
+    let _: (Option<Vec<u8>>, Option<workers.Body>) = (notes.get_bytes("a", get)?, notes.get_body("a", get)?)
+    let entry: Option<workers.Kv.Entry> = notes.get_with_metadata("a", get)?
+    if entry is .Some(entry) { let _: (str, Tea, Option<Tea>) = (entry.text(), entry.json<Tea>()?, entry.metadata_json<Tea>()?) }
+    let page: workers.Kv.Page = notes.list(list)?
+    for key in page.keys { let _: Option<Tea> = key.metadata_json<Tea>()? }
+    notes.delete("a")?
+}
+
+fn cache(pages: workers.Cache, req: workers.Request, answer: workers.Response) -> bool needs { workers.Caches } fails { workers.Error } {
+    let _: Option<workers.Response> = pages.get(req)?
+    let _: () = pages.put(req, answer)?
+    pages.delete(req)?
+}
+
+fn r2(files: workers.R2.Bucket, req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let at: Option<std.time.Timestamp> = .Some(compat.MIDNIGHT)
+    let condition = workers.R2.Condition { etag_matches: .None, etag_does_not_match: .Some("*"), uploaded_before: at, uploaded_after: at }
+    let get = workers.R2.GetOptions { range: .Some(ranges()[1]), only_if: condition.clone() }
+    let list = workers.R2.ListOptions { prefix: "a", delimiter: "/", limit: .Some(10), cursor: .None, start_after: .None, metadata: true }
+    let _: workers.R2.Object = files.put("a", .Empty, compat.metadata())?
+    let _: Option<workers.R2.Object> = files.put_if("a", .Empty, condition, compat.metadata())?
+    let _: (Option<workers.R2.Object>, Option<workers.R2.Object>) = (files.get("a", get)?, files.head("a")?)
+    let page: workers.R2.Page = files.list(list)?
+    let _: (Vec<workers.R2.Object>, Vec<str>, Option<str>) = (page.objects, page.prefixes, page.cursor)
+    let _: () = files.delete("a")?
+    let _: () = files.delete_many(["a"])?
+    let upload: workers.R2.MultipartUpload = files.create_multipart_upload("a", compat.metadata())?
+    let part: workers.R2.UploadedPart = upload.upload_part(1, .Empty)?
+    let _: (u64, str) = (part.part_number, part.etag.clone())
+    let _: workers.R2.Object = upload.complete([part])?
+    let _: () = upload.abort()?
+    files.respond(req, "${upload.key}/${upload.upload_id}")?
+}
+
+fn etag_of(object: workers.R2.Object) -> str { object.http_etag() }
+
+fn queues(orders: workers.Queue, batch: workers.Queue.Batch, tea: Tea) needs { workers.Queues } fails { workers.Error } {
+    let send = workers.Queue.SendOptions { delay: .Some(std.time.seconds(1)) }
+    let retry = workers.Queue.RetryOptions { delay: .Some(std.time.seconds(1)) }
+    let _: () = orders.send("a", send)?
+    let _: () = orders.send_bytes([1], send)?
+    let _: () = orders.send_json(tea, send)?
+    let _: () = orders.send_batch([.Text("a")], send)?
+    for message in batch.messages {
+        let _: () = if message.attempts > 3 { message.ack() } else { message.retry(retry) }
+        let _: (str, std.time.Timestamp) = (message.id.clone(), message.timestamp)
+        let _: (str, Vec<u8>, Tea) = (message.text(), message.bytes(), message.json<Tea>()?)
+    }
+    if batch.queue == "orders" { batch.ack_all() } else { batch.retry_all(retry) }
+}
+
+fn storage(tea: Tea) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    let list = workers.Storage.ListOptions { prefix: "a", start: .None, start_after: .None, end: .None, limit: .Some(10), reverse: true }
+    let _: () = workers.Storage.put("a", tea)?
+    let _: () = workers.Storage.put_bytes("b", [1])?
+    let _: (Option<Tea>, Option<Vec<u8>>) = (workers.Storage.get<Tea>("a")?, workers.Storage.get_bytes("b")?)
+    let _: (Vec<(str, Tea)>, bool) = (workers.Storage.list<Tea>(list)?, workers.Storage.delete("a")?)
+    workers.Storage.set_alarm_in(std.time.seconds(1))?
+}
+
+// Durable Objects and WebSockets.
+
+fn objects(rooms: workers.DurableObject.Namespace) -> [workers.Fetcher; 2] needs { workers.Platform } fails { workers.Error } {
+    let options = workers.DurableObject.GetOptions { location_hint: .Some("weur") }
+    let _: (str, Option<str>) = (workers.durable_object_id()?, workers.durable_object_name()?)
+    [rooms.get_by_id(rooms.new_id()?, options), rooms.get_by_name("lobby", options)]
+}
+
+fn talk(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+    workers.websocket(req, workers.WebSocket.Options { protocol: .Some("chat") }) { socket => greet(socket)? }?
+}
+
+fn greet(socket: workers.WebSocket) needs { workers.WebSockets } fails { workers.Error } {
+    let options = workers.WebSocket.ReceiveOptions { timeout: .Some(std.time.seconds(5)) }
+    let message: Option<workers.WebSocket.Message> = socket.receive(options)?
+    if message is .Some(message) { let _: () = socket.send_json(message.json<Tea>()?)? }
+    let (from, _): (workers.WebSocket, Option<workers.WebSocket.Message>) = workers.WebSocket.receive_any([socket], options)?
+    let _: () = from.send("hi")?
+    let _: () = from.send_bytes([1])?
+    let _: () = from.close(workers.WebSocket.CloseOptions { code: 1000, reason: "done" })?
+    let _: Option<workers.WebSocket.Close> = from.closed()?
+}
+
+fn join(req: workers.Request, tea: Tea) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+    let (socket, response): (workers.WebSocket, workers.Response) = workers.accept_websocket(req, workers.WebSocket.AcceptOptions { tags: ["a"] })?
+    let _: () = socket.attach(tea)?
+    let _: () = workers.set_websocket_auto_response("ping", "pong")?
+    let _: (Option<Tea>, Vec<str>) = (socket.attachment<Tea>()?, socket.tags()?)
+    let _: Vec<workers.WebSocket> = workers.websockets(workers.WebSocket.ListOptions { tag: .Some("a") })?
+    response
+}
+
+fn answered(response: workers.Response) -> workers.WebSocket needs { workers.WebSockets } fails { workers.Error } { response.websocket()? }
+
+// Workflows and mail.
+
+fn workflows(signups: workers.Workflow, tea: Tea) needs { workers.Workflows } fails { workers.Error } {
+    let _: workers.Workflow.Instance = signups.create(tea, workers.Workflow.CreateOptions { id: .Some("1") })?
+    let instance: workers.Workflow.Instance = signups.get("1")
+    let status: workers.Workflow.Instance.Status = instance.status()?
+    let _: (str, Option<Tea>) = (instance.id.clone(), status.output_json<Tea>()?)
+    let _: () = instance.send_event("paid", tea)?
+    let _: () = instance.pause()?
+    let _: () = instance.resume()?
+    let _: () = instance.restart()?
+    instance.terminate()?
+}
+
+fn wait(run: workers.Workflow.Run) -> Tea needs { workers.Workflows } fails { workers.Error } {
+    let _: () = run.sleep("a while", std.time.seconds(60))?
+    let _: () = run.sleep_until("until then", compat.MIDNIGHT)?
+    let _: () = run.command("mail") { Result<(), workers.Error>.Ok(()) }?
+    run.wait_for_event<Tea>("the money", workers.Workflow.EventOptions { type: "paid", timeout: std.time.seconds(60) })?
+}
+
+fn backoffs() -> [workers.Workflow.Backoff; 3] { [.Constant, .Linear, .Exponential] }
+
+fn give_up() -> workers.Error { .non_retryable("no") }
+
+fn pass_on(mail: workers.Email.Incoming) needs { workers.Email } fails { workers.Error } { mail.forward("bob@example.com", mail.headers)? }
+
+fn send_mail(mail: workers.Email.Binding) -> str needs { workers.Email } fails { workers.Error } { mail.send(compat.a_mail())? }
+
+// Connections and streams.
+
+fn connect() needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+    let modes: [workers.Tls; 3] = [.On, .Off, .StartTls]
+    let fd: std.os.Fd = workers.connect("example.com", 25, workers.ConnectOptions { tls: modes[2], timeout: .Some(std.time.seconds(5)) })?
+    defer std.sys.Net.close_quiet(move fd)
+    workers.start_tls(fd)?
+}
+
+fn address(db: workers.Hyperdrive) -> str needs { workers.Platform } fails { workers.Error } { db.connection_string()? }
+
+fn stream() -> workers.Response needs { workers.Streams } fails { workers.Error } {
+    workers.stream(.text(""), workers.StreamOptions { length: .Some(2) }) { out =>
+        let _: () = out.write("a")?
+        out.write_bytes([98])?
+    }?
+}
+
+fn go_on() -> workers.Response needs { workers.Streams } fails { workers.Error } { workers.send(.empty(202))? }
+
+fn compress(move stream: workers.Stream) -> workers.Stream needs { workers.Js } fails { workers.Error } {
+    let gzip: workers.Js.Ref = workers.Js.construct("CompressionStream", [.text("gzip")])?
+    workers.Stream.from_js(stream.into_js()?.call_ref("pipeThrough", [.Ref(gzip)])?)
+}
+
+// JavaScript.
+
+fn javascript(object: workers.Js.Ref) needs { workers.Js, workers.Platform } fails { workers.Error } {
+    let _: [workers.Js.Ref; 4] = [workers.Js.env("AI")?, workers.Js.global("crypto")?, workers.Js.context(), workers.Js.request()?]
+    let _: str = workers.secret("KEY")?
+    let values: Vec<workers.Js.Value> = [.text("a"), .bool(true), .number(1.5), .int(1), .timestamp(compat.MIDNIGHT), .json(1.5f64)]
+    let _: (workers.Js.Value, Tea) = (object.call("a", values)?, object.call_json<Tea>("a", values)?)
+    let _: (Vec<u8>, workers.Js.Ref) = (object.call_bytes("a", values)?, object.call_ref("a", values)?)
+    let _: (workers.Js.Value, Tea, workers.Js.Ref) = (object.get("a")?, object.get_json<Tea>("a")?, object.get_ref("a")?)
+    let _: () = object.set("a", .Null)?
+    let first: workers.Js.Promise = object.start("a", values)?
+    let _: (workers.Js.Value, Tea) = (first.wait()?, first.wait_json<Tea>()?)
+    first.ref.release()
+}
+
+fn seen(value: workers.Js.Value) -> str {
+    if value.is_nullish() { return "nothing" }
+    let _: (Option<bool>, Option<i64>, Option<f64>, Option<workers.Js.Ref>) = (value.as_bool(), value.as_i64(), value.as_f64(), value.as_ref())
+    if value.as_bytes() is .Some(bytes) { return "${bytes.len()} bytes" }
+    if value.as_list() is .Some(list) { return "${list.len()} values" }
+    if value.get("a") is .Some(entry) { return seen(entry) }
+    if value.as_str() is .Some(text) { text.to_owned() } else { "something" }
+}
+
+fn arguments(call: workers.Call) -> str needs { workers.Js } fails { workers.Error } { seen(call.arg_value(0)?) }
+
+// The other packages.
+
+@derive(sql.Row)
+struct Reading { celsius: workers.sql.Real }
+
+fn warmest() -> f64 needs { sql.Db } fails { sql.Error } {
+    let zero = workers.sql.Real { value: 0.0 }
+    let reading = sql"SELECT max(celsius) AS celsius FROM readings WHERE celsius > $zero".query_opt<Reading>()?
+    (reading ?? Reading { celsius: zero }).celsius.value
+}
+
+fn databases() -> (f64, f64) needs { workers.Js, std.Log } fails { sql.Error } {
+    (provide { workers.sql.D1("DB") } { warmest()? }, provide { workers.sql.Storage } { warmest()? })
+}
+
+fn ask(to: workers.Fetcher) -> u16 needs { workers.Fetch, workers.Streams } fails { http.ClientError } {
+    provide { workers.http.Fetch(to) } { http.Client.execute(.get("https://example.com/"))?.status }
+}
+
+fn answer(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } { workers.http.answer(req)? }
+
+fn answer_exchange(req: workers.Request) -> workers.Response
+    needs { http.Exchange, workers.Streams, workers.Fetch, std.sys.Clock } fails { workers.Error } { workers.http.answer_exchange(req)? }
+
+pub fn serve() needs { http.App, workers.Js, workers.Streams } { workers.http.on_fetch() }
+
+pub fn serve_exchange() needs { http.Exchange, workers.Js, workers.Streams, workers.Fetch, std.sys.Clock } { workers.http.on_fetch_exchange() }
+
+/// A handler for whatever layers `main` provides.
+pub fn handlers() needs { workers.Live } { workers.on_fetch { req => routes(req) } }
+
+// What programs leave out: the options of a call, and in a literal every field with a default. They break when a default
+// goes away. `Tea` has nothing but `std.Json`, texts are borrowed, and numbers and bytes have the types in which programs
+// keep them.
+
+const DEFAULT: workers.Cache = workers.cache()
+
+fn short_requests(req: workers.Request, to: workers.Fetcher, text: str, bytes: [u8]) needs { workers.Live } fails { workers.Error } {
+    let _: [workers.Request; 2] = [.patch(text), workers.Request { url: "/" }]
+    let _: [workers.Response; 3] = [.text(text), .html(text), .bytes(bytes.to_vec(), text)]
+    let _: [workers.Response; 2] = [workers.Response.redirect(text).with_header(text, text).with_cookie("a", text), workers.Response {}]
+    let _: (workers.Response, workers.Response, Tea) = (workers.fetch(req)?, to.fetch(req)?, to.call<Tea>(text)?)
+    let _: [Vec<Result<workers.Response, workers.Error>>; 2] = [workers.fetch_all([req.clone()]), to.fetch_all([req.clone()])]
+    let _: [workers.WebSocket; 2] = [workers.connect_websocket(req)?, to.connect_websocket(req)?]
+    let _: workers.Response = workers.stream(.text("")) { out => out.write_bytes(bytes)? }?
+    let _: workers.Response = workers.websocket(req) { socket => socket.send_bytes(bytes)? }?
+    let (socket, _): (workers.WebSocket, workers.Response) = workers.accept_websocket(req)?
+    let _: (Vec<workers.WebSocket>, Option<workers.WebSocket.Message>) = (workers.websockets()?, socket.receive()?)
+    let _: (workers.WebSocket, Option<workers.WebSocket.Message>) = workers.WebSocket.receive_any([socket])?
+    let _: () = socket.send(text)?
+    socket.close()?
+}
+
+fn short_storage(tea: Tea, key: str, bytes: [u8], limit: u64) needs { workers.Live } fails { workers.Error } {
+    let _: () = compat.NOTES.put(key, bytes)?
+    let _: () = compat.NOTES.put_json(key, tea)?
+    let _: () = compat.NOTES.put_body(key, .Empty)?
+    let _: (Option<Vec<u8>>, Option<Tea>) = (compat.NOTES.get_bytes(key)?, compat.NOTES.get_json<Tea>(key)?)
+    let _: (Option<workers.Body>, workers.Kv.Page) = (compat.NOTES.get_body(key)?, compat.NOTES.list(limit: .Some(limit))?)
+    let object: workers.R2.Object = compat.FILES.put(key, .Empty)?
+    let _: (Option<workers.R2.Object>, workers.R2.Page) = (compat.FILES.get(key)?, compat.FILES.list()?)
+    let _: (workers.R2.Page, workers.R2.MultipartUpload) = (compat.FILES.list(limit: .Some(limit))?, compat.FILES.create_multipart_upload(key)?)
+    let _: [Vec<(str, Tea)>; 2] = [workers.Storage.list<Tea>()?, workers.Storage.list<Tea>(limit: .Some(limit))?]
+    let _: () = workers.Storage.put(key, tea)?
+    let _: (Tea, u64) = (workers.Storage.transaction() { tea.clone() }?, object.size)
+}
+
+fn short_events(batch: workers.Queue.Batch, alarm: workers.DurableObject.Alarm, close: workers.WebSocket.Close, mail: workers.Email.Incoming) -> u64
+    needs { workers.Live } fails { workers.Error } {
+    let _: () = compat.ORDERS.send(mail.to)?
+    let _: () = compat.ORDERS.send_bytes(mail.raw.bytes()?)?
+    let _: () = batch.messages[0].retry()
+    let _: () = batch.retry_all()
+    let _: () = mail.forward(mail.to)?
+    let _: u16 = close.code
+    batch.messages[0].attempts + alarm.retry_count + mail.size
+}
+
+fn short_workflow(run: workers.Workflow.Run, name: str, retries: u64) needs { workers.Workflows } fails { workers.Error } {
+    let tea: Tea = run.params<Tea>()?
+    let again: Tea = run.do(name) { Result<Tea, workers.Error>.Ok(tea.clone()) }?
+    let _: Tea = run.do(name, retries: retries) { Result<Tea, workers.Error>.Ok(again.clone()) }?
+    let _: Tea = run.wait_for_event<Tea>(name, type: "paid")?
+    let _: [workers.Workflow.Instance; 2] = [compat.SIGNUPS.create(tea)?, compat.SIGNUPS.get(name)]
+    run.set_output(tea)?
+}
+
+fn short_objects(name: str) -> [workers.Fetcher; 2] { [compat.ROOMS.get_by_id(name), compat.ROOMS.get_by_name(name)] }
+
+fn short_javascript(object: workers.Js.Ref, name: str) needs { workers.Js } fails { workers.Error } {
+    let _: (workers.Js.Ref, workers.Js.Ref) = (workers.Js.construct(name)?, object.call_ref(name)?)
+    let _: (workers.Js.Value, Tea, Vec<u8>) = (object.call(name)?, object.call_json<Tea>(name)?, object.call_bytes(name)?)
+    let _: workers.Js.Promise = object.start(name)?
+    object.set(name, .text(name))?
+}
+
+fn short_connection(host: str, port: u16) -> std.os.Fd needs { workers.Sockets } fails { std.sys.IoError } { workers.connect(host, port)? }
+
+fn short_literals(text: str) {
+    let _ = (workers.Element.new(text, text), workers.Error { message: "no" }, workers.Email.Address { email: "a@example.com" })
+    let _ = (workers.Kv.Entry { value: [1] }, workers.Kv.Key { name: "a" }, workers.Kv.Page { keys: [] })
+    let _ = (workers.R2.Object { key: "a", size: 1, etag: "e", version: "v", uploaded: compat.MIDNIGHT }, workers.R2.Page { objects: [] })
+    let _ = (workers.R2.PutOptions {}, workers.Queue.Message { id: "1", body: .Text("a") }, workers.Scheduled { cron: "* * * * *" })
+    let _ = (workers.DurableObject.Alarm {}, workers.WebSocket.Close { code: 1000 }, workers.Workflow.Run { id: "1", payload: "1" })
+    let _ = (workers.Workflow.Instance.Status { state: .Running }, workers.Email.Incoming { from: "a@example.com", to: "b@example.com" })
+    let _ = (workers.Email.Outgoing { from: .new(text), subject: "Hi" }, workers.Email.Reply { from: .new(text), subject: "Hi" })
+    let _ = workers.Email.Attachment { filename: "a.txt", type: "text/plain", content: [97] }
+    let _ = (workers.Trace {}, workers.Trace.Exception { name: "Error", message: "no", timestamp: compat.MIDNIGHT })
+}
+
+/// What `workers.Live` and `workers.Memory` have of the standard library.
+fn standard() needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.Log } {}
+fn standard_in_live() needs { workers.Live } { standard() }
+fn standard_in_memory() needs { std.sys.Clock } { provide { workers.Memory } { standard() } }
+
+// What programs copy, compare, print and send as JSON. A new field can end that: a type with text in it never copies.
+
+fn copied<T: Copy>() {}
+fn compared<T: std.Eq + std.Show>() {}
+fn encoded<T: std.Json>() {}
+
+fn derived() {
+    copied<(workers.SameSite, workers.Redirect, workers.Tls, workers.Response.Options, workers.ConnectOptions, workers.StreamOptions)>()
+    copied<(workers.Stream, workers.WebSocket, workers.WebSocket.ReceiveOptions, workers.DurableObject.Alarm, workers.Kv.GetOptions)>()
+    copied<(workers.R2.Range, workers.Queue.SendOptions, workers.Queue.RetryOptions, workers.Js.Ref, workers.Js.Promise, workers.sql.Real)>()
+    copied<(workers.Workflow.StepOptions, workers.Workflow.Backoff, workers.Workflow.Instance.State, workers.Workflow.Instance.Action)>()
+    // A tuple of more than four has neither `Eq` nor `Show`.
+    compared<(workers.Request, workers.Response, workers.Body, workers.Headers)>()
+    compared<(workers.Form, workers.Method, workers.SameSite, workers.Router.Path)>()
+    compared<(workers.Error, workers.Fetcher, workers.Redirect, workers.Call)>()
+    compared<(workers.Entrypoint, workers.Scheduled, workers.Element, workers.Cache)>()
+    compared<(workers.Kv.Namespace, workers.Kv.Entry, workers.Kv.Page, workers.Kv.Key)>()
+    compared<(workers.R2.Bucket, workers.R2.Object, workers.R2.Metadata, workers.R2.Page)>()
+    compared<(workers.R2.Range, workers.R2.Condition, workers.R2.MultipartUpload, workers.R2.UploadedPart)>()
+    compared<(workers.Queue, workers.Queue.Batch, workers.Queue.Message, workers.Queue.Message.Body)>()
+    compared<(workers.DurableObject, workers.DurableObject.Alarm, workers.DurableObject.Namespace, workers.DurableObject.GetOptions)>()
+    compared<(workers.WebSocket, workers.WebSocket.Message, workers.WebSocket.Close, workers.Storage.Value)>()
+    compared<(workers.Workflow, workers.Workflow.Run, workers.Workflow.Backoff, workers.Workflow.Instance)>()
+    compared<(workers.Workflow.Instance.Status, workers.Workflow.Instance.State, workers.Workflow.Instance.Action)>()
+    compared<(workers.Email.Binding, workers.Email.Outgoing, workers.Email.Address, workers.Email.Attachment)>()
+    compared<(workers.Email.Incoming, workers.Email.Reply, workers.Hyperdrive, workers.Tls)>()
+    compared<(workers.Trace, workers.Trace.Log, workers.Trace.Exception, workers.sql.Real)>()
+    compared<(workers.Stream, workers.Js.Value, workers.Js.Ref, workers.Js.Promise)>()
+    encoded<workers.R2.UploadedPart>()
+    encoded<workers.sql.Real>()
+}
+
+/// How much happened in a test.
+fn told() -> u64 needs { workers.Email.TestControl, workers.Queues.TestControl, workers.Workflows.TestControl } {
+    let mails: (Vec<workers.Email.Outgoing>, Vec<workers.Email.Reply>) = (workers.Email.Memory.sent(compat.MAIL), workers.Email.Memory.replied())
+    let others: (Vec<(str, workers.Headers)>, Vec<str>) = (workers.Email.Memory.forwarded(), workers.Email.Memory.rejected())
+    let messages: (Vec<workers.Queue.Message>, Vec<str>) = (workers.Queues.Memory.sent(compat.ORDERS), workers.Queues.Memory.acked())
+    let late: Vec<Option<std.time.Duration>> = workers.Queues.Memory.delays(compat.ORDERS)
+    let again: Vec<(str, Option<std.time.Duration>)> = workers.Queues.Memory.retried()
+    let runs: Vec<workers.Workflow.Run> = workers.Workflows.Memory.created(compat.SIGNUPS)
+    mails.0.len() + mails.1.len() + others.0.len() + others.1.len() + messages.0.len() + messages.1.len() + late.len() + again.len() + runs.len()
+}
+
+test "in memory" {
+    provide {
+        workers.Js.Denied, workers.Platform.Memory, workers.Streams.Memory, workers.Fetch.Denied, workers.WebSockets.Memory, workers.Kv.Memory,
+        workers.R2.Memory, workers.Storage.Memory, workers.Queues.Memory, workers.Caches.Memory, workers.Workflows.Memory, workers.Email.Memory,
+        workers.Sockets.Denied, workers.TestRandom, std.sys.Clock.Fixed, std.Log.Null,
+    } {
+        let tea = Tea { name: "Assam" }
+        for req in requests("/any/thing", tea) { assert routes(req).body == .Text("thing") }
+        assert form(workers.Request.post("/").with_form(.from_pairs([("name", "Ada")])))?
+        kv(compat.NOTES, tea, workers.Response.json(tea).body)?
+        storage(tea)?
+        let message = workers.Queue.Message { id: "1", body: .json(tea) }
+        queues(compat.ORDERS, workers.Queue.Batch { queue: "orders", messages: [message] }, tea)?
+        workflows(compat.SIGNUPS, tea)?
+        let mail = workers.Email.Incoming { from: "ada@example.com", to: "shop@example.com", headers: .new(), size: 1, raw: .Text("Hi") }
+        pass_on(mail)?
+        mail.reject("no")
+        assert told() > 0
+        assert stream()?.body.text()? == "ab" && go_on()?.status == 202
+        let link = workers.Element.new("i", "a", [("href", "/")])
+        change(mut link)
+        assert link.attribute("a") == .Some("b") && (redirects().len(), sites().len()) == (3, 3)
+        assert (try others(.Internet, .get("https://example.com/"))) is .Err(_) && (try connect()) is .Err(_)
+    }
+}

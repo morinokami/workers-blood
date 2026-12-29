@@ -1,0 +1,53 @@
+/// A shopping list without a database: the browser keeps it, in a cookie. That has room for 4096 bytes.
+///
+///     curl -c jar -b jar -d milk http://localhost:8787/items
+///     curl -c jar -b jar -d "green tea" http://localhost:8787/items
+///     curl -c jar -b jar -X DELETE http://localhost:8787/items/green%20tea
+///     curl -c jar -b jar http://localhost:8787/items
+namespace router_example
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+    // The client can send any cookie, so one that is no list is as good as none.
+    let items: Vec<str> = std.json.decode(req.cookie("items") ?? "[]") ?? []
+
+    let r = workers.router(req)
+    r.get("/items") { _ => .json(items) }
+    r.post("/items") { _ =>
+        items.push(req.text()?)
+        save(items)
+    }?
+    r.delete("/items/:name") { path =>
+        items.retain { item => item != path.get("name") }
+        save(items)
+    }
+    r.delete("/items") { _ =>
+        workers.Response.empty(204).with_cookie("items", "", max_age: .Some(std.time.seconds(0)))
+    }
+    r.finish()
+}
+
+fn save(items: Vec<str>) -> workers.Response {
+    let month = std.time.seconds(30 * 24 * 60 * 60)
+    workers.Response.json(items).with_cookie("items", std.json.encode(items), max_age: .Some(month))
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}
+
+test "the list comes and goes with the cookie" {
+    provide { workers.Memory } {
+        let added = handle(.post("/items", .Text("milk")))?
+        assert added.body == .Text(r#"["milk"]"#)
+        let cookie = added.header("set-cookie") ?? ""
+        assert cookie == "items=%5B%22milk%22%5D; Path=/; SameSite=Lax; Max-Age=2592000; Secure; HttpOnly"
+
+        let deletion = workers.Request.delete("/items/green%20tea")
+        assert handle(deletion.with_header("cookie", r#"items=["milk","green tea"]"#))?.body == .Text(r#"["milk"]"#)
+
+        let nonsense = workers.Request.get("/items").with_header("cookie", "items=nonsense")
+        assert handle(nonsense)?.body == .Text("[]")
+    }
+}

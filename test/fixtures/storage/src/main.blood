@@ -1,0 +1,267 @@
+/// Durable Objects that use their storage in all sorts of ways, for `test/workerd/storage.test.js`.
+namespace storage_fixture
+
+@derive(std.Json, Show, Eq)
+struct Thing { name: str, small: i64, large: i64, ratio: f64, tags: Vec<str> = [], next: Option<str> = .None }
+
+fn said<T: std.Show>(result: Result<T, workers.Error>) -> str {
+    match result {
+        .Ok(value) => "$value"
+        .Err(e) => "$e"
+    }
+}
+
+/// The keys, and whether an alarm is set.
+fn look() -> str needs { workers.Storage } fails { workers.Error } {
+    let keys = [key.clone() for (key, _) in workers.Storage.list_values(.{})?]
+    "${std.text.join(keys, ", ")}${if workers.Storage.alarm()? is .Some(_) { " and an alarm" } else { "" }}"
+}
+
+/// What storage answers to all sorts of calls. The layer in memory has to answer the same.
+fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    let out: Vec<str> = []
+    out.push("missing: ${workers.Storage.get<i64>("a")?} ${workers.Storage.get_bytes("a")?}")
+    workers.Storage.put<Option<i64>>("a", .None)?
+    out.push("null: ${workers.Storage.get<Option<i64>>("a")?}")
+    out.push("deleted: ${workers.Storage.delete("a")?} ${workers.Storage.delete("a")?}")
+
+    workers.Storage.put("text", "hello")?
+    workers.Storage.put_bytes("bytes", [1, 255])?
+    workers.Storage.put_bytes("no bytes", [])?
+    out.push("bytes: ${workers.Storage.get_bytes("bytes")?} ${workers.Storage.get_bytes("no bytes")?}")
+    out.push("all: ${workers.Storage.list_values(.{})?}")
+    out.push("not a number: ${said(try workers.Storage.get<i64>("text"))}")
+    out.push("not JSON: ${said(try workers.Storage.get<str>("bytes"))}")
+    out.push("not all JSON: ${said(try workers.Storage.list<str>())}")
+    out.push("not bytes: ${said(try workers.Storage.get_bytes("text"))}")
+    workers.Storage.delete_all()?
+
+    for key in ["b/2", "é", "a", "b/10", "z", "b/1", ""] { workers.Storage.put(key, "'$key'")? }
+    let ranges: Vec<workers.Storage.ListOptions> = [
+        .{}
+        .{ prefix: "b/" }
+        .{ prefix: "c" }
+        .{ start: .Some("b/10") }
+        .{ start_after: .Some("b/10") }
+        .{ start_after: .Some("") }
+        .{ end: .Some("b/2") }
+        .{ start: .Some("c"), end: .Some("b") }
+        .{ prefix: "b/", start: .Some("a"), end: .Some("b/2") }
+        .{ prefix: "b/", start_after: .Some("b/1") }
+        .{ limit: .Some(3) }
+        .{ limit: .Some(100) }
+        .{ reverse: true, limit: .Some(3) }
+        .{ reverse: true, start: .Some("b/10"), end: .Some("z") }
+        .{ limit: .Some(0) }
+        .{ start: .Some("a"), start_after: .Some("a") }
+    ]
+    for range in ranges {
+        out.push("list: ${said(try { [value.clone() for (_, value) in workers.Storage.list<str>(range)?] })}")
+    }
+    workers.Storage.delete_all()?
+
+    workers.Storage.set_alarm_in(std.time.seconds(1000))?
+    let first = workers.Storage.alarm()?
+    workers.Storage.set_alarm(std.time.Timestamp { ns: 4000000000000999999 })?
+    out.push("moved: ${first is .Some(_)} ${workers.Storage.alarm()?}")
+    workers.Storage.delete_alarm()?
+    workers.Storage.delete_alarm()?
+    out.push("no alarm: ${workers.Storage.alarm()?}")
+
+    let kept = workers.Storage.transaction() {
+        workers.Storage.put("kept", 1i64)?
+        workers.Storage.set_alarm_in(std.time.seconds(1000))?
+        // Only a failure undoes anything.
+        try workers.Storage.get<str>("kept")
+    }?
+    out.push("${said(kept)}: ${look()?}")
+    let undone = try workers.Storage.transaction() {
+        workers.Storage.put("undone", 1i64)?
+        workers.Storage.delete_alarm()?
+        out.push("in between: ${workers.Storage.delete("kept")?} ${look()?}")
+        workers.Storage.delete_all()?
+    }
+    out.push("${said(undone)}: ${look()?}")
+    out.push(said(try workers.Storage.commit()))
+    workers.Storage.rollback()
+    out.push("still there: ${look()?}")
+    workers.Storage.delete_all()?
+    out.push("empty: ${look()?}")
+    out
+}
+
+/// Stores something of each kind, and says what JavaScript finds there.
+fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
+    workers.Storage.put("thing", Thing { name: "é", small: -5, large: 9007199254740993, ratio: 0.5, tags: ["a"] })?
+    workers.Storage.put("text", "hello")?
+    workers.Storage.put("yes", true)?
+    workers.Storage.put<f64>("float", 1e300)?
+    workers.Storage.put<Vec<u8>>("list", [1, 2])?
+    workers.Storage.put_bytes("bytes", [1, 2])?
+    let context = workers.Js.context()
+    let stored = workers.Storage.list_values(.{})?
+    let out = ["$key: ${context.call("storage.get", [.Text(key.clone())])?}" for (key, _) in stored]
+    out.push("${context.call_ref("storage.get", [.Text("bytes")])?.get("constructor.name")?}")
+    out
+}
+
+/// Has JavaScript store something of each kind, and says what is there for Blood.
+fn read_from_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
+    let context = workers.Js.context()
+    let thing: Vec<(str, workers.Js.Value)> = [
+        ("name", .Text("ada")), ("small", .Number(1.0)), ("large", .BigInt(-9223372036854775808))
+        ("ratio", .Number(1e21)), ("next", .Undefined), ("extra", .Null)
+    ]
+    context.call("storage.put", [.Text("thing"), .Object(thing)])?
+    context.call("storage.put", [.Text("date"), .Date(1000.0)])?
+    context.call("storage.put", [.Text("map"), .Ref(workers.Js.construct("Map")?)])?
+    context.call("storage.put", [.Text("buffer"), .Ref(workers.Js.construct("ArrayBuffer", [.Number(2.0)])?)])?
+    let out = ["$key: $value" for (key, value) in workers.Storage.list_values(.{})?]
+    out.push(said(try workers.Storage.get<Thing>("thing")))
+    out
+}
+
+/// Adds one, and waits in the middle for `ms`.
+fn count(ms: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    let count = workers.Storage.get<i64>("count")? ?? 0
+    if ms > 0 { std.time.sleep(std.time.millis(ms)) }
+    workers.Storage.put("count", count + 1)?
+    count + 1
+}
+
+/// Writes, and ends in the way of `how`.
+fn write(how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.put("one", 1i64)?
+    if how == "wait and abort" { std.time.sleep(std.time.millis(1)) }
+    workers.Storage.set_alarm_in(std.time.seconds(1000))?
+    workers.Storage.put("two", 2i64)?
+    match how {
+        "fail" => fail workers.Error { message: "it failed" }
+        "trap" => assert how == ""
+        "abort" | "wait and abort" => { let _ = workers.Js.context().call("abort", [.Text("it was aborted")])? }
+        _ => {}
+    }
+}
+
+/// The same in this many transactions, one inside the other.
+fn write_in(transactions: i64, how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+    match transactions {
+        0 => write(how)?
+        1 => workers.Storage.transaction() { write(how)? }?
+        _ => workers.Storage.transaction() { workers.Storage.transaction() { write(how)? }? }?
+    }
+}
+
+/// A transaction that goes on after the one inside it failed.
+fn write_around() needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.transaction() {
+        workers.Storage.put("before", 1i64)?
+        assert (try write_in(1, "fail")) is .Err(_)
+        assert look()? == "before"
+        workers.Storage.put("after", 1i64)?
+    }?
+}
+
+/// Writes one half of something, waits for `ms`, and writes the other half.
+fn write_slowly(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.put("half", 1i64)?
+    std.time.sleep(std.time.millis(ms))
+    workers.Storage.put("other half", 1i64)?
+}
+
+/// The same in a transaction.
+fn write_together(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.transaction() { write_slowly(ms)? }?
+}
+
+/// How many tables there are before and after everything is deleted.
+fn delete_table() -> Vec<i64> needs { workers.Storage, workers.Js } fails { workers.Error } {
+    let sql = workers.Js.context().get_ref("storage.sql")?
+    sql.call("exec", [.Text("CREATE TABLE a (b TEXT)")])?
+    let before = count_tables(sql)?
+    workers.Storage.delete_all()?
+    [before, count_tables(sql)?]
+}
+
+fn count_tables(sql: workers.Js.Ref) -> i64 needs { workers.Js } fails { workers.Error } {
+    let query = "SELECT count(*) FROM sqlite_master WHERE name = 'a'"
+    let rows: Vec<Vec<i64>> = sql.call_ref("exec", [.Text(query)])?.call_ref("raw")?.call_json("toArray")?
+    rows[0][0]
+}
+
+/// Whether as many bytes come back.
+fn put_large(size: u64) -> bool needs { workers.Storage } fails { workers.Error } {
+    let bytes = Vec.filled<u8>(size, 7)
+    workers.Storage.put_bytes("large", bytes)?
+    workers.Storage.get_bytes("large")? == .Some(bytes)
+}
+
+fn set_alarm_in(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.set_alarm_in(std.time.millis(ms))?
+    if workers.Storage.alarm()? is .Some(at) { workers.Storage.put("at", at.ns)? }
+}
+
+/// Writes down what it knows about the alarm, and fails the first time.
+fn ring(alarm: workers.DurableObject.Alarm) needs { workers.Storage } fails { workers.Error } {
+    let at = workers.Storage.get<i64>("at")? ?? 0
+    let on_time = alarm.scheduled_time == .Some(std.time.Timestamp { ns: at })
+    let rings = workers.Storage.get<Vec<str>>("rings")? ?? []
+    rings.push("${alarm.retry_count} $on_time ${workers.Storage.alarm()?}")
+    workers.Storage.put("rings", rings)?
+    if alarm.retry_count == 0 { fail workers.Error { message: "not yet" } }
+}
+
+fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
+    memo.on_call("answers") { _ => try answers() }
+    memo.on_call("answersInMemory") { _ => provide { workers.Storage.Memory } { try answers() } }
+    memo.on_call("look") { _ => try look() }
+    memo.on_call("writeForJavaScript") { _ => try write_for_javascript() }
+    memo.on_call("readFromJavaScript") { _ => try read_from_javascript() }
+    memo.on_call("count") { call => try { count(call.arg(0)?)? } }
+    memo.on_command("writeIn") { call => try { write_in(call.arg(0)?, call.arg(1)?)? } }
+    memo.on_command("writeAround") { _ => try write_around() }
+    memo.on_command("writeSlowly") { call => try { write_slowly(call.arg(0)?)? } }
+    memo.on_command("writeTogether") { call => try { write_together(call.arg(0)?)? } }
+    memo.on_call("deleteTable") { _ => try delete_table() }
+    memo.on_command("deleteAll") { _ => try workers.Storage.delete_all() }
+    memo.on_call("putLarge") { call => try { put_large(call.arg(0)?)? } }
+    memo.on_command("setAlarmIn") { call => try { set_alarm_in(call.arg(0)?)? } }
+    memo.on_alarm { alarm => try ring(alarm) }
+    memo.on_call("rings") { _ => try { workers.Storage.get<Vec<str>>("rings")? ?? [] } }
+    memo.on_fetch { req => try {
+        let ms = number(req, "ms")
+        if req.path() == "/together" { write_together(ms)? } else { write_slowly(ms)? }
+        workers.Response.text("written")
+    } }
+}
+
+/// Counts how often it is started. It has nothing for an alarm to run.
+fn define_starter(starter: workers.DurableObject) needs { workers.Live } {
+    starter.on_start() {
+        // Whatever comes in the meantime has to wait.
+        std.time.sleep(std.time.millis(50))
+        try workers.Storage.transaction() { let _ = count(0)? }
+    }
+    starter.on_fetch { _ => try { workers.Response.text("${workers.Storage.get<i64>("count")?}") } }
+    starter.on_command("setAlarmIn") { call => try { set_alarm_in(call.arg(0)?)? } }
+}
+
+fn number(req: workers.Request, name: str) -> i64 { std.text.parse_i64(req.query(name) ?? "") ?? 0 }
+
+/// `/outside` uses storage where there is none. Any other request goes on to an object, which has as long as
+/// `patience` to answer.
+fn forward(req: workers.Request) -> workers.Response needs { workers.Storage, workers.Fetch } fails { workers.Error } {
+    if req.path() == "/outside" { return workers.Response.text("${workers.Storage.get<str>("a")?}") }
+    let class = if req.path() == "/start" { "STARTERS" } else { "MEMOS" }
+    let object = workers.durable_objects(class).get_by_name(req.query("name") ?? "")
+    object.fetch(req, timeout: .Some(std.time.millis(number(req, "patience"))))?
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try forward(req) }
+        workers.define_durable_object("Memo") { memo => define_memo(memo) }
+        workers.define_durable_object("OldMemo") { memo => define_memo(memo) }
+        workers.define_durable_object("Starter") { starter => define_starter(starter) }
+    }
+}

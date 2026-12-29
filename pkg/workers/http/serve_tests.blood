@@ -1,0 +1,338 @@
+namespace workers.http.serve_tests
+
+/// Remembers what an exchange was told.
+service Journal {
+    fn note(line: str)
+    fn lines() -> str
+}
+
+layer InMemory: Journal {
+    let text: std.sync.Mutex<str> = std.sync.Mutex.new<str>("")
+    fn note(line: str) { std.sync.Mutex.with(text) { mut text => text.push("$line\n") } }
+    fn lines() -> str { std.sync.Mutex.with(text) { mut text => std.mem.replace<str>(mut text, "") } }
+}
+
+/// Does what the path of a request says.
+layer Probe: http.Exchange needs { Journal } {
+    let pulls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/echo/{first}/{second}", 0)?
+        b.add(.Post, "/echo/{first}/{second}", 1)?
+        b.add(.Post, "/small", 2, http.RoutePolicy { max_body: .Some(8) })?
+        b.add(.Post, "/large", 3, http.RoutePolicy { max_body: .Some(2_000_000) })?
+        b.add(.Get, "/files/*rest", 4)?
+        b.add(.Get, "/encoded/{name}", 5, http.RoutePolicy { encoding: .Encoded })?
+        b.add(.Get, "/reply/{case}", 6)?
+        b.add(.Get, "/pull/{status}", 7)?
+        b.add(.Get, "/pipe/{case}", 8)?
+        b.add(.Get, "/abort", 9)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.header("x-stop") is .None { return .Proceed }
+        .Reply(.text(403, "length ${req.head.content_length}"))
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        let case = req.param(0) ?? "-"
+        match req.route_id() {
+            6 => .Reply(reply(case))
+            7 => .Pull { head: http.ResponseHead { status: if case == "204" { 204 } else { 200 } }, flight: .new(5) }
+            8 => .Pipe { upstream: .get("http://upstream/$case") }
+            9 => .Abort
+            _ => .Reply(.text(200, describe(meta, req, body)))
+        }
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        Journal.note("send ${head.status}")
+        head.headers.set("x-seen", "yes") ?? ()
+    }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        Journal.note("pull ${flight.raw()}")
+        out.push_str("piece ")
+        let n = std.sync.Mutex.with(pulls) { mut n => n += 1; n }
+        if n % 3 == 0 { .Done } else { .More }
+    }
+
+    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, chunk: [u8], _done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        let text = std.text.from_utf8_lossy(chunk)
+        out.push_str(std.text.ascii_upper_str(text))
+        if text.starts_with("stop") { .Done } else if text.starts_with("break") { .Abort } else { .Wait }
+    }
+
+    fn on_close(_meta: http.RequestMeta, reason: http.StreamCloseReason) { Journal.note("close $reason") }
+}
+
+/// Everything about a request that a server tells the application.
+fn describe(meta: http.RequestMeta, req: http.Request, body: http.CompletedBody) -> str {
+    let kind = match body {
+        .Empty => "empty"
+        .Buffered => "buffered"
+        .Spooled { .. } => "spooled"
+    }
+    let path = std.text.from_utf8_lossy(req.path())
+    let target = "$path ${req.param(0) ?? "-"} ${req.param(1) ?? "-"} ${std.text.from_utf8_lossy(req.query())}"
+    let route = "${req.route_pattern() ?? "-"} ${meta.match_status} ${meta.route_id}"
+    "${req.head.method} $target $kind ${req.body_bytes().len()} ${req.header("host") ?? "-"} $route"
+}
+
+fn raw(headers: str) -> http.Response {
+    http.Response { status: 200, content_type: "", headers: headers.clone(), body: .Text("body") }
+}
+
+fn reply(case: str) -> http.Response {
+    match case {
+        "cookies" => http.Response.ok("hi")
+            .with_added_header("Set-Cookie", "a=1")
+            .with_added_header("Set-Cookie", "b=2; Path=/")
+        "framing" => raw(
+            "Connection: close\r\nContent-Length: 7\r\nTransfer-Encoding: gzip\r\nTrailer: x\r\nUpgrade: h2c\r\nX-A: 1\r\n"
+        )
+        "types" => http.Response { content_type: "text/css", ..raw("Content-Type: a/b\r\n") }
+        "malformed" => raw("no colon\r\n: empty\r\nBad Name: 1\r\nX-B:  2 \r\nX-C: 3")
+        "empty" => http.Response { body: .Empty, ..raw("") }
+        "empty-text" => http.Response { body: .Text(""), ..raw("") }
+        "bytes" => http.Response.bytes(201, [0, 255, 10])
+        "no-content" => http.Response { status: 204, ..raw("X-D: 4\r\n") }
+        "reset" => http.Response { status: 205, content_type: "text/plain", ..raw("") }
+        "same" => http.Response { status: 304, content_type: "text/plain", ..raw("ETag: \"1\"\r\n") }
+        "bad-type" => http.Response { content_type: "a\r\nX-Evil: 1", ..raw("") }
+        "unicode" => http.Response.ok("d").with_header("X-Uni", "日本")
+        "sized" => http.Response { body: .SizedEmpty(1234), ..raw("") }
+        "sized-zero" => http.Response { body: .SizedEmpty(0), ..raw("") }
+        _ => http.Response.status(418)
+    }
+}
+
+/// `Probe` as far as an app can do the same.
+layer Plain: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/reply/{case}", 0)?
+        b.add(.Post, "/small", 1, http.RoutePolicy { max_body: .Some(8) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id() == 0 { reply(req.param(0) ?? "") } else { .ok("${req.body_bytes().len()} bytes") }
+    }
+}
+
+/// What a native server and `ours` say to the same request, in the same form.
+fn both(req: workers.Request, native: (http.TestReq) -> http.TestRes, ours: (workers.Request) -> workers.Response fails E) -> (str, str)
+    needs { Journal, workers.Streams } fails { workers.Error, E } {
+    let _ = Journal.lines()
+    let target = if req.query_string() == "" { req.path().to_owned() } else { "${req.path()}?${req.query_string()}" }
+    let sent = http.TestReq.new(.Get, target)
+    for method in [http.Method.Post, .Head, .Put, .Delete, .Options] {
+        if http.method_name(method) == req.method.name() { sent = http.TestReq.new(method, target) }
+    }
+    for (name, value) in req.headers.entries() { sent = move sent.header(name, value) }
+    sent = move sent.header("host", "example.com:81")
+    if req.body is .Text(text) { sent = move sent.body_text(text) }
+    let answer = native(sent)
+    let headers = workers.Headers.new()
+    for (name, value) in answer.headers { headers.append(name, value) }
+    let expected = show(req.method, answer.status, headers, std.text.from_utf8_lossy(answer.body), Journal.lines())
+    let answer = ours(req)?
+    (expected, show(req.method, answer.status, answer.headers, answer.body.text()?, Journal.lines()))
+}
+
+fn show(method: workers.Method, status: u16, headers: workers.Headers, body: str, journal: str) -> str {
+    let lines: Vec<str> = []
+    for (name, value) in headers.entries() {
+        // What the platform adds. The length of a body that `HEAD` leaves out isn't among that.
+        if name is "date" | "connection" | "transfer-encoding" { continue }
+        if name == "content-length" && (status == 205 || !(method is .Head)) { continue }
+        lines.push("$name: $value")
+    }
+    lines.sort()
+    "$status $lines $body\n$journal"
+}
+
+/// Checks that an exchange answers `req` on Workers as it does on a native server.
+fn check_exchange(req: workers.Request)
+    needs { http.Exchange, Journal, workers.Streams, workers.Fetch, std.sys.Clock } fails { workers.Error } {
+    let (native, ours) = both(req, { req => http.call_exchange(req) }, { req => workers.http.answer_exchange(req)? })?
+    assert "${req.method} ${req.url} ${req.headers} $ours" == "${req.method} ${req.url} ${req.headers} $native"
+}
+
+/// The same for an app.
+fn check_app(req: workers.Request) needs { http.App, Journal, workers.Streams } fails { workers.Error } {
+    let (native, ours) = both(req, { req => http.call_req(req) }, { req => workers.http.answer(req)? })?
+    assert "${req.method} ${req.url} $ours" == "${req.method} ${req.url} $native"
+}
+
+/// Everything that `reply` knows.
+const REPLIES: [str; 14] = [
+    "cookies", "framing", "types", "malformed", "empty", "empty-text", "bytes", "no-content", "reset", "same",
+    "bad-type", "unicode", "sized-zero", "teapot",
+]
+
+test "answers for an exchange as a native server does" {
+    provide { workers.Memory, InMemory } {
+        provide { Probe } {
+            for method in [workers.Method.Get, .Head] {
+                for case in REPLIES { check_exchange(.new(method, "http://example.com:81/reply/$case"))? }
+                for target in [
+                    "echo/a/b", "echo/a%20b/%C3%BC?x=1&y=%20", "echo/a/b?", "echo/a", "echo/%zz/b", "nowhere", "small",
+                    "files/a/b/c", "files/", "files", "files/a%2Fb", "encoded/a%2Fb", "pull/200", "pull/204",
+                ] { check_exchange(.new(method, "http://example.com:81/$target"))? }
+            }
+        }
+    }
+}
+
+test "takes bodies as a native server does" {
+    provide { workers.Memory, InMemory } {
+        provide { Probe } {
+            for (method, target, length) in [
+                (workers.Method.Post, "echo/a/b", 5u64), (.Post, "echo/a/b", 0), (.Post, "echo/a/b", 1_048_576),
+                (.Post, "echo/a/b", 1_048_577), (.Post, "small", 8), (.Post, "small", 9), (.Post, "large", 1_999_999),
+                (.Post, "large", 2_000_001), (.Post, "nowhere", 3), (.Put, "small", 3), (.Options, "small", 0),
+                (.Delete, "echo/a/b", 0),
+            ] {
+                let req = workers.Request.new(method, "http://example.com:81/$target", .Text("x".repeat(length)))
+                req.headers.append("content-length", "$length")
+                check_exchange(req)?
+            }
+            let stopped = workers.Request.post("http://example.com:81/small", .Text("x"))
+            stopped.headers = .from_pairs([("content-length", "1"), ("x-stop", "now")])
+            check_exchange(stopped)?
+            // Nobody waits for the rest of a body that says it is too long.
+            let endless = workers.Request.post("http://example.com:81/small")
+            endless.headers.append("content-length", "9")
+            assert workers.http.answer_exchange(endless)?.status == 413
+        }
+    }
+}
+
+test "closes a request that the exchange aborts, as a native server does" {
+    provide { workers.Memory, InMemory } {
+        provide { Probe } {
+            let _ = http.call_exchange(.new(.Get, "/abort"))
+            let native = Journal.lines()
+            assert (try workers.http.answer_exchange(.get("http://a/abort"))) is .Err(_)
+            assert Journal.lines() == native
+        }
+    }
+}
+
+test "answers for an app as a native server does" {
+    provide { workers.Memory, InMemory, Plain } {
+        for method in [workers.Method.Get, .Head] {
+            for case in REPLIES { check_app(.new(method, "http://example.com:81/reply/$case"))? }
+            check_app(.new(method, "http://example.com:81/nowhere"))?
+        }
+        for length in [0u64, 8, 9] {
+            check_app(.post("http://example.com:81/small", .Text("x".repeat(length))))?
+            check_app(.post("http://example.com:81/reply/a", .Text("x".repeat(length))))?
+        }
+    }
+}
+
+test "takes the host from the URL when no header names it" {
+    provide { workers.Memory, InMemory } {
+        provide { Probe } {
+            for (url, host) in [("http://a:81/files/b", "a:81"), ("/files/http://a/b", "")] {
+                let text = workers.http.answer_exchange(.get(url))?.body.text()?
+                assert text.contains("empty 0 $host /files/*rest")
+            }
+        }
+    }
+}
+
+test "refuses headers that would become two" {
+    provide { InMemory, Probe, workers.Memory } {
+        for value in ["ada\r\nx-stop: yes", "ada\nx-stop: yes", "ada\rx-stop: yes"] {
+            let request = workers.Request.get("https://example.com/echo/a/b").with_header("x-user", value)
+            assert workers.http.answer_exchange(request)?.status == 400
+        }
+    }
+}
+
+test "refuses methods that http doesn't know" {
+    provide { workers.Memory, InMemory, Plain } {
+        let native = http.call_raw("PURGE /small HTTP/1.1\r\nHost: a\r\n\r\n", http.Config {})
+        let ours = workers.http.answer(.new(.Other("PURGE"), "http://a/small"))?
+        assert (ours.status, ours.body.text()?) == (native.status, std.text.from_utf8_lossy(native.body))
+    }
+}
+
+test "tells the length of a body that is only there for GET" {
+    provide { workers.Memory, InMemory } {
+        provide { Probe } {
+            let req = workers.Request.new(.Head, "http://example.com/reply/sized")
+            assert workers.http.answer_exchange(req)?.header("content-length") == .Some("1234")
+            req.method = .Get
+            assert workers.http.answer_exchange(req)?.status == 500
+        }
+    }
+}
+
+/// Answers what `Probe` pipes from.
+layer Upstream: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        let text = request.path()[1..].clone()
+        match text {
+            "late" => fail workers.Error { name: "TimeoutError", message: "too late" }
+            "lost" => fail workers.Error { message: "Network connection lost." }
+            _ => workers.Response {
+                status: 203
+                headers: .from_pairs([
+                    ("connection", "close, X-Hop"), ("x-hop", "1"), ("content-length", "5"), ("te", "trailers"),
+                    ("keep-alive", "timeout=5"), ("proxy-authenticate", "Basic"), ("etag", "\"1\""),
+                    ("set-cookie", "a=1"), ("set-cookie", "b=2"),
+                ])
+                body: .Text(if text == "hello" { text } else { text.repeat(20_000) })
+            }
+        }
+    }
+}
+
+test "pipes a response, without what is about its connection" {
+    provide { workers.Memory, InMemory } {
+        provide { Upstream, Probe } {
+            for (case, expected) in [
+                ("hello", "203 [etag: \"1\", set-cookie: a=1, set-cookie: b=2, x-seen: yes] HELLO"),
+                ("late", "504 [content-type: text/plain, x-seen: yes] Gateway Timeout\n"),
+                ("lost", "502 [content-type: text/plain, x-seen: yes] Bad Gateway\n"),
+            ] {
+                let answer = workers.http.answer_exchange(.get("http://a/pipe/$case"))?
+                let headers = ["$name: $value" for (name, value) in answer.headers.entries()]
+                assert "${answer.status} $headers ${answer.body.text()?}" == expected
+                assert Journal.lines() == "send ${answer.status}\nclose StreamCloseReason.Closed\n"
+            }
+        }
+    }
+}
+
+test "lets an exchange end a pipe before its source does" {
+    provide { workers.Memory, InMemory } {
+        provide { Upstream, Probe } {
+            assert workers.http.answer_exchange(.get("http://a/pipe/stop"))?.body.text()?.len() == 65_536
+            assert Journal.lines() == "send 203\nclose StreamCloseReason.Closed\n"
+            assert workers.http.answer_exchange(.get("http://a/pipe/break"))?.body is .Sent
+            assert Journal.lines() == "send 203\nclose StreamCloseReason.IoError\n"
+        }
+    }
+}
+
+/// Has one number for two routes.
+layer Conflicting: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/a", 1)?
+        b.add(.Get, "/b", 1)?
+    }
+    fn handle(mut _req: http.Request) -> http.Response { .status(204) }
+}
+
+test "says which routes conflict" {
+    provide { workers.Memory, Conflicting } {
+        let answer = try workers.http.answer(.get("http://a/a"))
+        assert answer is .Err(e) && e.message == "the routes conflict: RouteConflict.DuplicateRouteId { id: 1 }"
+    }
+}

@@ -1,0 +1,12 @@
+/// Cloudflare Workers in Blood (`namespace workers`): handlers for the events of a Worker, and services for what
+/// Cloudflare offers it, each with a layer in memory for tests. The JavaScript half is in `src/runtime` of the same
+/// repository.
+Package {
+    name: "workers"
+    version: "0.1.0"
+    caps: [.Clock]
+    ffi: Ffi {
+        symbols: ["workers_blood_*"]
+        common: Link { c_sources: ["host.c"], c_flags: ["-O2"] }
+    }
+}

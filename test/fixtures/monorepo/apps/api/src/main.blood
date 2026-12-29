@@ -1,0 +1,21 @@
+/// A Worker in a repository of two, which calls the other one.
+namespace api
+
+const WEB: workers.Fetcher = workers.service_binding("WEB")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+    let note: str = WEB.call("find", [.text(req.path())])?
+    workers.Response.text(note)
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}
+
+test "needs the other Worker" {
+    provide { workers.Memory } {
+        assert (try handle(.get("/tea"))) is .Err(_)
+    }
+}

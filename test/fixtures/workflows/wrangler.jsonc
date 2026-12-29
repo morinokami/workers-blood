@@ -1,0 +1,12 @@
+{
+  "name": "workflows",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "workflows": [{ "name": "cases", "binding": "CASES", "class_name": "Case" }],
+  "kv_namespaces": [{ "binding": "NOTES" }],
+  "services": [
+    { "binding": "SELF", "service": "workflows" },
+    { "binding": "STATES", "service": "engine" },
+  ],
+}

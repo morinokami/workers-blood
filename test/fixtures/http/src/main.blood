@@ -1,0 +1,25 @@
+/// A server and clients made with the package `http`, for `test/workerd/http.test.js`.
+namespace http_fixture
+
+/// This Worker itself, so that its clients need no network.
+const SELF: workers.Fetcher = workers.service_binding("SELF")
+const SHELVES: workers.DurableObject.Namespace = workers.durable_objects("SHELVES")
+
+pub fn main() {
+    provide { workers.Live } {
+        provide { Probe } {
+            provide { ToSelf } { workers.http.on_fetch_exchange() }
+        }
+
+        workers.define_durable_object("Shelf") { shelf =>
+            provide { Books, Shelf.Http.App } { shelf.on_fetch { req => try workers.http.answer(req) } }
+        }
+    }
+}
+
+/// Where the exchange pipes from.
+layer ToSelf: workers.Fetch needs { workers.Fetch } {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        SELF.fetch(request, options)?
+    }
+}

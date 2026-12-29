@@ -1,0 +1,7 @@
+namespace app
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { _ => workers.Response.text(hello.greet()) }
+    }
+}

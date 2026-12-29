@@ -1,0 +1,460 @@
+namespace workers
+
+/// WebSockets: connections on which both sides send messages whenever they like. Go through `workers.websocket`,
+/// `workers.accept_websocket`, `workers.connect_websocket` and a `WebSocket` rather than calling these directly.
+pub shareable service WebSockets {
+    /// Answers the request that is being handled. Returns this end of the connection, and what stands for the response.
+    fn open(options: WebSocket.Options) -> (WebSocket, Response) fails { Error }
+    /// Returns an end of a connection that a Durable Object can sleep through, and the response with the other end.
+    fn accept(options: WebSocket.AcceptOptions) -> (WebSocket, Response) fails { Error }
+    /// Returns the end of a connection that came with a response.
+    fn connect(response: Response) -> WebSocket fails { Error }
+    /// Waits for what arrives first on one of the sockets: a message, or `.None` when its connection is over.
+    fn receive(
+        sockets: [WebSocket], options: WebSocket.ReceiveOptions,
+    ) -> (WebSocket, Option<WebSocket.Message>) fails { Error }
+    fn send(socket: WebSocket, text: str) fails { Error }
+    fn send_bytes(socket: WebSocket, bytes: [u8]) fails { Error }
+    fn close(socket: WebSocket, options: WebSocket.CloseOptions) fails { Error }
+    fn closed(socket: WebSocket) -> Option<WebSocket.Close> fails { Error }
+    fn list(options: WebSocket.ListOptions) -> Vec<WebSocket> fails { Error }
+    fn tags(socket: WebSocket) -> Vec<str> fails { Error }
+    fn attach(socket: WebSocket, json: str) fails { Error }
+    fn attachment(socket: WebSocket) -> Option<Vec<u8>> fails { Error }
+    fn set_auto_response(request: str, response: str) fails { Error }
+}
+
+/// One end of a WebSocket connection, for the event that is being handled. Two of them are equal when they are the same
+/// end of the same connection.
+@derive(Copy, Eq, Show)
+pub struct WebSocket { priv ref: Js.Ref }
+
+@derive(Eq, Show)
+pub enum WebSocket.Message {
+    Text(str)
+    Bytes(Vec<u8>)
+}
+
+/// The value the message is as JSON.
+pub fn WebSocket.Message.json<T: std.Json>(m: WebSocket.Message) -> T fails { Error } {
+    match m {
+        .Text(text) => decode_json<T>("the message", text)?
+        .Bytes(bytes) => decode_json<T>("the message", bytes)?
+    }
+}
+
+/// How a connection ended.
+@derive(Eq, Show)
+pub struct WebSocket.Close {
+    /// The code that came with the goodbye: 1000 when all is well, or from 3000 to 4999 one that the two sides agreed
+    /// on. It is 1005 when there was no code, and 1006 when there was no goodbye.
+    pub code: u16
+    pub reason: str = ""
+    /// Whether there was a goodbye, and the connection didn't break.
+    pub was_clean: bool = true
+}
+
+pub struct WebSocket.Options {
+    /// Your choice of the protocols in the request's `sec-websocket-protocol` header. A browser that offers some hangs
+    /// up when the response names none.
+    pub protocol: Option<str> = .None
+}
+
+pub struct WebSocket.AcceptOptions {
+    /// Names to find the socket by with `workers.websockets`: at most ten, of at most 256 bytes each.
+    pub tags: Vec<str> = []
+}
+
+pub struct WebSocket.ListOptions {
+    pub tag: Option<str> = .None
+}
+
+@derive(Copy)
+pub struct WebSocket.ReceiveOptions {
+    /// How long to wait. When nothing arrives by then, this fails with a `TimeoutError`, and the connection stays open.
+    pub timeout: Option<std.time.Duration> = .None
+}
+
+pub struct WebSocket.CloseOptions {
+    /// 1000 when all is well, or from 3000 to 4999 whatever you want it to mean.
+    pub code: u16 = 1000
+    /// At most 123 bytes.
+    pub reason: str = ""
+}
+
+/// Answers a request with a WebSocket, and runs `talk` with this end of it for as long as that takes. The handler has
+/// to return the response afterwards.
+///
+///     workers.websocket(req) { socket =>
+///         while socket.receive()? is .Some(message) {
+///             if message is .Text(text) { socket.send("you said $text")? }
+///         }
+///     }?
+///
+/// When `talk` returns, the connection closes with code 1000. When it fails, the client gets code 1011, and the log
+/// says why. A request that doesn't ask for a WebSocket fails with status 426.
+///
+/// Once the client is gone, `talk` has up to 30 more seconds in a Worker. In a Durable Object it goes on, and the
+/// object can't sleep meanwhile. `send` doesn't fail then, so a `talk` that only sends has to look at `closed()`.
+///
+/// Every connection takes up memory of the Worker for as long as it lasts, and can't reach the others. For many
+/// clients, or for clients that talk to each other, use a Durable Object and `workers.accept_websocket`.
+pub fn websocket(
+    req: Request, options: WebSocket.Options = .{}, talk: WebSocket -> () fails E,
+) -> Response needs { WebSockets } fails { Error, E } {
+    expect_upgrade(req)?
+    let (socket, response) = WebSockets.open(options)?
+    talk(socket)?
+    WebSockets.close(socket, .{})?
+    response
+}
+
+/// Answers a request to a Durable Object with a WebSocket that the object can sleep through. Returns the object's end
+/// of it, and the response for the handler to return.
+///
+///     let (socket, response) = workers.accept_websocket(req, tags: ["lobby"])?
+///     socket.attach(Member { name })?
+///     response
+///
+/// What the client sends goes to `on_websocket_message` of the class, and `on_websocket_close` tells when the client is
+/// gone. The object remembers nothing in between. What there is to know about a client belongs in `socket.attach`.
+pub fn accept_websocket(
+    req: Request, options: WebSocket.AcceptOptions = .{},
+) -> (WebSocket, Response) needs { WebSockets } fails { Error } {
+    expect_upgrade(req)?
+    WebSockets.accept(options)?
+}
+
+priv fn expect_upgrade(req: Request) fails { Error } {
+    if std.text.eq_ignore_ascii_case(req.header("upgrade") ?? "", "websocket") { return }
+    fail Error { status: 426, message: "there is a WebSocket here, and the request has no header `Upgrade: websocket`" }
+}
+
+/// Connects to the WebSocket at the URL of `request`, which can start with `wss://` or `https://`.
+///
+///     let prices = workers.connect_websocket(.get("wss://example.com/prices"))?
+///     prices.send("subscribe")?
+///     while prices.receive()? is .Some(message) { store(message)? }
+///
+/// The connection ends with the handler, if not earlier. The other server has as long to answer as the option `timeout`
+/// says, or else as long as Cloudflare waits.
+pub fn connect_websocket(
+    request: Request, options: FetchOptions = .{},
+) -> WebSocket needs { Fetch, WebSockets } fails { Error } {
+    Fetcher.connect_websocket(.Internet, request, options)?
+}
+
+/// Connects to a WebSocket of another Worker or of a Durable Object.
+pub fn Fetcher.connect_websocket(
+    f: Fetcher, request: Request, options: FetchOptions = .{},
+) -> WebSocket needs { Fetch, WebSockets } fails { Error } {
+    let upgrade = request.clone().with_header("upgrade", "websocket")
+    // Requests know no other schemes than HTTP's.
+    if upgrade.url.starts_with("ws:") || upgrade.url.starts_with("wss:") { upgrade.url = "http${upgrade.url[2..]}" }
+    f.fetch(upgrade, options)?.websocket()?
+}
+
+/// The WebSocket that came with a response, which `connect_websocket` returns right away. In a test, this is the
+/// client's end of what a handler returned.
+pub fn Response.websocket(r: Response) -> WebSocket needs { WebSockets } fails { Error } { WebSockets.connect(r)? }
+
+/// The open sockets that the Durable Object accepted, or only those with a tag. Their order doesn't mean anything.
+///
+///     for socket in workers.websockets(tag: .Some("lobby"))? { socket.send(news)? }
+pub fn websockets(options: WebSocket.ListOptions = .{}) -> Vec<WebSocket> needs { WebSockets } fails { Error } {
+    WebSockets.list(options)?
+}
+
+/// Has Cloudflare send `response` for every message that is exactly `request`, on all sockets that the Durable Object
+/// accepted. That doesn't wake the object, so clients can check their connection as often as they like. Each of the two
+/// can have 2048 bytes. The place to call this is `on_start`.
+pub fn set_websocket_auto_response(request: str, response: str) needs { WebSockets } fails { Error } {
+    WebSockets.set_auto_response(request, response)?
+}
+
+/// Waits for the next message. `.None` means that the connection is over. Messages that arrive before you ask for them
+/// wait in order. A message can have up to 32 MiB, and a longer one ends the connection.
+///
+/// This fails for a socket that a Durable Object accepted, whose messages go to `on_websocket_message`.
+pub fn WebSocket.receive(
+    s: WebSocket, options: WebSocket.ReceiveOptions = .{},
+) -> Option<WebSocket.Message> needs { WebSockets } fails { Error } {
+    WebSockets.receive([s], options)?.1
+}
+
+/// Waits for the next message on any of several sockets, for example those of a client and of a server that talk
+/// through this Worker. Messages come in the order in which they arrived.
+///
+///     let (from, message) = workers.WebSocket.receive_any([client, server])?
+///
+/// `.None` means that the connection of `from` is over. Leave that socket out from then on, or the same comes again.
+pub fn WebSocket.receive_any(
+    sockets: [WebSocket], options: WebSocket.ReceiveOptions = .{},
+) -> (WebSocket, Option<WebSocket.Message>) needs { WebSockets } fails { Error } requires sockets.len() >= 1 {
+    WebSockets.receive(sockets, options)?
+}
+
+/// Sends text. Does nothing when the connection is over, because the other side can leave at any moment.
+pub fn WebSocket.send(s: WebSocket, text: str) needs { WebSockets } fails { Error } { WebSockets.send(s, text)? }
+
+/// Sends `value` as JSON.
+pub fn WebSocket.send_json<T: std.Json>(s: WebSocket, value: T) needs { WebSockets } fails { Error } {
+    WebSockets.send(s, std.json.encode(value))?
+}
+
+pub fn WebSocket.send_bytes(s: WebSocket, bytes: [u8]) needs { WebSockets } fails { Error } {
+    WebSockets.send_bytes(s, bytes)?
+}
+
+/// Closes the connection after everything that was sent: `socket.close(code: 4001, reason: "log in first")`.
+pub fn WebSocket.close(s: WebSocket, options: WebSocket.CloseOptions = .{}) needs { WebSockets } fails { Error } {
+    WebSockets.close(s, options)?
+}
+
+/// How the connection ended, or `.None` while it is open. This tells a handler that only sends when to stop. The news
+/// gets here while the handler waits for something, such as a timer.
+///
+/// This fails for a socket that a Durable Object accepted, whose end goes to `on_websocket_close`.
+/// `workers.websockets` only returns sockets that are open.
+pub fn WebSocket.closed(s: WebSocket) -> Option<WebSocket.Close> needs { WebSockets } fails { Error } {
+    WebSockets.closed(s)?
+}
+
+/// Keeps `value` with a socket that a Durable Object accepted, in place of what was there. It stays for as long as the
+/// connection does, also while the object sleeps. It can have about 16 KB.
+pub fn WebSocket.attach<T: std.Json>(s: WebSocket, value: T) needs { WebSockets } fails { Error } {
+    WebSockets.attach(s, std.json.encode(value))?
+}
+
+/// What `attach` keeps with the socket.
+pub fn WebSocket.attachment<T: std.Json>(s: WebSocket) -> Option<T> needs { WebSockets } fails { Error } {
+    if WebSockets.attachment(s)? is .Some(json) { .Some(decode_json<T>("the attachment", json)?) } else { .None }
+}
+
+/// The tags that `workers.accept_websocket` gave the socket.
+pub fn WebSocket.tags(s: WebSocket) -> Vec<str> needs { WebSockets } fails { Error } { WebSockets.tags(s)? }
+
+/// The WebSockets of the Worker's isolate.
+pub layer WebSockets.Live: WebSockets needs { Js } {
+    fn open(options: WebSocket.Options) -> (WebSocket, Response) fails { Error } {
+        let r = call_host("websockets.open", args().ref(EVENT).option_text(options.protocol))?
+        (r.websocket(), Response { status: 101, body: .Sent })
+    }
+
+    fn accept(options: WebSocket.AcceptOptions) -> (WebSocket, Response) fails { Error } {
+        let r = call_host("websockets.accept", args().ref(EVENT).texts(options.tags))?
+        (r.websocket(), r.response())
+    }
+
+    fn connect(response: Response) -> WebSocket fails { Error } {
+        let args = args().ref(EVENT).int(response.status.to_i64()).body(response.body)
+        let r = call_host("websockets.connect", args)?
+        r.websocket()
+    }
+
+    fn receive(
+        sockets: [WebSocket], options: WebSocket.ReceiveOptions,
+    ) -> (WebSocket, Option<WebSocket.Message>) fails { Error } {
+        let args = args().ref(EVENT).option_ms(options.timeout)
+        for socket in sockets { args = args.ref(socket.ref) }
+        loop {
+            let r = call_host("websockets.receive", args)?
+            // Null means that something came while Blood waited, and is there to be taken.
+            if r.is_null() { continue }
+            let from = r.websocket()
+            return (from, if r.at == r.bytes.len() { .None } else { .Some(r.message()) })
+        }
+    }
+
+    fn send(socket: WebSocket, text: str) fails { Error } {
+        tell_host("websockets.send", args().ref(socket.ref).text(text))?
+    }
+
+    fn send_bytes(socket: WebSocket, bytes: [u8]) fails { Error } {
+        tell_host("websockets.send", args().ref(socket.ref).payload(), bytes)?
+    }
+
+    fn close(socket: WebSocket, options: WebSocket.CloseOptions) fails { Error } {
+        tell_host("websockets.close", args().ref(socket.ref).int(options.code.to_i64()).text(options.reason))?
+    }
+
+    fn closed(socket: WebSocket) -> Option<WebSocket.Close> fails { Error } {
+        let r = call_host("websockets.closed", args().ref(EVENT).ref(socket.ref))?
+        if r.is_null() { .None } else { .Some(r.close()) }
+    }
+
+    fn list(options: WebSocket.ListOptions) -> Vec<WebSocket> fails { Error } {
+        let r = call_host("websockets.list", args().ref(EVENT).option_text(options.tag))?
+        [r.websocket() for _ in 0..r.int()]
+    }
+
+    fn tags(socket: WebSocket) -> Vec<str> fails { Error } {
+        let r = call_host("websockets.tags", args().ref(EVENT).ref(socket.ref))?
+        [r.text() for _ in 0..r.int()]
+    }
+
+    fn attach(socket: WebSocket, json: str) fails { Error } {
+        tell_host("websockets.attach", args().ref(socket.ref).json(json))?
+    }
+
+    fn attachment(socket: WebSocket) -> Option<Vec<u8>> fails { Error } {
+        bytes_from_host("websockets.attachment", args().ref(socket.ref))?
+    }
+
+    fn set_auto_response(request: str, response: str) fails { Error } {
+        tell_host("websockets.setAutoResponse", args().ref(EVENT).text(request).text(response))?
+    }
+}
+
+pub fn workers.internal.Reader.websocket(mut r: workers.internal.Reader) -> WebSocket { websocket_of(r.ref()) }
+
+priv fn websocket_of(ref: Js.Ref) -> WebSocket { WebSocket { ref } }
+
+pub fn workers.internal.Reader.message(mut r: workers.internal.Reader) -> WebSocket.Message {
+    if r.bytes[r.at] == TAG_TEXT { .Text(r.text()) } else { .Bytes(r.vec()) }
+}
+
+pub fn workers.internal.Reader.close(mut r: workers.internal.Reader) -> WebSocket.Close {
+    WebSocket.Close { code: r.int().to_u16(), reason: r.text(), was_clean: r.bool() }
+}
+
+/// The state of `WebSockets.Memory`.
+priv struct Connections {
+    /// Two for each connection, next to each other: 0 belongs to 1, 2 to 3, and so on.
+    ends: Vec<End> = []
+    /// What nobody received yet, and which end it is for.
+    arrived: Vec<(WebSocket, WebSocket.Message)> = []
+}
+
+priv struct End {
+    closed: Option<WebSocket.Close> = .None
+    /// Only an end that a Durable Object accepted has these.
+    tags: Option<Vec<str>> = .None
+    attachment: Option<Vec<u8>> = .None
+}
+
+priv fn Connections.connect(mut c: Connections, tags: Option<Vec<str>>) -> (WebSocket, Response) {
+    let socket = WebSocket { ref: Js.Ref { id: c.ends.len().to_u32() } }
+    c.ends.push(End { tags: tags.clone() })
+    c.ends.push(End {})
+    (socket, Response { status: 101, body: .Stream(Stream { source: socket.peer().ref }) })
+}
+
+priv fn Connections.send(mut c: Connections, from: WebSocket, move message: WebSocket.Message) {
+    if c.ends[from.index()].closed is .None { c.arrived.push((from.peer(), message)) }
+}
+
+priv fn WebSocket.index(s: WebSocket) -> u64 { s.ref.id.to_u64() }
+priv fn WebSocket.peer(s: WebSocket) -> WebSocket { WebSocket { ref: Js.Ref { id: s.ref.id ^ 1 } } }
+
+/// Connections in memory, for tests. A test has both ends of them. The client's comes with the response:
+///
+///     let (socket, response) = workers.accept_websocket(request)?
+///     let client = response.websocket()?
+///     client.send("hi")?
+///     talk(socket)?
+///     assert client.receive()? == .Some(.Text("you said hi"))
+///
+/// Nobody sends anything while a test waits, so `receive` doesn't wait: without a message, it returns `.None`, or fails
+/// at once when it has a `timeout`.
+///
+/// Unlike in a Worker, `receive` and `closed` also work for a socket that a Durable Object accepted. So a test can give
+/// one to a function that has a conversation. And `attach` takes values that are too large for Cloudflare.
+pub layer WebSockets.Memory: WebSockets {
+    let all: std.sync.Shared<std.sync.Mutex<Connections>> = std.sync.Shared.new_mutex<Connections>(Connections {})
+
+    fn open(_options: WebSocket.Options) -> (WebSocket, Response) fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.connect(.None) })
+    }
+
+    fn accept(options: WebSocket.AcceptOptions) -> (WebSocket, Response) fails { Error } {
+        // Cloudflare ignores a tag that is there twice.
+        let distinct: Vec<str> = []
+        for tag in options.tags {
+            if distinct.len() == 10 { fail Error { message: "a Hibernatable WebSocket cannot have more than 10 tags" } }
+            if tag.len() > 256 { fail Error { message: "\"$tag\" is longer than the max tag length (256 characters)." } }
+            if !std.slice.any(distinct, { known => known == tag }) { distinct.push(tag.clone()) }
+        }
+        std.sync.Shared.with_mutex(all, { mut c => c.connect(.Some(distinct.clone())) })
+    }
+
+    fn connect(response: Response) -> WebSocket fails { Error } {
+        if response.body is .Stream(stream) && response.status == 101 { return WebSocket { ref: stream.source } }
+        fail Error { message: "expected a WebSocket, but the answer has status ${response.status}" }
+    }
+
+    fn receive(
+        sockets: [WebSocket], options: WebSocket.ReceiveOptions,
+    ) -> (WebSocket, Option<WebSocket.Message>) fails { Error } {
+        let (first, over) = std.sync.Shared.with_mutex(all, { mut c =>
+            let over = [s for s in sockets if c.ends[s.index()].closed is .Some(_)]
+            let next = c.arrived.find_index { arrival => std.slice.any(sockets) { s => s == arrival.0 } }
+            ((try c.arrived.remove(next ?? c.arrived.len())).ok(), over)
+        })
+        if move first is .Some((to, message)) { return (to, .Some(message)) }
+        if over.len() > 0 { return (over[0], .None) }
+        if options.timeout is .Some(_) { fail Error { name: "TimeoutError", message: "nothing arrived in time" } }
+        (sockets[0], .None)
+    }
+
+    fn send(socket: WebSocket, text: str) fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.send(socket, .Text(text.clone())) })
+    }
+
+    fn send_bytes(socket: WebSocket, bytes: [u8]) fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.send(socket, .Bytes(std.slice.to_vec(bytes))) })
+    }
+
+    fn close(socket: WebSocket, options: WebSocket.CloseOptions) fails { Error } {
+        let code = options.code
+        let reason = options.reason.clone()
+        // The last four stand for connections that end without a code.
+        if code < 1000 || code > 4999 || code is 1004 | 1005 | 1006 | 1015 {
+            fail Error { name: "InvalidAccessError", message: "Invalid WebSocket close code: $code." }
+        }
+        if reason.len() > 123 {
+            let message = "WebSocket close reason must not be longer than 123 bytes when UTF-8 encoded."
+            fail Error { name: "SyntaxError", message }
+        }
+        std.sync.Shared.with_mutex(all, { mut c =>
+            if c.ends[socket.index()].closed is .None {
+                for end in [socket, socket.peer()] {
+                    c.ends[end.index()].closed = .Some(WebSocket.Close { code, reason: reason.clone() })
+                }
+            }
+        })
+    }
+
+    fn closed(socket: WebSocket) -> Option<WebSocket.Close> fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].closed.clone() })
+    }
+
+    fn list(options: WebSocket.ListOptions) -> Vec<WebSocket> fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c =>
+            let found: Vec<WebSocket> = []
+            for i in 0..c.ends.len() {
+                if c.ends[i].closed is .None && c.ends[i].tags is .Some(tags) {
+                    let is_wanted = if options.tag is .Some(name) { tags.contains(name) } else { true }
+                    if is_wanted { found.push(WebSocket { ref: Js.Ref { id: i.to_u32() } }) }
+                }
+            }
+            // Cloudflare does this too. Code that relies on an order should fail in a test.
+            if options.tag is .None { found.reverse() }
+            found
+        })
+    }
+
+    fn tags(socket: WebSocket) -> Vec<str> fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].tags.clone() ?? [] })
+    }
+
+    fn attach(socket: WebSocket, json: str) fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment = .Some(std.bytes.of_str(json)) })
+    }
+
+    fn attachment(socket: WebSocket) -> Option<Vec<u8>> fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment.clone() })
+    }
+
+    fn set_auto_response(_request: str, _response: str) fails { Error } {}
+}

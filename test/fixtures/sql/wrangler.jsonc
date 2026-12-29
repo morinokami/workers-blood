@@ -1,0 +1,17 @@
+{
+  "name": "sql",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "d1_databases": [{ "binding": "DB" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "BANKS", "class_name": "Bank" },
+      { "name": "WITHOUT_SQL", "class_name": "WithoutSql" },
+    ],
+  },
+  "exports": {
+    "Bank": { "type": "durable-object", "storage": "sqlite" },
+    "WithoutSql": { "type": "durable-object", "storage": "legacy-kv" },
+  },
+}

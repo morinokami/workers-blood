@@ -1,0 +1,40 @@
+namespace workers.forms_tests
+
+test "reads forms the way browsers send them" {
+    let req = workers.Request.post("/", .Text("name=Ada+L.&role=%26&tag=a&empty=&&bare&tag=b&bad=%zz%"))
+    provide { workers.Memory } {
+        let form = req.form()?
+        assert form.get("name") == .Some("Ada L.")
+        assert form.get("role") == .Some("&")
+        assert form.get("tag") == .Some("a")
+        assert form.get_all("tag") == ["a", "b"]
+        assert (form.get("empty"), form.get("bare")) == (.Some(""), .Some(""))
+        assert form.get("bad") == .Some("%zz%")
+        assert (form.get("Name"), form.contains("Name"), form.contains("bare")) == (.None, false, true)
+        assert (form.len(), form.is_empty()) == (7, false)
+        assert form.entries()[1] == ("role", "&")
+    }
+}
+
+test "refuses what isn't a form without files" {
+    let req = workers.Request.post("/", .Text("a=1"))
+    provide { workers.Memory } {
+        let type = "Application/X-WWW-Form-Urlencoded ; charset=UTF-8"
+        assert req.clone().with_header("content-type", type).form()? == .from_pairs([("a", "1")])
+        let e = "the form has to come as application/x-www-form-urlencoded, and not as multipart/form-data"
+        let with_files = req.with_header("content-type", "multipart/form-data; boundary=x")
+        assert (try with_files.form()) == .Err(workers.Error { status: 415, message: e })
+    }
+}
+
+test "sends a form that reads as the same one" {
+    let form = workers.Form.new()
+    assert form.is_empty()
+    form.append("scope", "read write")
+    form.append("é&=", "1+1=2 & 100%")
+    form.append("scope", "")
+    let req = workers.Request.post("https://login.example.com/token").with_form(form)
+    assert req.header("content-type") == .Some("application/x-www-form-urlencoded")
+    assert req.body == .Text("scope=read+write&%C3%A9%26%3D=1%2B1%3D2+%26+100%25&scope=")
+    provide { workers.Memory } { assert req.form()? == form }
+}

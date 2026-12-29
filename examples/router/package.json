@@ -1,0 +1,14 @@
+{
+  "name": "router-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0",
+    "workers-blood": "file:../..",
+    "wrangler": "^4.177.0"
+  }
+}

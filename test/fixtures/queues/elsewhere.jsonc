@@ -1,0 +1,6 @@
+{
+  "name": "elsewhere",
+  "main": "elsewhere.js",
+  "compatibility_date": "2026-12-17",
+  "queues": { "consumers": [{ "queue": "elsewhere", "max_batch_timeout": 1 }] },
+}

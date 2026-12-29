@@ -1,0 +1,111 @@
+/// The code in `docs/workflows.md`.
+namespace docs_fixture.workflows
+
+const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+
+@derive(std.Json, Eq, Show)
+struct Signup { address: str, card: str }
+
+fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let signup: Signup = run.params()?
+    if !confirmed(run)? { return }
+    let receipt: str = run.do("charge", retries: 10, timeout: std.time.seconds(30)) { try charge(signup.card, run.id) }?
+    run.command("welcome") { try mail(signup.address, "Welcome! Your receipt has the number $receipt.") }?
+    run.sleep("a week", std.time.seconds(7 * 24 * 60 * 60))?
+    run.command("ask") { try mail(signup.address, "How do you like it so far?") }?
+}
+
+fn mail(to: str, text: str) needs { workers.Email } fails { workers.Error } {
+    let _ = MAIL.send(from: .new("hello@example.com"), to: [.new(to)], subject: "Your account", text: .Some("$text"))?
+}
+
+/// Charges the card, and returns the number of the receipt.
+fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+    let request = workers.Request.post("https://payments.example.com/").with_json(card)
+    // The server takes the money once for each key, however often it is asked.
+    let response = workers.fetch(request.with_header("idempotency-key", id))?
+    if response.status == 402 { fail workers.Error.non_retryable("the card was declined") }
+    if !response.is_ok() { fail workers.Error { message: "the payment server answered ${response.status}" } }
+    response.body.text()?
+}
+
+/// Whether the address was confirmed within a day.
+fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
+    match try run.wait_for_event<bool>("the confirmation", type: "confirmed", timeout: std.time.seconds(24 * 60 * 60)) {
+        .Ok(answer) => answer
+        .Err(workers.Error { name: "WorkflowTimeoutError", .. }) => false
+        .Err(e) => fail e
+    }
+}
+
+/// Says when the instance began, also when it runs again later.
+fn tell_time(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let now: i64 = run.do("now") { Result<i64, workers.Error>.Ok(std.sys.Clock.wall().ns) }?
+    run.command("tell") { try mail("ada@example.com", std.time.format_rfc3339(std.time.Timestamp { ns: now })) }?
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    match req.path() {
+        "/signups" => {
+            let instance = SIGNUPS.create(req.json<Signup>()?)?
+            workers.Response.text(instance.id, status: 202)
+        }
+        "/confirm" => {
+            SIGNUPS.get(req.query("id") ?? "").send_event("confirmed", true)?
+            workers.Response.text("thank you\n")
+        }
+        _ => .empty(404)
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_workflow("Signup") { run => try sign_up(run) }
+    }
+}
+
+/// Is out of order the first time, and declines a card with the number 0.
+layer Payments: workers.Fetch {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        let asked = std.sync.Shared.with_mutex(asked, { mut asked => asked += 1; asked })
+        if request.body == .Text("\"0\"") { return .empty(402) }
+        if asked == 1 { workers.Response.empty(503) } else { workers.Response.text("r-$asked") }
+    }
+}
+
+test "charges and welcomes whoever confirms the address" {
+    provide { workers.Memory } {
+        provide { Payments } {
+            let instance = SIGNUPS.create(Signup { address: "ada@example.com", card: "4242" })?
+            instance.send_event("confirmed", true)?
+            sign_up(workers.Workflows.Memory.created(SIGNUPS)[0])?
+            let texts = [mail.text.clone() ?? "" for mail in workers.Email.Memory.sent(MAIL)]
+            assert texts == ["Welcome! Your receipt has the number r-2.", "How do you like it so far?"]
+        }
+    }
+}
+
+test "tells the time" {
+    provide { workers.Memory } {
+        SIGNUPS.create(std.json.Value.Null)?
+        tell_time(workers.Workflows.Memory.created(SIGNUPS)[0])?
+        assert [mail.text.clone() for mail in workers.Email.Memory.sent(MAIL)] == [.Some("1970-01-01T00:00:00Z")]
+    }
+}
+
+test "charges nobody who doesn't confirm, and gives up on a declined card" {
+    provide { workers.Memory } {
+        provide { Payments } {
+            for card in ["4242", "0"] { SIGNUPS.create(Signup { address: "ada@example.com", card: card.clone() })? }
+            let runs = workers.Workflows.Memory.created(SIGNUPS)
+            sign_up(runs[0])?
+            SIGNUPS.get(runs[1].id).send_event("confirmed", true)?
+            assert (try sign_up(runs[1])) == .Err(workers.Error { message: "the card was declined" })
+            assert workers.Email.Memory.sent(MAIL).is_empty()
+        }
+    }
+}

@@ -1,0 +1,25 @@
+namespace workers
+
+/// Everything a Worker can use, for `main` to provide. What the Worker doesn't use takes no space in it.
+///
+/// `needs { workers.Live }` is short for all of these services, for a function that shouldn't have to list its own.
+pub bundle Live = {
+    Js.Live, Platform.Live, Streams.Live, Fetch.Live, WebSockets.Live,
+    Kv.Live, R2.Live, Storage.Live, Queues.Live, Caches.Live, Workflows.Live, Email.Live,
+    Sockets.Live, SocketPoll, std.sys.TlsRoots.Empty,
+    std.sys.Clock.Live, std.sys.Random.Live, Variables, Console,
+}
+
+/// The same services in memory, for tests: a function that runs under `workers.Live` runs under this too. The clock
+/// stands still, the environment is empty, and whatever is logged is gone. What leads out of the program fails:
+/// requests to other servers, calls to other Workers and to Durable Objects, `workers.connect`, `workers.secret`,
+/// `Hyperdrive.connection_string`, and `workers.Js` with all that needs JavaScript, such as `workers.rewrite_html`.
+///
+/// To change any of it, provide another layer inside:
+/// `provide { workers.Memory } { provide { std.sys.Env.Fixed(map) } { … } }`.
+pub bundle Memory = {
+    Js.Denied, Platform.Memory, Streams.Memory, Fetch.Denied, WebSockets.Memory,
+    Kv.Memory, R2.Memory, Storage.Memory, Queues.Memory, Caches.Memory, Workflows.Memory, Email.Memory,
+    Sockets.Denied, std.sys.Poll.Test, std.sys.TlsRoots.Empty,
+    std.sys.Clock.Fixed, TestRandom, std.sys.Env.Empty, std.Log.Null, std.sys.Stdio.Null,
+}

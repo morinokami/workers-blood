@@ -1,0 +1,279 @@
+namespace workers
+
+/// What this package's functions fail with. Most of the time it is an error JavaScript threw, such as
+/// for a binding that is missing from the Worker's configuration.
+///
+/// A handler can fail with one of its own too. With a status below 500, the client gets that status and
+/// the message: `fail workers.Error { status: 404, message: "no such note" }`.
+@derive(Eq)
+pub struct Error {
+    /// The `name` of the JavaScript error, such as `TypeError`.
+    pub name: str = "Error"
+    pub message: str
+    /// What the client of a `fetch` handler gets that fails with this, and what the caller of a method does. See
+    /// `workers.Status`.
+    pub status: u16 = 500
+    /// Whether a Durable Object says that the same call may work if you try it again.
+    pub retryable: bool = false
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) {
+        if e.name != "Error" { s.push("${e.name}: ") }
+        s.push(e.message)
+    }
+}
+
+/// The JavaScript around a Worker. Every binding in this package is built on it, and with it you can
+/// reach what the package doesn't cover:
+///
+///     let ai = workers.Js.env("AI")?
+///     let reply: Reply = ai.call_json("run", [.text(MODEL), .json(prompt)])?
+pub shareable service Js {
+    /// Does `op` to `target`, and waits for the result when it is a promise. `args` are encoded values.
+    priv fn send(op: Js.Op, target: Js.Ref, name: str, args: [u8], payload: [u8], want: Js.Want) -> Js.Reply fails { Error }
+    priv fn release(ref: Js.Ref)
+}
+
+/// An object that stays in JavaScript. It is good for the event that is being handled. Two of them are equal when they
+/// are the same object.
+@derive(Copy, Eq, Show)
+@repr(transparent)
+pub struct Js.Ref { priv id: u32 }
+
+/// The binding `name` of the Worker, or the class `name` that it defines itself.
+pub fn Js.env(name: str) -> Js.Ref needs { Js } fails { Error } {
+    ref_from(name, Js.send(.Call, HOST, "env.binding", args().binding(name).out, [], .Ref)?)?
+}
+
+/// Something in JavaScript's global scope: `workers.Js.global("crypto.subtle")`.
+pub fn Js.global(name: str) -> Js.Ref needs { Js } fails { Error } { GLOBAL.get_ref(name)? }
+
+/// A new object of a class in the global scope: `workers.Js.construct("URL", [.text(url)])`.
+pub fn Js.construct(name: str, args: [Js.Value] = []) -> Js.Ref needs { Js } fails { Error } {
+    ref_from(name, Js.send(.New, GLOBAL, name, encode_values(args), [], .Ref)?)?
+}
+
+/// The `ctx` that JavaScript handlers get, with `waitUntil`, `props` and so on.
+pub fn Js.context() -> Js.Ref { CTX }
+
+/// The `Request` that is being handled, for what `workers.Request` can't do. This reads a form with files:
+/// `workers.Js.request()?.call_ref("formData")?`.
+pub fn Js.request() -> Js.Ref needs { Js } fails { Error } { EVENT.get_ref("request")? }
+
+/// A property. `name` can be a path, such as `searchParams.size`, here and in all the functions below.
+pub fn Js.Ref.get(r: Js.Ref, name: str) -> Js.Value needs { Js } fails { Error } {
+    value_from(Js.send(.Get, r, name, [], [], .Value)?)
+}
+
+/// A property that is an object to stay in JavaScript.
+pub fn Js.Ref.get_ref(r: Js.Ref, name: str) -> Js.Ref needs { Js } fails { Error } {
+    ref_from(name, Js.send(.Get, r, name, [], [], .Ref)?)?
+}
+
+/// A property, decoded from the JSON that JavaScript makes of it.
+pub fn Js.Ref.get_json<T: std.Json>(r: Js.Ref, name: str) -> T needs { Js } fails { Error } {
+    json_from<T>(name, Js.send(.Get, r, name, [], [], .Json)?)?
+}
+
+pub fn Js.Ref.set(r: Js.Ref, name: str, value: Js.Value) needs { Js } fails { Error } {
+    let _ = Js.send(.Set, r, name, args().value(value).out, [], .Nothing)?
+}
+
+/// Calls a method. When it returns a promise, this waits for it, and so do the ones below.
+pub fn Js.Ref.call(r: Js.Ref, name: str, args: [Js.Value] = []) -> Js.Value needs { Js } fails { Error } {
+    value_from(Js.send(.Call, r, name, encode_values(args), [], .Value)?)
+}
+
+/// Calls a method that returns an object to stay in JavaScript.
+pub fn Js.Ref.call_ref(r: Js.Ref, name: str, args: [Js.Value] = []) -> Js.Ref needs { Js } fails { Error } {
+    ref_from(name, Js.send(.Call, r, name, encode_values(args), [], .Ref)?)?
+}
+
+/// Calls a method, and decodes the JSON that JavaScript makes of the result.
+pub fn Js.Ref.call_json<T: std.Json>(r: Js.Ref, name: str, args: [Js.Value] = []) -> T needs { Js } fails { Error } {
+    json_from<T>(name, Js.send(.Call, r, name, encode_values(args), [], .Json)?)?
+}
+
+/// Calls a method that returns text or bytes.
+pub fn Js.Ref.call_bytes(r: Js.Ref, name: str, args: [Js.Value] = []) -> Vec<u8> needs { Js } fails { Error } {
+    bytes_in(Js.send(.Call, r, name, encode_values(args), [], .Bytes)?) ?? fail nullish(name)
+}
+
+/// Calls a method without waiting for the promise it returns, so that several can be on their way at once.
+pub fn Js.Ref.start(r: Js.Ref, name: str, args: [Js.Value] = []) -> Js.Promise needs { Js } fails { Error } {
+    Js.Promise { ref: ref_from(name, Js.send(.Start, r, name, encode_values(args), [], .Ref)?)? }
+}
+
+/// The result of a call that `Js.Ref.start` made.
+@derive(Copy, Eq, Show)
+pub struct Js.Promise { pub ref: Js.Ref }
+
+pub fn Js.Promise.wait(p: Js.Promise) -> Js.Value needs { Js } fails { Error } {
+    value_from(Js.send(.Wait, p.ref, "", [], [], .Value)?)
+}
+
+pub fn Js.Promise.wait_json<T: std.Json>(p: Js.Promise) -> T needs { Js } fails { Error } {
+    json_from<T>("the promise", Js.send(.Wait, p.ref, "", [], [], .Json)?)?
+}
+
+/// Lets go of the object before the event ends. A handler that runs for long, such as one that serves a WebSocket, does
+/// this with every object it is done with.
+pub fn Js.Ref.release(r: Js.Ref) needs { Js } { Js.release(r) }
+
+// The other Blood packages that come with this one use these two. Like everything in `workers.internal`, they change
+// without notice.
+
+/// Calls a function of `src/runtime/host.js`.
+pub fn workers.internal.host(name: str, args: [Js.Value]) -> Js.Value needs { Js } fails { Error } {
+    value_from_host(name, args)?
+}
+
+/// The event that is being handled, which some of those functions take.
+pub fn workers.internal.event() -> Js.Ref { EVENT }
+
+priv fn value_from_host(name: str, args: [Js.Value]) -> Js.Value needs { Js } fails { Error } {
+    value_from(Js.send(.Call, HOST, name, encode_values(args), [], .Value)?)
+}
+
+priv fn ref_of(id: u32) -> Js.Ref { Js.Ref { id } }
+
+priv fn value_from(move reply: Js.Reply) -> Js.Value {
+    let at: u64 = 0
+    if move reply is .Bytes(bytes) { decode_value(bytes, mut at) } else { .Undefined }
+}
+
+priv fn ref_from(name: str, reply: Js.Reply) -> Js.Ref fails { Error } {
+    if reply is .Ref(ref) { ref } else { fail nullish(name) }
+}
+
+priv fn nullish(name: str) -> Error { Error { name: "TypeError", message: "$name is null or undefined" } }
+
+/// Decodes a value that crossed as JSON. JavaScript has none for `undefined`.
+priv fn json_from<T: std.Json>(name: str, move reply: Js.Reply) -> T fails { Error } {
+    decode_json<T>(name, bytes_in(reply) ?? std.bytes.of_str("null"))?
+}
+
+// `src/runtime/instance.js` puts these in its table before each event.
+priv const EVENT: Js.Ref = Js.Ref { id: 1 }
+priv const ENV: Js.Ref = Js.Ref { id: 2 }
+priv const CTX: Js.Ref = Js.Ref { id: 3 }
+priv const GLOBAL: Js.Ref = Js.Ref { id: 4 }
+priv const HOST: Js.Ref = Js.Ref { id: 5 }
+
+/// What to do with the target. `src/runtime/instance.js` numbers these in the same order, from 0.
+@derive(Copy, Eq, Show)
+@repr(u32)
+priv enum Js.Op {
+    /// `target.name(...args)`. The name can be a path, such as `crypto.subtle.digest`.
+    Call
+    /// `target.name`
+    Get
+    /// `target.name = args[0]`
+    Set
+    /// `new target.name(...args)`
+    New
+    /// `Call`, whose promise is the result, so that several can be on their way at once.
+    Start
+    /// Waits for a promise that `Start` left, or takes any other value as it is.
+    Wait
+}
+
+/// How the result comes back. `src/runtime/instance.js` numbers these in the same order, from 0.
+@derive(Copy, Eq, Show)
+@repr(u32)
+priv enum Js.Want {
+    Nothing
+    Ref
+    /// Text as UTF-8, or the bytes of a buffer.
+    Bytes
+    /// The text `JSON.stringify` gives.
+    Json
+    /// The encoding of a `Js.Value`.
+    Value
+}
+
+priv enum Js.Reply {
+    /// `null` or `undefined`, or whatever came where nothing was wanted.
+    Nothing
+    Ref(Js.Ref)
+    Bytes(Vec<u8>)
+}
+
+priv fn bytes_in(move r: Js.Reply) -> Option<Vec<u8>> {
+    if move r is .Bytes(bytes) { .Some(bytes) } else { .None }
+}
+
+priv shareable extern service Imports {
+    fn call(op: Js.Op, target: Js.Ref, name: [u8], args: [u8], payload: [u8], want: Js.Want) -> i32 = "workers_blood_call"
+    fn wait() -> i32 = "workers_blood_wait"
+    fn take(mut out: [u8]) = "workers_blood_take"
+    fn release(ref: Js.Ref) = "workers_blood_release"
+}
+
+priv const NULLISH: i32 = -1
+priv const PENDING: i32 = -2
+priv const FAILED: i32 = -3
+
+/// JavaScript in the Worker's isolate.
+pub layer Js.Live: Js needs { Imports } {
+    fn send(op: Js.Op, target: Js.Ref, name: str, args: [u8], payload: [u8], want: Js.Want) -> Js.Reply fails { Error } {
+        let code = Imports.call(op, target, name, args, payload, want)
+        if code == PENDING { code = Imports.wait() }
+        if code <= FAILED { fail take_error(FAILED - code) }
+        if code == NULLISH || want is .Nothing { return .Nothing }
+        if want is .Ref || op is .Start { return .Ref(Js.Ref { id: code.to_u32() }) }
+        .Bytes(take(code))
+    }
+
+    fn release(ref: Js.Ref) { Imports.release(ref) }
+}
+
+/// No JavaScript at all, for tests: whatever asks for some fails.
+pub layer Js.Denied: Js {
+    fn send(_op: Js.Op, _target: Js.Ref, name: str, _args: [u8], _payload: [u8], _want: Js.Want) -> Js.Reply fails { Error } {
+        fail Error { message: "there is no JavaScript to call $name in a test" }
+    }
+    fn release(_ref: Js.Ref) {}
+}
+
+priv fn take(len: i32) -> Vec<u8> needs { Imports } {
+    let out = Vec.filled<u8>(len.to_u64(), 0)
+    Imports.take(mut out.view_of_mut())
+    out
+}
+
+priv fn take_error(len: i32) -> Error needs { Imports } {
+    let bytes = take(len)
+    let at: u64 = 0
+    let name = decode_value(bytes, mut at)
+    let message = decode_value(bytes, mut at)
+    Error {
+        name: (name.as_str() ?? "Error").to_owned()
+        message: (message.as_str() ?? "").to_owned()
+        retryable: decode_value(bytes, mut at).as_bool() ?? false
+        status: (decode_value(bytes, mut at).as_i64() ?? 500).to_u16()
+    }
+}
+
+// The next four call a function of `src/runtime/host.js`, and differ in what comes back.
+
+/// A list with a value for each thing there is to know, or null.
+priv fn call_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> workers.internal.Reader needs { Js } fails { Error } {
+    reader_of(bytes_in(Js.send(.Call, HOST, name, args.out, payload, .Value)?) ?? [])
+}
+
+/// Nothing.
+priv fn tell_host(name: str, args: workers.internal.Args, payload: [u8] = []) needs { Js } fails { Error } {
+    let _ = Js.send(.Call, HOST, name, args.out, payload, .Nothing)?
+}
+
+/// Bytes, or the UTF-8 of a string.
+priv fn bytes_from_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> Option<Vec<u8>> needs { Js } fails { Error } {
+    bytes_in(Js.send(.Call, HOST, name, args.out, payload, .Bytes)?)
+}
+
+/// An object that stays in JavaScript.
+priv fn ref_from_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> Option<Js.Ref> needs { Js } fails { Error } {
+    if Js.send(.Call, HOST, name, args.out, payload, .Ref)? is .Ref(ref) { .Some(ref) } else { .None }
+}

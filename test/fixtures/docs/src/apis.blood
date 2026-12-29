@@ -1,0 +1,127 @@
+/// The code of `docs/apis.md` that isn't in `examples/http-app`.
+namespace docs_fixture.apis
+
+@derive(std.Json, Eq, Show)
+struct Note { id: str, text: str }
+
+@derive(http.Api)
+service Notes {
+    @http.get(path: "/notes/{id}")
+    fn get(id: str) -> Note fails { std.NotFound }
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
+    match (req.method, req.path()) {
+        (.Get, "/openapi.json") => {
+            let document = Notes.Http.contract().openapi()
+            workers.Response.text(document).with_header("content-type", "application/json")
+        }
+        _ => workers.http.answer(req)?
+    }
+}
+
+layer Events: http.Exchange needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/time", 0)?
+        b.add(.Get, "/logo", 1)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        match req.route_id() {
+            0 => .Pull { head: .sse(), flight: .new(0) }
+            _ => .Pipe { upstream: .get("https://example.com/logo.svg") }
+        }
+    }
+
+    /// Tells the time every second.
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        std.time.sleep(std.time.seconds(1))
+        out.push_str("data: ${std.time.format_rfc3339(std.sys.Clock.wall())}\n\n")
+        .More
+    }
+}
+
+pub fn main() {
+    provide { workers.Live, Events } { workers.http.on_fetch_exchange() }
+}
+
+/// A note from another Worker, which the configuration binds to `API`.
+fn note(id: str) -> Note needs { workers.Live } fails { http.ClientError } {
+    provide { workers.http.Fetch(workers.service_binding("API")), http.Call.FromClient } {
+        Notes.Http.Client { base: "http://notes" }.get(id)?
+    }
+}
+
+/// The news, wherever they have moved to.
+fn news() -> str needs { workers.Live } fails { http.ClientError } {
+    provide { workers.http.Fetch(.Internet), http.Client.Redirects(http.RedirectConfig {}) } {
+        std.text.from_utf8_lossy(http.Client.execute(.get("https://example.com/news"))?.body)
+    }
+}
+
+layer OneNote: Notes {
+    fn get(id: str) -> Note fails { std.NotFound } {
+        if id == "1" { Note { id: "1", text: "Buy garlic" } } else { fail std.NotFound {} }
+    }
+}
+
+/// Answers in place of the Worker behind `API`, and of example.com.
+layer Others: workers.Fetch needs { workers.Streams } {
+    fn fetch(to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        if to is .Binding("API") {
+            return provide { OneNote, Notes.Http.App } { handle(request)? }
+        }
+        match request.url {
+            "https://example.com/news" => .redirect("/latest")
+            "https://example.com/latest" => .text("The garlic is sold out")
+            _ => .text("<svg>")
+        }
+    }
+}
+
+test "an app answers next to other things" {
+    provide { workers.Memory, OneNote, Notes.Http.App } {
+        assert handle(.get("https://x/openapi.json"))?.body.text()?.contains("/notes/{id}")
+        assert handle(.get("https://x/notes/1"))?.body.text()? == r#"{"id":"1","text":"Buy garlic"}"#
+        assert handle(.get("https://x/"))?.status == 404
+    }
+}
+
+/// Lets nobody in without the key.
+layer Gate: http.HeadGate {
+    fn check_head(req: http.Request) -> http.HeadVerdict {
+        if req.header("x-key") is .Some("secret") { .Proceed } else { .Reply(.status(401)) }
+    }
+}
+
+test "a gate stands in front of an app" {
+    provide { workers.Memory, OneNote, Notes.Http.App, Gate, http.Exchange.FromAppGated } {
+        let req = workers.Request.get("https://x/notes/1")
+        assert workers.http.answer_exchange(req)?.status == 401
+        req.headers.append("x-key", "secret")
+        assert workers.http.answer_exchange(req)?.status == 200
+    }
+}
+
+test "an exchange pipes, and tells the time" {
+    provide { workers.Memory } {
+        provide { Others, Events } {
+            assert workers.http.answer_exchange(.get("https://x/logo"))?.body.text()? == "<svg>"
+            let out = std.bytes.Bytes.new()
+            assert http.Exchange.pull(http.RequestMeta {}, .new(0), mut out) is .More
+            let time = std.time.format_rfc3339(std.sys.Clock.wall())
+            assert std.text.from_utf8_lossy(out.view_of()) == "data: $time\n\n"
+        }
+    }
+}
+
+test "http.Client reaches other Workers and the internet" {
+    provide { workers.Memory } {
+        provide { Others } {
+            assert note("1")? == Note { id: "1", text: "Buy garlic" }
+            assert (try note("2")) is .Err(e) && e.status() == .Some(404)
+            assert news()? == "The garlic is sold out"
+        }
+    }
+}

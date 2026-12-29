@@ -1,0 +1,59 @@
+/// The code in `docs/cache.md`.
+namespace docs_fixture.cache
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+@derive(std.Json, Eq, Show)
+struct Rates { usd: str, jpy: str }
+
+fn titles(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Kv, workers.Streams } fails { workers.Error } {
+    workers.cache().respond(req) {
+        let titles = [key.name.clone() for key in NOTES.list()?.keys]
+        workers.Response.json(titles).with_header("cache-control", "max-age=60")
+    }?
+}
+
+fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
+    let key = workers.Request { url: "https://example.com${req.path()}", ..req.clone() }
+    workers.cache().respond(key) {
+        workers.Response.text("the same for every query\n").with_header("cache-control", "max-age=60")
+    }?
+}
+
+const RATES: workers.Cache = workers.cache("rates")
+
+/// The rates, at most ten minutes old.
+fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Streams } fails { workers.Error } {
+    let key = workers.Request.get("https://example.com/rates")
+    if RATES.get(key)? is .Some(stored) { return stored.body.json()? }
+    let response = workers.fetch(.get("https://api.example.com/rates"))?
+    let rates: Rates = response.body.json()?
+    RATES.put(key, workers.Response.json(rates).with_header("cache-control", "max-age=600"))?
+    rates
+}
+
+layer RatesServer: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, _request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        workers.Response.json(Rates { usd: "1.17", jpy: "183.2" })
+    }
+}
+
+test "the server is asked once" {
+    provide { workers.Memory } {
+        provide { RatesServer } { assert recent_rates()?.usd == "1.17" }
+        // Nobody answers any more.
+        assert recent_rates()?.usd == "1.17"
+    }
+}
+
+test "pages come from the cache" {
+    provide { workers.Memory } {
+        NOTES.put("milk", "two bottles")?
+        let first = titles(.get("https://x/titles"))?
+        NOTES.put("tea", "")?
+        assert first.body == .Text(r#"["milk"]"#)
+        assert titles(.get("https://x/titles"))? == first
+        let made = page(.get("https://example.com/about?from=mail"))?
+        assert workers.cache().get(.get("https://example.com/about"))? == .Some(made)
+    }
+}

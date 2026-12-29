@@ -1,0 +1,303 @@
+namespace workers
+
+/// Cloudflare Queues: messages that a Worker sends now and handles later, or leaves to another Worker. Now and then one
+/// arrives twice, and the order is only roughly kept. Go through a `Queue`, a `Queue.Batch` or a `Queue.Message` rather
+/// than calling these directly.
+pub shareable service Queues {
+    fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error }
+    fn ack(message: Queue.Message)
+    fn retry(message: Queue.Message, options: Queue.RetryOptions)
+    /// Tells the ID of the message that `Queue.Batch.each` is at, so that a trap costs no other one.
+    fn at(id: Option<str>) {}
+}
+
+/// A queue to send messages to: `const ORDERS: workers.Queue = workers.queue("ORDERS")`.
+@derive(Eq, Show)
+pub struct Queue { priv binding: str }
+
+/// The queue that the Worker's configuration binds to `binding`, as in
+/// `env: { ORDERS: bindings.queue({ name: "orders" }) }`.
+pub fn queue(binding: str) -> Queue { Queue { binding: copy_of(binding) } }
+
+@derive(Copy)
+pub struct Queue.SendOptions {
+    /// How long the queue holds the message back, at most 24 hours. Without it, the queue's own delay counts, which
+    /// `cf queues edit --settings-delivery-delay` sets.
+    pub delay: Option<std.time.Duration> = .None
+}
+
+/// Sends text, which travels as JSON, as with JavaScript's `send`. A message has at most 128 KB, and a quote or a line
+/// break in the text takes two bytes of them.
+pub fn Queue.send(q: Queue, text: str, options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
+    Queues.send(q.binding, [.Text(text.clone())], options)?
+}
+
+/// Sends `value` as JSON. A consumer in JavaScript gets an integer past 2^53 as a `BigInt`, so that it isn't rounded.
+pub fn Queue.send_json<T: std.Json>(q: Queue, value: T, options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
+    Queues.send(q.binding, [.json(value)], options)?
+}
+
+pub fn Queue.send_bytes(q: Queue, bytes: [u8], options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
+    Queues.send(q.binding, [.Bytes(std.slice.to_vec(bytes))], options)?
+}
+
+/// Sends several messages at once, at most 100 of them with 256 KB together:
+///
+///     ORDERS.send_batch([.json(order) for order in orders])?
+pub fn Queue.send_batch(q: Queue, messages: [Queue.Message.Body], options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
+    if !messages.is_empty() { Queues.send(q.binding, messages, options)? }
+}
+
+/// What a message carries.
+@derive(Eq, Show)
+pub enum Queue.Message.Body {
+    Text(str)
+    /// JSON text. `.json(order)` makes it of a value.
+    Json(str)
+    Bytes(Vec<u8>)
+}
+
+/// `value` as JSON.
+pub fn Queue.Message.Body.json<T: std.Json>(value: T) -> Queue.Message.Body { .Json(std.json.encode(value)) }
+
+/// A message that a queue delivers.
+@derive(Eq, Show)
+pub struct Queue.Message {
+    /// Stays the same when the queue delivers the message again.
+    pub id: str
+    pub timestamp: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// How often the queue has delivered it, this time included.
+    pub attempts: u64 = 1
+    pub body: Queue.Message.Body
+}
+
+@derive(Copy)
+pub struct Queue.RetryOptions {
+    /// How long the queue waits before it delivers the message again, at most 24 hours. Without it, the `retryDelay` of
+    /// the queue's trigger in the Worker's configuration counts.
+    pub delay: Option<std.time.Duration> = .None
+}
+
+/// The message as text. Bytes that aren't UTF-8 turn into U+FFFD.
+pub fn Queue.Message.text(m: Queue.Message) -> str {
+    match m.body {
+        .Text(text) | .Json(text) => text.clone()
+        .Bytes(bytes) => std.text.from_utf8_lossy(bytes)
+    }
+}
+
+pub fn Queue.Message.bytes(m: Queue.Message) -> Vec<u8> {
+    match m.body {
+        .Text(text) | .Json(text) => std.bytes.of_str(text)
+        .Bytes(bytes) => bytes.clone()
+    }
+}
+
+/// The message, decoded from JSON. JSON that was sent as text or as bytes works too. Where `T` can be a string, as
+/// `std.json.Value` can, text stays one.
+pub fn Queue.Message.json<T: std.Json>(m: Queue.Message) -> T fails { Error } {
+    let what = "message ${m.id}"
+    match m.body {
+        // It can be a string that was sent as JSON, or JSON that was sent as text.
+        .Text(text) => std.json.decode<T>(std.json.encode(text)) catch { _ => decode_json<T>(what, text)? }
+        .Json(text) => decode_json<T>(what, text)?
+        .Bytes(bytes) => decode_json<T>(what, bytes)?
+    }
+}
+
+/// Tells the queue that this message is done, even if the handler fails later. The first decision about a message
+/// counts: `retry` can't take this back.
+pub fn Queue.Message.ack(m: Queue.Message) needs { Queues } { Queues.ack(m) }
+
+/// Has the queue deliver this message again. After 3 retries, unless the Worker's configuration has another number, the
+/// queue deletes it or moves it to its dead letter queue.
+pub fn Queue.Message.retry(m: Queue.Message, options: Queue.RetryOptions = .{}) needs { Queues } { Queues.retry(m, options) }
+
+/// Messages that a queue delivers together.
+@derive(Eq, Show)
+pub struct Queue.Batch {
+    /// The name of the queue, for a Worker that takes the messages of several.
+    pub queue: str
+    pub messages: Vec<Queue.Message>
+}
+
+/// Tells the queue that all messages are done, except those that have a decision already.
+pub fn Queue.Batch.ack_all(b: Queue.Batch) needs { Queues } {
+    for message in b.messages { message.ack() }
+}
+
+/// Has the queue deliver all messages again, except those that have a decision already.
+pub fn Queue.Batch.retry_all(b: Queue.Batch, options: Queue.RetryOptions = .{}) needs { Queues } {
+    for message in b.messages { message.retry(options) }
+}
+
+/// Runs `handler` for one message after another. When it returns, that message is done. When it fails, the failure goes
+/// to the log, and that message is delivered again.
+///
+///     workers.on_queue { batch => batch.each { message => try pack(message) } }
+///
+/// Without `each`, one bad message has the whole batch delivered again. Even a trap costs only the message it happened
+/// at: `main` runs again for the rest of the batch. The handler can also decide by itself, for example with
+/// `message.retry(delay: .Some(std.time.seconds(60)))`.
+pub fn Queue.Batch.each<O: Outcome>(b: Queue.Batch, handler: Queue.Message -> O) needs { Queues, std.Log } {
+    for message in b.messages {
+        Queues.at(.Some(message.id.clone()))
+        if handler(message).to_outcome() is .Err(e) {
+            let error = "$e"
+            std.Log.error("a message failed", [
+                .Str("queue", b.queue), .Str("id", message.id),
+                .Uint("attempts", message.attempts), .Str("error", error),
+            ])
+            message.retry()
+        } else {
+            message.ack()
+        }
+    }
+    Queues.at(.None)
+}
+
+/// Handles the messages of the queues that the Worker's configuration has a trigger for, a batch at a time:
+/// `triggers: [triggers.queue({ name: "orders" })]`.
+///
+/// When the handler returns, all messages of the batch are done. When it fails, all are delivered again. `ack` and
+/// `retry` decide otherwise about a single message, and `Queue.Batch.each` about every one.
+pub fn on_queue<O: Outcome>(handler: Queue.Batch -> O) needs { Js } {
+    if !is_event("queue") { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    let queue = r.text()
+    let messages = [
+        Queue.Message { id: r.text(), timestamp: r.timestamp(), attempts: r.int(), body: r.message_body() }
+        for _ in 0..r.int()
+    ]
+    finish(handler(Queue.Batch { queue, messages }))
+}
+
+priv fn workers.internal.Reader.message_body(mut r: workers.internal.Reader) -> Queue.Message.Body {
+    match r.text() {
+        "text" => .Text(r.text())
+        "bytes" => .Bytes(r.vec())
+        _ => .Json(r.text())
+    }
+}
+
+/// The queues of the Worker's configuration, and the batch that the event is about.
+pub layer Queues.Live: Queues needs { Js } {
+    fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
+        let args = args().binding(binding).option_seconds(options.delay)
+        for message in messages {
+            args = match message {
+                // Not as "text": Cloudflare cuts that off at U+0000, and garbles at times what isn't ASCII in it
+                // (December 2026).
+                .Text(text) => args.text("json").text(text)
+                .Json(json) => args.text("json").json(json)
+                .Bytes(bytes) => args.text("bytes").bytes(bytes)
+            }
+        }
+        tell_host("queues.send", args)?
+    }
+
+    fn ack(message: Queue.Message) { tell_event("ack", args().text(message.id)) }
+    fn retry(message: Queue.Message, options: Queue.RetryOptions) {
+        tell_event("retry", args().text(message.id).option_seconds(options.delay))
+    }
+    fn at(id: Option<str>) { tell_event("at", args().option_text(id)) }
+}
+
+priv fn tell_event(method: str, args: workers.internal.Args) needs { Js } {
+    let _ = Js.send(.Call, EVENT, method, args.out, [], .Nothing) catch { e => return fail_event(e) }
+}
+
+/// What `Queues.Memory` was told. Its functions, such as `Queues.Memory.sent`, read it.
+pub shareable service Queues.TestControl {
+    /// Each message with its delay.
+    priv fn sent(binding: str) -> Vec<(Queue.Message, Option<std.time.Duration>)>
+    priv fn acked() -> Vec<str>
+    priv fn retried() -> Vec<(str, Option<std.time.Duration>)>
+}
+
+priv struct Queues.Told {
+    /// The binding, the message and its delay.
+    sent: Vec<(str, Queue.Message, Option<std.time.Duration>)> = []
+    acked: Vec<str> = []
+    retried: Vec<(str, Option<std.time.Duration>)> = []
+    /// The ID of each message that has a decision, and the attempt.
+    decided: Vec<(str, u64)> = []
+}
+
+/// Whether this is the first decision about the message.
+priv fn Queues.Told.decide(mut t: Queues.Told, message: Queue.Message) -> bool {
+    let delivery = (message.id.clone(), message.attempts)
+    if t.decided.contains(delivery) { return false }
+    t.decided.push(delivery)
+    true
+}
+
+/// The body as a consumer gets it: JavaScript can't tell the JSON string "hello" from the text hello.
+priv fn Queue.Message.Body.delivered(b: Queue.Message.Body) -> Queue.Message.Body {
+    if b is .Json(json) && (try std.json.decode<str>(json)) is .Ok(text) { .Text(text) } else { b.clone() }
+}
+
+/// Queues in memory, for tests. They deliver nothing by themselves. A test hands the messages to the consumer, and then
+/// looks at what became of them:
+///
+///     test "packs what was ordered" {
+///         provide { workers.Memory } {
+///             ORDERS.send_json(Order { id: "7", item: "tea" })?
+///             let messages = workers.Queues.Memory.sent(ORDERS)
+///             workers.Queue.Batch { queue: "orders", messages }.each { message => try pack(message) }
+///             assert workers.Queues.Memory.acked() == ["1"]
+///         }
+///     }
+///
+/// They refuse more than 100 messages at once, as Cloudflare does, but don't look at sizes and delays.
+pub layer Queues.Memory: Queues, Queues.TestControl {
+    let told: std.sync.Shared<std.sync.Mutex<Queues.Told>> = std.sync.Shared.new_mutex<Queues.Told>(Queues.Told {})
+
+    fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
+        if messages.len() > 100 {
+            fail Error { message: "a queue takes at most 100 messages at once, not ${messages.len()}" }
+        }
+        std.sync.Shared.with_mutex(told, { mut t =>
+            for body in messages {
+                let message = Queue.Message { id: "${t.sent.len() + 1}", body: body.delivered() }
+                t.sent.push((binding.clone(), message, options.delay))
+            }
+        })
+    }
+
+    fn ack(message: Queue.Message) {
+        std.sync.Shared.with_mutex(told, { mut t => if t.decide(message) { t.acked.push(message.id.clone()) } })
+    }
+
+    fn retry(message: Queue.Message, options: Queue.RetryOptions) {
+        std.sync.Shared.with_mutex(told, { mut t =>
+            if t.decide(message) { t.retried.push((message.id.clone(), options.delay)) }
+        })
+    }
+
+    fn sent(binding: str) -> Vec<(Queue.Message, Option<std.time.Duration>)> {
+        std.sync.Shared.with_mutex(told, { mut t => [(one.1.clone(), one.2) for one in t.sent if one.0 == binding] })
+    }
+
+    fn acked() -> Vec<str> { std.sync.Shared.with_mutex(told, { mut t => t.acked.clone() }) }
+
+    fn retried() -> Vec<(str, Option<std.time.Duration>)> {
+        std.sync.Shared.with_mutex(told, { mut t => t.retried.clone() })
+    }
+}
+
+/// The messages that were sent to `queue`. Their IDs count the messages to all queues, starting with "1".
+pub fn Queues.Memory.sent(queue: Queue) -> Vec<Queue.Message> needs { Queues.TestControl } {
+    [one.0.clone() for one in Queues.TestControl.sent(queue.binding)]
+}
+
+/// How long each message that was sent to `queue` has to wait.
+pub fn Queues.Memory.delays(queue: Queue) -> Vec<Option<std.time.Duration>> needs { Queues.TestControl } {
+    [one.1 for one in Queues.TestControl.sent(queue.binding)]
+}
+
+/// The IDs of the messages that are done, because `ack` or `Queue.Batch.each` said so.
+pub fn Queues.Memory.acked() -> Vec<str> needs { Queues.TestControl } { Queues.TestControl.acked() }
+
+/// The IDs of the messages that are to be delivered again, each with its delay.
+pub fn Queues.Memory.retried() -> Vec<(str, Option<std.time.Duration>)> needs { Queues.TestControl } { Queues.TestControl.retried() }

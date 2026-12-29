@@ -1,0 +1,280 @@
+namespace workers
+
+/// Cloudflare's Email Service: sending mail, and deciding about mail that arrives. Go through an `Email.Binding` or an
+/// `Email.Incoming` rather than calling these directly.
+pub shareable service Email {
+    /// Returns the ID of the mail.
+    fn send(binding: str, mail: Email.Outgoing) -> str fails { Error }
+
+    // What to do with the mail that is being handled.
+
+    fn forward(to: str, headers: Headers) fails { Error }
+    fn reply(reply: Email.Reply) fails { Error }
+    fn reject(reason: str)
+}
+
+/// Something to send mail with: `const MAIL: workers.Email.Binding = workers.email("MAIL")`.
+@derive(Eq, Show)
+pub struct Email.Binding { priv binding: str }
+
+/// What the Worker's configuration has for sending mail under the name `binding`, as in
+/// `env: { MAIL: bindings.sendEmail() }`.
+pub fn email(binding: str) -> Email.Binding { Email.Binding { binding: copy_of(binding) } }
+
+/// Sends a mail, and returns its ID.
+///
+///     MAIL.send(
+///         from: .{ email: "shop@example.com", name: .Some("The shop") },
+///         to: [.new(order.email)],
+///         subject: "Your order",
+///         text: .Some("It is on its way."),
+///     )?
+///
+/// When Cloudflare refuses the mail, the name of the error is Cloudflare's code for the reason, such as
+/// `E_RECIPIENT_NOT_ALLOWED` or `E_RATE_LIMIT_EXCEEDED`. `cf dev` doesn't send anything: it shows the mail.
+pub fn Email.Binding.send(b: Email.Binding, mail: Email.Outgoing) -> str needs { Email } fails { Error } {
+    Email.send(b.binding, mail)?
+}
+
+/// A mail to send. It needs a recipient, and `text`, `html` or both. There can be 50 recipients in all, and the whole
+/// mail can have 25 MiB.
+@derive(Eq, Show)
+pub struct Email.Outgoing {
+    /// An address of a domain that the account sends from.
+    pub from: Email.Address
+    pub to: Vec<Email.Address> = []
+    pub cc: Vec<Email.Address> = []
+    /// Who gets the mail without the others knowing.
+    pub bcc: Vec<Email.Address> = []
+    /// Where answers go. Without it, they go to `from`.
+    pub reply_to: Option<Email.Address> = .None
+    pub subject: str
+    pub text: Option<str> = .None
+    pub html: Option<str> = .None
+    pub attachments: Vec<Email.Attachment> = []
+    /// More headers. Cloudflare allows the names that start with `x-` and some others, such as `list-unsubscribe`, and
+    /// refuses the mail for any other.
+    pub headers: Headers = Headers.new()
+}
+
+/// An address: `.new("ada@example.com")`, or `.{ email: "ada@example.com", name: .Some("Ada") }` with a name.
+@derive(Eq, Show)
+pub struct Email.Address { pub email: str, pub name: Option<str> = .None }
+
+pub fn Email.Address.new(email: str) -> Email.Address { Email.Address { email: copy_of(email) } }
+
+/// A file that goes with a mail, which can have 32 of them.
+@derive(Eq, Show)
+pub struct Email.Attachment {
+    pub filename: str
+    /// The MIME type, such as `application/pdf`.
+    pub type: str
+    pub content: Vec<u8>
+    /// For a picture that is a part of the HTML: `.Some("logo")` is for `<img src="cid:logo">`.
+    pub content_id: Option<str> = .None
+}
+
+/// Handles the mail that arrives for this Worker. The Worker's configuration names the addresses:
+/// `triggers.email({ addresses: ["help@example.com"] })`, or `"*@example.com"` for all mail to a domain that no other
+/// rule takes.
+///
+///     fn route(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+///         if message.to != "help@example.com" { return message.reject("there is nobody here") }
+///         message.forward("team@example.com")?
+///     }
+///
+///     workers.on_email { message => try route(message) }
+///
+/// Cloudflare keeps no mail. One that the handler neither forwards nor stores is gone, and nobody tells the sender.
+/// When the handler fails, the server that sent the mail learns that it should try again later. So the same mail can
+/// come more than once.
+pub fn on_email<O: Outcome>(handler: Email.Incoming -> O) needs { Js } {
+    if !is_event("email") { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    finish(handler(Email.Incoming {
+        from: r.text()
+        to: r.text()
+        size: r.int()
+        raw: .Stream(Stream { source: r.ref() })
+        headers: Headers { entries: r.pairs() }
+    }))
+}
+
+/// A mail that arrived.
+@derive(Eq, Show)
+pub struct Email.Incoming {
+    /// The sender's address, as the server that sent the mail gives it. It can be made up.
+    pub from: str
+    /// The address that the mail is for. A mail for several comes once for each of them.
+    pub to: str
+    /// The headers as they are in `raw`, where text other than ASCII is encoded, as in `=?utf-8?Q?Caf=C3=A9?=`.
+    pub headers: Headers = Headers.new()
+    /// How many bytes `raw` has, at most 25 MiB.
+    pub size: u64 = 0
+    /// The whole mail with its headers, in the MIME format. It can be read once, or passed on without being copied.
+    pub raw: Body = .Empty
+}
+
+/// Sends the mail on to `to`, which has to be a verified destination address of the account. `headers` go along when
+/// their names start with `x-`, and Cloudflare leaves the others out.
+pub fn Email.Incoming.forward(
+    message: Email.Incoming, to: str, headers: Headers = Headers.new(),
+) needs { Email } fails { Error } {
+    Email.forward(to, headers)?
+}
+
+/// Refuses the mail for good. The server that sent it learns `reason`, and shouldn't try again.
+pub fn Email.Incoming.reject(message: Email.Incoming, reason: str) needs { Email } { Email.reject(reason) }
+
+/// Answers the sender. Mail programs show the two mails as one conversation.
+///
+///     message.reply(from: .new(message.to), subject: "Your mail", text: .Some("We got it, and will answer soon."))?
+///
+/// Not every mail can be answered. Cloudflare refuses to when it has no `Message-ID`, doesn't pass DMARC or is an
+/// automatic answer itself, when `from` is of another domain than the mail was for, and when there was an answer
+/// before, even one that failed. The mail arrived all the same, so this shouldn't make the whole handler fail.
+pub fn Email.Incoming.reply(message: Email.Incoming, reply: Email.Reply) needs { Email } fails { Error } {
+    Email.reply(reply)?
+}
+
+/// An answer to a mail. Its fields mean what they mean in an `Email.Outgoing`.
+@derive(Eq, Show)
+pub struct Email.Reply {
+    pub from: Email.Address
+    pub reply_to: Option<Email.Address> = .None
+    pub subject: str
+    pub text: Option<str> = .None
+    pub html: Option<str> = .None
+    pub attachments: Vec<Email.Attachment> = []
+    pub headers: Headers = Headers.new()
+}
+
+/// The bindings of the Worker's configuration, and the mail that the event is about.
+pub layer Email.Live: Email needs { Js } {
+    fn send(binding: str, mail: Email.Outgoing) -> str fails { Error } {
+        text_from(bytes_from_host("email.send", args().binding(binding).mail(mail))? ?? [])
+    }
+
+    fn forward(to: str, headers: Headers) fails { Error } {
+        let _ = Js.send(.Call, EVENT, "forward", args().text(to).headers(headers).out, [], .Nothing)?
+    }
+
+    fn reply(reply: Email.Reply) fails { Error } {
+        let _ = Js.send(.Call, EVENT, "reply", args().mail(reply.as_mail()).out, [], .Nothing)?
+    }
+
+    fn reject(reason: str) {
+        let _ = Js.send(.Call, EVENT, "reject", args().text(reason).out, [], .Nothing) catch { e => return fail_event(e) }
+    }
+}
+
+/// The reply as a mail without a recipient. Cloudflare knows who gets it.
+priv fn Email.Reply.as_mail(r: Email.Reply) -> Email.Outgoing {
+    let own = r.clone()
+    Email.Outgoing {
+        from: own.from, reply_to: own.reply_to, subject: own.subject, text: own.text, html: own.html,
+        attachments: own.attachments, headers: own.headers,
+    }
+}
+
+/// A mail as the parameters of `mailOf` in `src/runtime/bindings/email.js`.
+priv fn workers.internal.Args.mail(move a: workers.internal.Args, mail: Email.Outgoing) -> workers.internal.Args {
+    let all = a.address(mail.from).addresses(mail.to).addresses(mail.cc).addresses(mail.bcc)
+    all = if mail.reply_to is .Some(address) { all.address(address) } else { all.undefined() }
+    all = all.text(mail.subject).option_text(mail.text).option_text(mail.html).headers(mail.headers)
+    for file in mail.attachments {
+        all = all.list(4).text(file.filename).text(file.type).bytes(file.content).option_text(file.content_id)
+    }
+    all
+}
+
+/// An address as Cloudflare takes it: a string, or an object when there is a name.
+priv fn workers.internal.Args.address(move a: workers.internal.Args, address: Email.Address) -> workers.internal.Args {
+    match address.name {
+        .Some(name) => a.value(.Object([("email", .Text(address.email.clone())), ("name", .Text(name.clone()))]))
+        .None => a.text(address.email)
+    }
+}
+
+priv fn workers.internal.Args.addresses(move a: workers.internal.Args, addresses: [Email.Address]) -> workers.internal.Args {
+    if addresses.is_empty() { return a.undefined() }
+    let list = a.list(addresses.len())
+    for address in addresses { list = list.address(address) }
+    list
+}
+
+/// What `Email.Memory` was told. Its functions, such as `Email.Memory.sent`, read it.
+pub shareable service Email.TestControl {
+    priv fn sent(binding: str) -> Vec<Email.Outgoing>
+    priv fn forwarded() -> Vec<(str, Headers)>
+    priv fn replied() -> Vec<Email.Reply>
+    priv fn rejected() -> Vec<str>
+}
+
+priv struct Email.Told {
+    /// Each mail with its binding.
+    sent: Vec<(str, Email.Outgoing)> = []
+    forwarded: Vec<(str, Headers)> = []
+    replied: Vec<Email.Reply> = []
+    rejected: Vec<str> = []
+}
+
+/// Mail in memory, for tests. A test makes up the mail that arrives, and then looks at what became of it:
+///
+///     test "sends mail on to the team" {
+///         provide { workers.Memory } {
+///             route(.{ from: "ada@example.com", to: "help@example.com", raw: .Text("Subject: Hi\r\n\r\nHello") })?
+///             assert workers.Email.Memory.forwarded()[0].0 == "team@example.com"
+///         }
+///     }
+///
+/// It refuses a mail that has no recipient, more than 50 of them, or neither a text nor HTML, as Cloudflare does, but
+/// takes any address.
+pub layer Email.Memory: Email, Email.TestControl {
+    let told: std.sync.Shared<std.sync.Mutex<Email.Told>> = std.sync.Shared.new_mutex<Email.Told>(Email.Told {})
+
+    fn send(binding: str, mail: Email.Outgoing) -> str fails { Error } {
+        let recipients = mail.to.len() + mail.cc.len() + mail.bcc.len()
+        if recipients == 0 { fail Error { name: "TypeError", message: "a mail needs at least one recipient" } }
+        if recipients > 50 {
+            fail Error { name: "E_TOO_MANY_RECIPIENTS", message: "a mail can go to at most 50 addresses, not $recipients" }
+        }
+        if mail.text is .None && mail.html is .None { fail Email.no_content() }
+        std.sync.Shared.with_mutex(told, { mut t =>
+            t.sent.push((binding.clone(), mail.clone()))
+            "mail-${t.sent.len()}"
+        })
+    }
+
+    fn forward(to: str, headers: Headers) fails { Error } {
+        std.sync.Shared.with_mutex(told, { mut t => t.forwarded.push((to.clone(), headers.clone())) })
+    }
+
+    fn reply(reply: Email.Reply) fails { Error } {
+        if reply.text is .None && reply.html is .None { fail Email.no_content() }
+        std.sync.Shared.with_mutex(told, { mut t => t.replied.push(reply.clone()) })
+    }
+
+    fn reject(reason: str) { std.sync.Shared.with_mutex(told, { mut t => t.rejected.push(reason.clone()) }) }
+
+    fn sent(binding: str) -> Vec<Email.Outgoing> {
+        std.sync.Shared.with_mutex(told, { mut t => [one.1.clone() for one in t.sent if one.0 == binding] })
+    }
+
+    fn forwarded() -> Vec<(str, Headers)> { std.sync.Shared.with_mutex(told, { mut t => t.forwarded.clone() }) }
+    fn replied() -> Vec<Email.Reply> { std.sync.Shared.with_mutex(told, { mut t => t.replied.clone() }) }
+    fn rejected() -> Vec<str> { std.sync.Shared.with_mutex(told, { mut t => t.rejected.clone() }) }
+}
+
+priv fn Email.no_content() -> Error { Error { name: "E_VALIDATION_ERROR", message: "a mail needs a text, HTML or both" } }
+
+/// The mails that `b` sent.
+pub fn Email.Memory.sent(b: Email.Binding) -> Vec<Email.Outgoing> needs { Email.TestControl } { Email.TestControl.sent(b.binding) }
+
+/// Where mails were forwarded to, each with the headers that went along.
+pub fn Email.Memory.forwarded() -> Vec<(str, Headers)> needs { Email.TestControl } { Email.TestControl.forwarded() }
+
+pub fn Email.Memory.replied() -> Vec<Email.Reply> needs { Email.TestControl } { Email.TestControl.replied() }
+
+/// The reasons that mails were rejected for.
+pub fn Email.Memory.rejected() -> Vec<str> needs { Email.TestControl } { Email.TestControl.rejected() }

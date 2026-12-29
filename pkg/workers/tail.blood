@@ -1,0 +1,58 @@
+namespace workers
+
+/// What a Worker did for one event.
+@derive(Eq, Show)
+pub struct Trace {
+    /// The name of the Worker.
+    pub script_name: Option<str> = .None
+    /// How the event ended: `ok`, `exception`, `canceled`, `exceededCpu` and so on.
+    pub outcome: str = "ok"
+    pub event_timestamp: Option<std.time.Timestamp> = .None
+    /// JSON about the event. For a request, it has the fields `request` and `response`, and these have `url`, `method`,
+    /// `headers` and `status`.
+    pub event: Option<str> = .None
+    pub logs: Vec<Trace.Log> = []
+    pub exceptions: Vec<Trace.Exception> = []
+}
+
+@derive(Eq, Show)
+pub struct Trace.Log {
+    /// `debug`, `info`, `log`, `warn` or `error`.
+    pub level: str
+    /// A JSON list of everything that the call of `console.log` got.
+    pub message: str
+    pub timestamp: std.time.Timestamp
+}
+
+/// An error that nobody caught.
+@derive(Eq, Show)
+pub struct Trace.Exception {
+    pub name: str
+    pub message: str
+    pub stack: Option<str> = .None
+    pub timestamp: std.time.Timestamp
+}
+
+/// Tells `handler` what other Workers did, after they did it: those that have this one in their configuration, as in
+/// `tailConsumers: [{ worker: "<this Worker>" }]`.
+pub fn on_tail<O: Outcome>(handler: [Trace] -> O) needs { Js } {
+    if !is_event("tail") { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    let traces = [r.trace() for _ in 0..r.int()]
+    finish(handler(traces))
+}
+
+/// The other half of `describeTrace` in `src/runtime/events/tail.js`.
+priv fn workers.internal.Reader.trace(mut r: workers.internal.Reader) -> Trace {
+    Trace {
+        script_name: r.option_text()
+        outcome: r.text()
+        event_timestamp: r.option_timestamp()
+        event: r.option_text()
+        logs: [Trace.Log { level: r.text(), message: r.text(), timestamp: r.timestamp() } for _ in 0..r.int()]
+        exceptions: [
+            Trace.Exception { name: r.text(), message: r.text(), stack: r.option_text(), timestamp: r.timestamp() }
+            for _ in 0..r.int()
+        ]
+    }
+}

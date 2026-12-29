@@ -1,0 +1,171 @@
+/// What KV does, in memory and in workerd alike: `blood test` runs these functions on `workers.Kv.Memory`, and
+/// `test/workerd/kv.test.js` runs them on `workers.Kv.Live`.
+namespace kv_fixture.contract
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
+
+@derive(std.Json, Eq, Show)
+struct Note { id: u64, title: str, size: f64 = 1.5 }
+
+pub fn stores() needs { workers.Kv, workers.Streams } fails { workers.Error } {
+    assert NOTES.get("a")? == .None
+    assert NOTES.get_with_metadata("a")? == .None
+    assert NOTES.get_body("a")? == .None
+    for text in ["one", "", "zoé 🩸\u{0}"] {
+        NOTES.put("a", text)?
+        assert NOTES.get("a")? == .Some(text.clone())
+        assert (NOTES.get_body("a")? ?? .Empty).text()? == text
+        assert NOTES.get_with_metadata("a")? == .Some(workers.Kv.Entry { value: std.bytes.of_str(text) })
+    }
+    let raw: Vec<u8> = [0, 255, 10]
+    NOTES.put("raw", raw)?
+    assert NOTES.get_bytes("raw")? == .Some(raw.clone())
+    assert (NOTES.get_body("raw")? ?? .Empty).bytes()? == raw
+    let note = Note { id: std.u64.MAX, title: "milk" }
+    NOTES.put_json("note", note)?
+    assert NOTES.get_json<Note>("note")? == .Some(note)
+    for key in ["a/b?c=d&e#f", "%2F", " ", "é🩸", "..a", "k".repeat(512)] {
+        NOTES.put(key, key)?
+        assert NOTES.get(key)? == .Some(key.clone())
+        NOTES.delete(key)?
+        assert NOTES.get(key)? == .None
+    }
+    assert OTHER.get("a")? == .None
+    NOTES.delete("a")?
+    NOTES.delete("a")?
+    assert NOTES.get("a")? == .None
+}
+
+pub fn lists() needs { workers.Kv } fails { workers.Error } {
+    assert NOTES.list()? == workers.Kv.Page { keys: [] }
+    for name in ["n/3", "n/1", "n/é", "other", "n/2", "N/1"] { NOTES.put(name, "")? }
+    let first = NOTES.list(prefix: "n/", limit: .Some(3))?
+    assert [key.name.clone() for key in first.keys] == ["n/1", "n/2", "n/3"]
+    assert first.cursor is .Some(_)
+    let rest = NOTES.list(prefix: "n/", limit: .Some(3), cursor: first.cursor)?
+    assert rest == workers.Kv.Page { keys: [workers.Kv.Key { name: "n/é" }] }
+    assert [key.name.clone() for key in NOTES.list(limit: .Some(0))?.keys] == ["N/1", "n/1", "n/2", "n/3", "n/é", "other"]
+    assert NOTES.list(prefix: "x")? == workers.Kv.Page { keys: [] }
+}
+
+pub fn metadata() needs { workers.Kv } fails { workers.Error } {
+    let large = 9_007_199_254_740_991u64
+    let note = Note { id: large, title: "the \"first\" é", size: 1e20 }
+    NOTES.put("note", "", metadata: .json(note))?
+    let entry = NOTES.get_with_metadata("note")? ?? fail workers.Error { message: "gone" }
+    assert entry.metadata_json<Note>()? == .Some(note.clone())
+    assert NOTES.list()?.keys[0].metadata_json<Note>()? == .Some(note.clone())
+    assert (try entry.metadata_json<i64>()) is .Err(e) && e.message.starts_with("the metadata isn't the expected JSON")
+
+    // The one of an `Option` that is `.None` is no metadata, and neither is the one of a value that was written over.
+    let untitled: Option<str> = .None
+    let nothing: Vec<workers.Js.Value> = [.json(untitled), .Null, .Undefined]
+    for metadata in nothing {
+        NOTES.put("note", "", metadata: metadata.clone())?
+        assert NOTES.list()?.keys[0].metadata_json<str>()? == .None
+    }
+
+    let values: Vec<(workers.Js.Value, str)> = [
+        (.text("é \"1\""), "\"é \\\"1\\\"\"")
+        (.int(-1), "-1")
+        (.number(1.5), "1.5")
+        (.number(1e20), "1e+20")
+        (.bool(true), "true")
+        (.List([.int(1), .Undefined, .Null, .List([])]), "[1,null,null,[]]")
+        (.Object([("a b", .number(2.0)), ("c", .Undefined), ("d", .Json("{\"e\":\"f\"}"))]), "{\"a b\":2,\"d\":{\"e\":\"f\"}}")
+        (.Json(" { \"a\" : [ 1, 2.0 ] } "), "{\"a\":[1,2]}")
+    ]
+    for (value, json) in values {
+        NOTES.put("note", "", metadata: value.clone())?
+        assert NOTES.list()?.keys[0].metadata == .Some(json.clone())
+    }
+
+    let refused: Vec<(Vec<workers.Js.Value>, str)> = [
+        (
+            [
+                .json(Note { id: large + 1, ..note.clone() }), .List([.int(large.to_i64() + 1)])
+                .Json("{\"notes\":[{\"id\":-9007199254740993}]}")
+            ],
+            "TypeError: KV would round an integer past 2^53 in the metadata: write it as text"
+        )
+        (
+            [.Bytes([1]), .Object([("at", .timestamp(std.time.Timestamp { ns: 0 }))]), .List([.Ref(workers.Js.context())])],
+            "TypeError: KV keeps metadata as JSON, which has no bytes, dates or references: write them as text"
+        )
+        ([.text("y".repeat(1023))], "KV PUT failed: 413 Metadata length of 1025 exceeds limit of 1024.")
+    ]
+    for (values, message) in refused {
+        for value in values {
+            assert (try NOTES.put("n", "x", metadata: value.clone())) is .Err(e) && "$e" == message
+        }
+    }
+    assert (try NOTES.put("n", "x", metadata: .Json("hello"))) is .Err(_)
+    NOTES.put("n", "x", metadata: .text("y".repeat(1022)))?
+}
+
+pub fn expires() needs { workers.Kv, std.sys.Clock } fails { workers.Error } {
+    let second = 1_000_000_000i64
+    let now = std.sys.Clock.wall().ns.div_floor(second)
+    let later = std.time.Timestamp { ns: (now + 3600) * second + 999 }
+    NOTES.put("at", "", expires_at: .Some(later))?
+    NOTES.put("in", "", ttl: .Some(std.time.seconds(3600)))?
+    // The time to live counts.
+    NOTES.put("in and at", "", ttl: .Some(std.time.seconds(3600)), expires_at: .Some(std.time.Timestamp { ns: 0 }))?
+    for key in NOTES.list()?.keys {
+        let .Some(at) = key.expires_at else { fail workers.Error { message: "${key.name} doesn't expire" } }
+        assert at.ns % second == 0
+        assert at.ns / second - now >= 3600 && at.ns / second - now < 3630
+    }
+
+    let soon = std.time.Timestamp { ns: (now + 30) * second }
+    let last = std.time.Timestamp { ns: 2_147_483_647 * second }
+    NOTES.put("n", "x", expires_at: .Some(last))?
+    let results = [
+        try NOTES.put("n", "x", ttl: .Some(std.time.seconds(59))),
+        try NOTES.put("n", "x", expires_at: .Some(soon)),
+        try NOTES.put("n", "x", ttl: .Some(std.time.seconds(2_147_483_648))),
+        try NOTES.put("n", "x", expires_at: .Some(std.time.Timestamp { ns: last.ns + second })),
+        try { let _ = NOTES.get("n", cache_ttl: .Some(std.time.seconds(29)))? },
+    ]
+    assert [if result is .Err(e) { "$e" } else { "" } for result in results] == [
+        "KV PUT failed: 400 Invalid expiration_ttl of 59. Expiration TTL must be at least 60.",
+        "KV PUT failed: 400 Invalid expiration of ${now + 30}. Expiration times must be at least 60 seconds in the future.",
+        "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
+        "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
+        "KV GET failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30.",
+    ]
+    // A part of a second counts as one, because KV takes whole seconds.
+    NOTES.put("n", "x", ttl: .Some(std.time.millis(59_500)))?
+    assert NOTES.get("n", cache_ttl: .Some(std.time.millis(29_500)))? == .Some("x")
+}
+
+pub fn refuses() needs { workers.Kv } fails { workers.Error } {
+    let long = "k".repeat(513)
+    let results = [
+        try NOTES.put("", "x"),
+        try NOTES.put(long, "x"),
+        try { let _ = NOTES.get(".")? },
+        try { let _ = NOTES.get_with_metadata("..")? },
+        try { let _ = NOTES.get(long)? },
+        try NOTES.delete(long),
+        try { let _ = NOTES.list(limit: .Some(1001))? },
+    ]
+    assert [if result is .Err(e) { "$e" } else { "" } for result in results] == [
+        "TypeError: Key name cannot be empty.",
+        "KV PUT failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
+        "TypeError: \".\" is not allowed as a key name.",
+        "TypeError: \"..\" is not allowed as a key name.",
+        "KV GET failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
+        "KV DELETE failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
+        "KV GET failed: 400 Invalid key_count_limit of 1001. Please specify an integer less than 1000.",
+    ]
+}
+
+test "KV in memory does what the real one does" {
+    provide { workers.Memory } { stores()? }
+    provide { workers.Memory } { lists()? }
+    provide { workers.Memory } { metadata()? }
+    provide { workers.Memory } { expires()? }
+    provide { workers.Memory } { refuses()? }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "my-worker",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "npx --no workers-blood build", "watch_dir": ["src", "workspace.blood"] },
+}

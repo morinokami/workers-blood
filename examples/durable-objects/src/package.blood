@@ -1,0 +1,7 @@
+Package {
+    name: "durable_objects_example"
+    entry: "durable_objects_example.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

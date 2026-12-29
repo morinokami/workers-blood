@@ -1,0 +1,28 @@
+namespace http_fixture
+
+@derive(std.Json, Eq, Show)
+struct Book { id: u64, title: str }
+
+@derive(std.Json)
+struct Book.Draft { title: str }
+
+@derive(http.Api)
+service Shelf {
+    @http.get(path: "/books")
+    fn list() -> Vec<Book>
+
+    @http.get(path: "/books/{id}")
+    fn get(id: u64) -> Book fails { std.NotFound }
+
+    @http.post(path: "/books", status: 201)
+    @http.body(book)
+    fn add(book: Book.Draft) -> Book
+}
+
+layer Books: Shelf {
+    fn list() -> Vec<Book> { [Book { id: 1, title: "Dracula" }] }
+    fn get(id: u64) -> Book fails { std.NotFound } {
+        if id == 1 { Book { id: 1, title: "Dracula" } } else { fail std.NotFound {} }
+    }
+    fn add(book: Book.Draft) -> Book { Book { id: 2, title: book.title.clone() } }
+}

@@ -1,0 +1,17 @@
+/// A Worker in a repository of two, which the other one calls.
+namespace web
+
+fn find(path: str) -> str fails { workers.Error } {
+    if path == "/tea" { "hot" } else { fail workers.Error { status: 404, message: "there is no note at $path" } }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_call("find") { call => try { find(call.arg(0)?)? } }
+    }
+}
+
+test "finds a note" {
+    assert find("/tea")? == "hot"
+    assert (try find("/milk")) is .Err(workers.Error { status: 404, .. })
+}

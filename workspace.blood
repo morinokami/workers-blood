@@ -1,0 +1,43 @@
+Workspace {
+    toolchain: "0.0.26"
+    members: [
+        "pkg/**"
+        "examples/chat/src"
+        "examples/d1/src"
+        "examples/durable-objects/src"
+        "examples/http-app/src"
+        "examples/kv/src"
+        "examples/postgres/src"
+        "examples/queues/src"
+        "examples/r2/src"
+        "examples/router/src"
+        "examples/workflows/src"
+        "test/fixtures/bridge/src"
+        "test/fixtures/cache/src"
+        "test/fixtures/classes/src"
+        "test/fixtures/compat/src"
+        "test/fixtures/docs/src"
+        "test/fixtures/email/src"
+        "test/fixtures/fetch/src"
+        "test/fixtures/html/src"
+        "test/fixtures/http/src"
+        "test/fixtures/kv/src"
+        "test/fixtures/load/src"
+        "test/fixtures/queues/src"
+        "test/fixtures/r2/src"
+        "test/fixtures/readme/src"
+        "test/fixtures/routing/src"
+        "test/fixtures/sockets/src"
+        "test/fixtures/sql/src"
+        "test/fixtures/storage/src"
+        "test/fixtures/tail/src"
+        "test/fixtures/websockets/src"
+        "test/fixtures/workflows/src"
+    ]
+    grants: [
+        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
+}

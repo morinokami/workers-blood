@@ -1,0 +1,80 @@
+/// The code in `docs/queues.md`.
+namespace docs_fixture.queues
+
+const ORDERS: workers.Queue = workers.queue("ORDERS")
+const REMINDERS: workers.Queue = workers.queue("REMINDERS")
+const COUNTS: workers.Kv.Namespace = workers.kv("COUNTS")
+
+@derive(std.Json, Eq, Show)
+struct Order { item: str, count: u64 = 1 }
+
+fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
+    ORDERS.send_batch([.json(order) for order in orders])?
+}
+
+fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
+    REMINDERS.send(user, delay: .Some(std.time.seconds(60 * 60)))?
+}
+
+/// Passes an order on to the warehouse. While that is busy, it waits a minute longer after every attempt.
+fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
+    let response = workers.fetch(.post("https://warehouse.example.com/", .Text(message.text())))?
+    if response.status == 429 {
+        message.retry(delay: .Some(std.time.seconds(60 * message.attempts.to_i64())))
+    } else if !response.is_ok() {
+        fail workers.Error { message: "the warehouse answered ${response.status}" }
+    }
+}
+
+/// Counts a whole batch with one write, because KV accepts only one a second for a key.
+fn count(batch: workers.Queue.Batch) needs { workers.Kv } fails { workers.Error } {
+    let visits = COUNTS.get_json<u64>("visits")? ?? 0
+    COUNTS.put_json("visits", visits + batch.messages.len())?
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_queue { batch => try {
+            match batch.queue {
+                "visits" => count(batch)?
+                _ => batch.each { message => try pass_on(message) }
+            }
+        } }
+    }
+}
+
+/// Has no time for coffee, and doesn't know milk.
+layer Warehouse: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        workers.Response.empty(match request.body {
+            .Text("tea") => 200
+            .Text("coffee") => 429
+            _ => 404
+        })
+    }
+}
+
+test "orders are passed on or tried again" {
+    provide { workers.Memory } {
+        provide { Warehouse } {
+            let messages: Vec<workers.Queue.Message> = [
+                .{ id: "1", body: .Text("tea") }, .{ id: "2", body: .Text("coffee"), attempts: 3 }, .{ id: "3", body: .Text("milk") },
+            ]
+            workers.Queue.Batch { queue: "orders", messages }.each { message => try pass_on(message) }
+            assert workers.Queues.Memory.acked() == ["1"]
+            assert workers.Queues.Memory.retried() == [("2", .Some(std.time.seconds(180))), ("3", .None)]
+        }
+    }
+}
+
+test "batches are sent and counted" {
+    provide { workers.Memory } {
+        place([Order { item: "tea" }, Order { item: "milk", count: 2 }])?
+        remind("ada")?
+        let messages = workers.Queues.Memory.sent(ORDERS)
+        assert messages[1].json<Order>()? == Order { item: "milk", count: 2 }
+        assert workers.Queues.Memory.delays(REMINDERS) == [.Some(std.time.seconds(3600))]
+        for _ in 0..2 { count(workers.Queue.Batch { queue: "visits", messages: messages.clone() })? }
+        assert COUNTS.get("visits")? == .Some("4")
+    }
+}

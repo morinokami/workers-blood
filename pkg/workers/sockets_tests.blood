@@ -1,0 +1,16 @@
+namespace workers
+
+test "knows made-up addresses from others" {
+    let hosts = std.sync.Shared.new_mutex<Vec<str>>(["db.example.com", "localhost"])
+    defer std.sync.Shared.release_mutex(move hosts)
+    for (address, host) in [
+        ("198.18.0.0", "db.example.com")
+        ("198.18.0.1", "localhost")
+        ("198.18.0.2", "198.18.0.2")
+        ("127.0.0.1", "127.0.0.1")
+        ("255.255.255.255", "255.255.255.255")
+        ("::1", "[::1]")
+    ] {
+        assert host_of(hosts, std.sys.IpAddr.parse(address)?) == host
+    }
+}

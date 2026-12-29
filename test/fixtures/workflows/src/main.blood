@@ -1,0 +1,266 @@
+/// A Worker with a workflow that does what its parameters say, for `test/workerd/workflows.test.js`.
+namespace workflows_fixture
+
+const CASES: workers.Workflow = workers.workflow("CASES")
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const SELF: workers.Fetcher = workers.service_binding("SELF")
+
+@derive(std.Json, Eq, Show)
+struct Params { case: str, nap: i64 = 0, order: i64 = 0 }
+
+@derive(std.Json, Eq, Show)
+struct Order { id: i64, items: Vec<str> }
+
+/// More than a double can hold.
+const ORDER_ID: i64 = 9_007_199_254_740_993
+
+const SOON: std.time.Duration = std.time.millis(10)
+
+/// Writes nothing where there should be JSON.
+struct Broken {}
+
+impl std.Json for Broken {
+    fn to_json(_x: Broken, mut _out: [u8], mut _at: u64) {}
+    fn from_json(_bytes: [u8], mut _at: u64) -> Broken fails { std.json.Bad } { Broken {} }
+    fn from_json_at(_bytes: [u8], mut _at: u64, _depth: u64) -> Broken fails { std.json.Bad } { Broken {} }
+    fn absent() -> Broken fails { std.json.Bad } { Broken {} }
+}
+
+/// Leaves a line for the test, which finds them all under the ID of the instance.
+fn note(run: workers.Workflow.Run, text: str) needs { workers.Kv } fails { workers.Error } {
+    NOTES.put(run.id, "${NOTES.get(run.id)? ?? ""}$text\n")?
+}
+
+/// Notes all that a program can tell about a failure.
+fn note_failure<T>(run: workers.Workflow.Run, outcome: Result<T, workers.Error>) needs { workers.Kv } fails { workers.Error } {
+    let .Err(e) = outcome else { fail workers.Error { message: "there is no failure" } }
+    note(run, "${e.name} | ${e.message} | ${e.status} | ${e.retryable}")?
+}
+
+/// Notes another attempt, and returns how many there were.
+fn attempt(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
+    note(run, "attempt")?
+    std.text.count(NOTES.get(run.id)? ?? "", "attempt\n")
+}
+
+/// Works at the third attempt.
+fn flaky(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
+    let n = attempt(run)?
+    if n < 3 { fail workers.Error { name: "Flaky", message: "attempt $n failed" } }
+    n
+}
+
+fn give_up(run: workers.Workflow.Run) needs { workers.Kv } fails { workers.Error } {
+    let _ = attempt(run)?
+    fail workers.Error.non_retryable("the card was declined")
+}
+
+fn trap(n: u64) -> u8 {
+    let none: Vec<u8> = []
+    none[n]
+}
+
+/// Takes longer than its step may, at the first attempt.
+fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, workers.Fetch, std.sys.Clock } fails { workers.Error } {
+    let n = attempt(run)?
+    if n > 1 { return n }
+    match how {
+        "sleeps too long" => {
+            std.time.sleep(std.time.seconds(20))
+            return n
+        }
+        "fetches too long" => {
+            let outcome = try SELF.fetch(.get("https://self/slow"))
+            note(run, "$outcome")?
+        }
+        _ => {
+            // Goes on after each interruption, until the engine has asked for a third attempt.
+            for _ in 0..2 {
+                std.time.sleep(std.time.seconds(20))
+                let _ = try note(run, "this gets lost")
+            }
+        }
+    }
+    note(run, "still busy")?
+    n
+}
+
+fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let params: Params = run.params()?
+    let nap = std.time.millis(params.nap)
+    match params.case {
+        "shop" => {
+            note(run, "starts")?
+            let order = run.do("order") { try {
+                note(run, "orders")?
+                Order { id: ORDER_ID, items: ["a", "ü"] }
+            } }?
+            for i in 1u64..=2 { note(run, run.do("count") { try { note(run, "counts")?; "$i of 2" } }?)? }
+            run.command("pack") { try note(run, "packs") }?
+            // A pause must not look like a failure.
+            let outcome = try run.sleep("a nap", nap)
+            note(run, "wakes with $outcome")?
+            note(run, "$order")?
+            note_failure(run, try run.set_output(order))?
+            run.set_output(order.items)?
+        }
+        "facts" => {
+            note(run, run.id)?
+            note(run, "${params.order}")?
+            note(run, "${run.timestamp.ns / 1_000_000}")?
+            let soon = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 500_000_000 }
+            run.sleep_until("soon", soon)?
+            note(run, "${std.sys.Clock.wall().ns >= soon.ns}")?
+            run.sleep_until("the past", run.timestamp)?
+        }
+        "nothing" => {
+            let nothing: Option<str> = .None
+            note(run, "${run.do("nothing") { Result<Option<str>, str>.Ok(nothing.clone()) }?}")?
+            note(run, "${run.wait_for_event<Option<str>>("nothing", type: "nothing")?}")?
+            run.set_output(nothing)?
+        }
+        "fails twice" => {
+            let n = run.do("flaky", retries: 2, retry_delay: SOON, backoff: .Constant) { try flaky(run) }?
+            run.set_output("attempt $n")?
+        }
+        "tries patiently" => {
+            for backoff in [workers.Workflow.Backoff.Constant, .Linear] {
+                let options = workers.Workflow.StepOptions { retries: 2, retry_delay: std.time.millis(600), backoff }
+                let _ = try run.command("$backoff", options) { try {
+                    note(run, "${std.sys.Clock.wall().ns / 1_000_000}")?
+                    fails("not yet")?
+                } }
+            }
+        }
+        "fails for good" => {
+            let outcome = try run.do("flaky", retries: 1, retry_delay: SOON) { try flaky(run) }
+            note(run, "$outcome")?
+            // Again, and nobody catches it.
+            run.command("flaky", retries: 0) { try fails("it ends here") }?
+        }
+        "gives up" => {
+            let outcome = try run.command("charge", retry_delay: SOON) { try give_up(run) }
+            note(run, "$outcome")?
+            run.command("charge again", retry_delay: SOON) { try give_up(run) }?
+        }
+        "sleeps too long" | "fetches too long" | "goes on too long" => {
+            let options = workers.Workflow.StepOptions { retry_delay: SOON, timeout: std.time.millis(500) }
+            run.set_output(run.do("slow", options) { try slow(run, params.case) }?)?
+        }
+        "always too long" => {
+            let outcome = try run.command("slow", retries: 1, retry_delay: SOON, timeout: std.time.millis(500)) { try {
+                let _ = attempt(run)?
+                std.time.sleep(std.time.seconds(20))
+                note(run, "too late")?
+            } }
+            note(run, "$outcome")?
+            run.command("something else") { try note(run, "goes on") }?
+        }
+        "listens too long" => {
+            let echo = SELF.connect_websocket(.get("https://self/echo"))?
+            let outcome = try run.command("listen", retries: 0, timeout: std.time.millis(300)) { try {
+                let _ = echo.receive(timeout: .Some(std.time.millis(1500)))?
+            } }
+            note(run, "$outcome")?
+            for text in ["at once", "later"] {
+                echo.send(text)?
+                note(run, "${echo.receive()?}")?
+            }
+        }
+        "traps in a step" => {
+            run.command("trap", retry_delay: SOON) { try { note(run, "${trap(attempt(run)?)}")? } }?
+        }
+        "traps" => note(run, "${trap(attempt(run)?)}")?
+        "has no JSON" => {
+            let options = workers.Workflow.StepOptions { retries: 1, retry_delay: SOON, timeout: std.time.millis(200) }
+            note_failure(run, try run.do("broken", options) { try { let _ = attempt(run)?; Broken {} } })?
+            // The step is over, and so is its time.
+            std.time.sleep(std.time.millis(400))
+            note(run, "goes on")?
+        }
+        "waits" => {
+            let order: Order = run.wait_for_event("a payment", type: "payment")?
+            let words: str = run.wait_for_event("words", type: "words", timeout: std.time.seconds(5))?
+            note(run, "$order $words")?
+            let more = try run.wait_for_event<str>("more words", type: "words", timeout: std.time.millis(50))
+            note(run, "$more")?
+            let _: Order = run.wait_for_event("a payment in words", type: "payment")?
+        }
+        "goes on after failures" => {
+            note_failure(run, try run.wait_for_event<str>("nothing", type: "nothing", timeout: SOON))?
+            let options = workers.Workflow.StepOptions { retries: 0, timeout: SOON }
+            note_failure(run, try run.command("slow", options) { std.time.sleep(std.time.seconds(5)) })?
+            // The engine itself says some of these.
+            let texts = [
+                "no luck", "WorkflowTimeoutError: Execution timed out after 5ms", "Execution timed out after 5ms",
+                "Aborting engine: no luck", "StepError: Aborting engine: no luck",
+            ]
+            for text in texts {
+                note_failure(run, try run.command("unlucky", retries: 0) { try fails(text) })?
+            }
+            run.sleep("a nap", nap)?
+            fail workers.Error.non_retryable("the end")
+        }
+        "works" => {
+            run.command("work") { try {
+                let n = attempt(run)?
+                std.time.sleep(nap)
+                note(run, "end of $n")?
+            } }?
+            note(run, "goes on")?
+        }
+        "goes to the limits" => {
+            // With its quotes, this is 1 MiB as JSON.
+            let large = run.do(std.text.repeat("x", 256)) { Result<str, str>.Ok(std.text.repeat("x", 1_048_574)) }?
+            note(run, "${large.len()}")?
+            run.command(std.text.repeat("x", 257)) { try note(run, "runs") }?
+        }
+        _ => fail workers.Error { message: "there is no case ${params.case}" }
+    }
+}
+
+fn fails(message: str) fails { workers.Error } { fail workers.Error { message: message.clone() } }
+
+fn status_of(instance: workers.Workflow.Instance) -> str needs { workers.Workflows } fails { workers.Error } {
+    let status = instance.status()?
+    let error = if status.error is .Some(e) { "$e" } else { "nothing" }
+    "${status.state} ${status.output ?? error}"
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let instance = CASES.get(req.query("id") ?? "")
+    match req.path() {
+        "/create" => {
+            let nap = std.text.parse_i64(req.query("nap") ?? "") ?? 0
+            let params = Params { case: req.query("case") ?? "", nap, order: ORDER_ID }
+            workers.Response.text(CASES.create(params, id: req.query("id"))?.id)
+        }
+        "/status" => .text(status_of(instance)?)
+        "/pause" => { instance.pause()?; .text("ok") }
+        "/resume" => { instance.resume()?; .text("ok") }
+        "/restart" => { instance.restart()?; .text("ok") }
+        "/terminate" => { instance.terminate()?; .text("ok") }
+        "/pay" => { instance.send_event("payment", Order { id: ORDER_ID, items: ["ü"] })?; .text("ok") }
+        "/say" => { instance.send_event(req.query("type") ?? "", req.query("words"))?; .text("ok") }
+        "/state" => .text("${workers.workflow("STATES").get(req.query("id") ?? "").status()?.state}")
+        "/nobody" => .text(workers.workflow("NOBODY").create("hello")?.id)
+        "/slow" => {
+            std.time.sleep(std.time.seconds(5))
+            workers.Response.text("sorry")
+        }
+        "/echo" => workers.websocket(req) { socket =>
+            while socket.receive()? is .Some(.Text(text)) {
+                if text == "later" { std.time.sleep(std.time.millis(2500)) }
+                socket.send(text)?
+            }
+        }?
+        _ => .empty(404)
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_workflow("Case") { run => try perform(run) }
+    }
+}

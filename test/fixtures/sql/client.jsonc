@@ -1,0 +1,8 @@
+{
+  "name": "client",
+  "main": "client.js",
+  "compatibility_date": "2026-12-17",
+  "durable_objects": {
+    "bindings": [{ "name": "BANKS", "class_name": "Bank", "script_name": "sql" }],
+  },
+}

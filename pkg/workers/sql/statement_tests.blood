@@ -1,0 +1,73 @@
+namespace workers.sql
+
+/// `statement` the way it is sent when `params` are its parameters.
+fn sent(statement: str, params: [sql.Val]) -> str fails { workers.Error } {
+    with_casts(statement, integer_placeholders(statement, params)?)
+}
+
+test "integers get a cast, and other parameters don't" {
+    let params: [sql.Val; 3] = [.Int(5), .Text("a"), .Bool(true)]
+    assert sent("VALUES (?, ?, ?)", params)? == "VALUES (+CAST(? AS INTEGER), ?, +CAST(? AS INTEGER))"
+    assert sent("SELECT 1", [])? == "SELECT 1"
+    assert sent("x=?1AND y=?3 OR z=?2", params)? == "x=+CAST(?1 AS INTEGER)AND y=+CAST(?3 AS INTEGER) OR z=?2"
+}
+
+test "a bare placeholder has the number after the largest one so far" {
+    let params: [sql.Val; 3] = [.Text("a"), .Int(2), .Int(3)]
+    assert sent("SELECT ?2, ?", params)? == "SELECT +CAST(?2 AS INTEGER), +CAST(? AS INTEGER)"
+    assert sent("SELECT ?3, ?1, ?2", params)? == "SELECT +CAST(?3 AS INTEGER), ?1, +CAST(?2 AS INTEGER)"
+    assert sent("SELECT ?, ?1, ?", params)? == "SELECT ?, ?1, +CAST(? AS INTEGER)"
+}
+
+test "question marks in strings, names and comments are no placeholders" {
+    let params: [sql.Val; 1] = [.Int(1)]
+    for text in ["'?'", "'it''s ?'", "\"?\"", "`?`", "[?]", "-- ?\n", "/* ? */", "'-- ' , '? /*'", "\"a\"\"?\""] {
+        assert sent("$text = ?", params)? == "$text = +CAST(? AS INTEGER)"
+        assert sent("? = $text", params)? == "+CAST(? AS INTEGER) = $text"
+    }
+    for text in ["'?", "\"?", "/* ?", "-- ?"] { assert sent(text, params)? == text }
+}
+
+test "a statement whose placeholders and parameters don't match stays as it is" {
+    let params: [sql.Val; 1] = [.Int(1)]
+    for text in ["?, ?", "?0", "?2", "?99999999999999999999", "?18446744073709551615, ?"] {
+        assert sent(text, params)? == text
+    }
+}
+
+test "parameters with names are refused" {
+    for name in [":id", "@id", "$$id"] {
+        let e = err_of(try sent("SELECT * FROM t WHERE a$$b = $name", [.Int(1)]))
+        assert e == .Some(wrong("$name is a parameter with a name: write ?, or ?1 for the first one"))
+    }
+}
+
+fn err_of<T>(r: Result<T, workers.Error>) -> Option<workers.Error> {
+    if r is .Err(e) { .Some(e.clone()) } else { .None }
+}
+
+test "a position in what was sent is found again in the original" {
+    let params: [sql.Val; 2] = [.Int(1), .Int(2)]
+    let statement = "SELECT ?, 'ä' + ? FORM t"
+    let sent = sent(statement, params)?
+    for word in ["SELECT", ", 'ä'", "FORM", "t"] {
+        assert original_position(statement, params, std.text.rfind(sent, word)?) == std.text.rfind(statement, word)?
+    }
+    // All of the cast stands for the placeholder.
+    assert original_position(statement, params, std.text.find(sent, "+CAST")?) == 7
+    assert original_position(statement, params, std.text.find(sent, "INTEGER")?) == 7
+}
+
+test "a script falls into its statements" {
+    assert statements("") == []
+    assert statements(" ; -- nothing;\n ;/* ; */") == []
+    assert statements("SELECT 1") == ["SELECT 1"]
+    assert statements("-- first\nSELECT ';'; ;\n SELECT \"a;b\" /* ; */;") == ["SELECT ';'", "SELECT \"a;b\" /* ; */"]
+    let trigger = "create temp trigger x after insert on t begin\n"
+        .concat("  update t set a = case when b then ';' end; /* END; */\n  delete from u;\nend")
+    assert statements("CREATE TABLE t (a); $trigger; SELECT 1;") == ["CREATE TABLE t (a)", trigger.clone(), "SELECT 1"]
+    assert statements(trigger) == [trigger]
+    // `create` elsewhere, and a table that is called trigger.
+    assert statements("SELECT 'create trigger'; SELECT create, trigger; SELECT 1").len() == 3
+    assert statements("CREATE TABLE trigger (a); SELECT 1").len() == 2
+}

@@ -1,0 +1,6 @@
+{
+  "name": "routing",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+}

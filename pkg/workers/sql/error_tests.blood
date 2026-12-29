@@ -1,0 +1,51 @@
+namespace workers.sql
+
+test "the texts of errors have a meaning" {
+    // From workerd 1.20261217.1. D1 puts "D1_ERROR: " in front of them.
+    let texts: [(str, sql.Error); 29] = [
+        ("near \"SELEC\": syntax error at offset 0: SQLITE_ERROR", .Syntax { at: 0 })
+        ("unrecognized token: \"'unclosed\" at offset 7: SQLITE_ERROR", .Syntax { at: 7 })
+        ("incomplete input: SQLITE_ERROR", .Syntax { at: 0 })
+        ("no such table: missing: SQLITE_ERROR", .Usage)
+        ("no such column: missing at offset 7: SQLITE_ERROR", .Usage)
+        ("too many SQL variables at offset 230: SQLITE_ERROR", .Usage)
+        ("not authorized: SQLITE_AUTH", .Usage)
+        ("statement too long: SQLITE_TOOBIG", .Usage)
+        ("Wrong number of parameter bindings for SQL query.", .Usage)
+        ("When executing multiple SQL statements in a single call, only the last statement can have parameters.", .Usage)
+        ("SQL code did not contain a statement.", .Usage)
+        ("No SQL statements detected.", .Usage)
+        ("To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs", .Transaction)
+        ("UNIQUE constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)", .UniqueViolation)
+        ("UNIQUE constraint failed: t.id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_PRIMARYKEY)", .UniqueViolation)
+        ("FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)", .ForeignKeyViolation)
+        ("NOT NULL constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_NOTNULL)", .Constraint)
+        ("CHECK constraint failed: size > 0", .Constraint)
+        ("no more than 3: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)", .Constraint)
+        ("datatype mismatch: SQLITE_MISMATCH", .Decode)
+        ("integer overflow: SQLITE_ERROR", .Decode)
+        ("D1 DB is overloaded. Requests queued for too long.", .Busy)
+        ("D1 DB storage operation exceeded timeout which caused object to be reset.", .Timeout)
+        ("D1 DB exceeded its CPU time limit and was reset.", .Timeout)
+        ("Network connection lost.", .Connection)
+        ("Internal error in D1 DB storage caused object to be reset.", .Connection)
+        ("D1 DB reset because its code was updated.", .Connection)
+        ("Exceeded maximum DB size.", .Internal)
+        ("something new", .Internal)
+    ]
+    for i in 0..texts.len() {
+        let (text, want) = texts[i]
+        assert meaning(workers.Error { message: text.clone() }) == want
+        assert meaning(workers.Error { message: "D1_ERROR: $text" }) == want
+    }
+    assert meaning(workers.Error { name: "TypeError", message: "db.prepare is not a function" }) == .Usage
+}
+
+test "a position in an error is one in the original statement" {
+    let sent = workers.Error { name: "E", message: "near \"FORM\": syntax error at offset 27: SQLITE_ERROR" }
+    let there = in_original(sent, "SELECT ? FORM t", [.Int(1)])
+    assert there == workers.Error { name: "E", message: "near \"FORM\": syntax error at offset 9: SQLITE_ERROR" }
+    assert meaning(workers.Error { message: there.message }) == .Syntax { at: 9 }
+    let without = workers.Error { message: "incomplete input: SQLITE_ERROR" }
+    assert in_original(without.clone(), "SELECT ?", [.Int(1)]) == without
+}

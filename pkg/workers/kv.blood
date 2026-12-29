@@ -1,0 +1,393 @@
+namespace workers
+
+/// Workers KV: values by key, quick to read from anywhere in the world. A write can take a minute or more
+/// to show everywhere. Go through a `Kv.Namespace` rather than calling these directly.
+pub shareable service Kv {
+    fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error }
+    fn get_with_metadata(binding: str, key: str, options: Kv.GetOptions) -> Option<Kv.Entry> fails { Error }
+    fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error }
+    fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error }
+    fn put_stream(binding: str, key: str, value: Stream, options: Kv.PutOptions) fails { Error }
+    fn delete(binding: str, key: str) fails { Error }
+    fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error }
+}
+
+/// A KV namespace: `const VISITS: workers.Kv.Namespace = workers.kv("VISITS")`.
+@derive(Eq, Show)
+pub struct Kv.Namespace { priv binding: str }
+
+/// The namespace that the Worker's configuration binds to `binding`, as in `env: { VISITS: bindings.kv() }`.
+pub fn kv(binding: str) -> Kv.Namespace { Kv.Namespace { binding: copy_of(binding) } }
+
+@derive(Copy)
+pub struct Kv.GetOptions {
+    /// How long the place that reads the value may keep it, at least 30 seconds. A read that finds it
+    /// there is quicker, and may be that much out of date.
+    pub cache_ttl: Option<std.time.Duration> = .None
+}
+
+pub struct Kv.PutOptions {
+    /// How long the key lasts, at least 60 seconds.
+    pub ttl: Option<std.time.Duration> = .None
+    /// When the key expires, at least 60 seconds from now. The last day that KV knows is 19 January 2038.
+    pub expires_at: Option<std.time.Timestamp> = .None
+    /// What to keep with the value, such as `.text(title)` or `.json(info)`: at most 1024 bytes of JSON. `list` returns
+    /// it, without reading the value. For JSON that is there already, such as the metadata of a `Kv.Entry`, there is
+    /// `.Json(text)`.
+    pub metadata: Js.Value = .Undefined
+}
+
+pub struct Kv.ListOptions {
+    pub prefix: str = ""
+    /// At most 1000, which is also what KV returns without a limit.
+    pub limit: Option<u64> = .None
+    /// The `cursor` of the page before.
+    pub cursor: Option<str> = .None
+}
+
+/// A value, and what `Kv.PutOptions` kept with it.
+@derive(Eq, Show)
+pub struct Kv.Entry {
+    pub value: Vec<u8>
+    /// JSON.
+    pub metadata: Option<str> = .None
+}
+
+/// The value as text.
+pub fn Kv.Entry.text(e: Kv.Entry) -> str { std.text.from_utf8_lossy(e.value) }
+
+/// The value, decoded from JSON.
+pub fn Kv.Entry.json<T: std.Json>(e: Kv.Entry) -> T fails { Error } { decode_json<T>("the value", e.value)? }
+
+/// The metadata, decoded from JSON.
+pub fn Kv.Entry.metadata_json<T: std.Json>(e: Kv.Entry) -> Option<T> fails { Error } { metadata_of(e.metadata)? }
+
+/// Some of the keys, in order. There are more keys when there is a cursor.
+@derive(Eq, Show)
+pub struct Kv.Page {
+    pub keys: Vec<Kv.Key>
+    pub cursor: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct Kv.Key {
+    pub name: str
+    pub expires_at: Option<std.time.Timestamp> = .None
+    /// JSON.
+    pub metadata: Option<str> = .None
+}
+
+/// The metadata, decoded from JSON.
+pub fn Kv.Key.metadata_json<T: std.Json>(k: Kv.Key) -> Option<T> fails { Error } { metadata_of(k.metadata)? }
+
+priv fn metadata_of<T: std.Json>(json: Option<str>) -> Option<T> fails { Error } {
+    if json is .Some(text) { .Some(decode_json<T>("the metadata", text)?) } else { .None }
+}
+
+/// The value of `key` as text.
+pub fn Kv.Namespace.get(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<str> needs { Kv } fails { Error } {
+    if Kv.get(ns.binding, key, options)? is .Some(value) { .Some(text_from(value)) } else { .None }
+}
+
+pub fn Kv.Namespace.get_bytes(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<Vec<u8>> needs { Kv } fails { Error } {
+    Kv.get(ns.binding, key, options)?
+}
+
+/// The value of `key`, decoded from JSON.
+pub fn Kv.Namespace.get_json<T: std.Json>(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<T> needs { Kv } fails { Error } {
+    if Kv.get(ns.binding, key, options)? is .Some(value) {
+        .Some(decode_json<T>("the value of $key", value)?)
+    } else {
+        .None
+    }
+}
+
+/// The value of `key` for a response, or for another binding. It goes there without passing through
+/// the memory of the Worker's program, so it can be large.
+pub fn Kv.Namespace.get_body(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<Body> needs { Kv } fails { Error } {
+    Kv.get_body(ns.binding, copy_of(key), options)?
+}
+
+/// The value of `key` with its metadata.
+pub fn Kv.Namespace.get_with_metadata(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<Kv.Entry> needs { Kv } fails { Error } {
+    Kv.get_with_metadata(ns.binding, copy_of(key), options)?
+}
+
+/// Stores text or bytes. KV accepts one write a second to the same key.
+pub fn Kv.Namespace.put(ns: Kv.Namespace, key: str, value: [u8], options: Kv.PutOptions = .{}) needs { Kv } fails { Error } {
+    Kv.put(ns.binding, key, value, options)?
+}
+
+/// Stores `value` as JSON.
+pub fn Kv.Namespace.put_json<T: std.Json>(ns: Kv.Namespace, key: str, value: T, options: Kv.PutOptions = .{}) needs { Kv } fails { Error } {
+    Kv.put(ns.binding, key, std.json.encode(value), options)?
+}
+
+/// Stores a body, such as the one of a request. One that JavaScript holds goes straight to KV.
+pub fn Kv.Namespace.put_body(ns: Kv.Namespace, key: str, value: Body, options: Kv.PutOptions = .{}) needs { Kv } fails { Error } {
+    match value {
+        .Stream(stream) => Kv.put_stream(ns.binding, key, stream, options)?
+        .Sent => fail went_out()
+        _ => Kv.put(ns.binding, key, payload_of(value), options)?
+    }
+}
+
+/// Deletes `key`. It is no error when there is no such key.
+pub fn Kv.Namespace.delete(ns: Kv.Namespace, key: str) needs { Kv } fails { Error } { Kv.delete(ns.binding, key)? }
+
+/// The keys that start with `prefix`, in the order of their UTF-8 bytes.
+pub fn Kv.Namespace.list(ns: Kv.Namespace, options: Kv.ListOptions = .{}) -> Kv.Page needs { Kv } fails { Error } {
+    Kv.list(ns.binding, options)?
+}
+
+/// The namespaces of the Worker's configuration.
+pub layer Kv.Live: Kv needs { Js } {
+    fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error } {
+        bytes_from_host("kv.get", get_args(binding, key, options))?
+    }
+
+    fn get_with_metadata(binding: str, key: str, options: Kv.GetOptions) -> Option<Kv.Entry> fails { Error } {
+        let r = call_host("kv.getWithMetadata", get_args(binding, key, options))?
+        if r.is_null() { return .None }
+        .Some(Kv.Entry { value: r.vec(), metadata: r.option_text() })
+    }
+
+    fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error } {
+        match ref_from_host("kv.getStream", get_args(binding, key, options))? {
+            .Some(source) => .Some(.Stream(Stream { source }))
+            .None => .None
+        }
+    }
+
+    fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {
+        tell_host("kv.put", put_args(args().binding(binding).text(key).payload(), options), value)?
+    }
+
+    fn put_stream(binding: str, key: str, value: Stream, options: Kv.PutOptions) fails { Error } {
+        tell_host("kv.put", put_args(args().binding(binding).text(key).stream(value), options))?
+    }
+
+    fn delete(binding: str, key: str) fails { Error } {
+        tell_host("kv.delete", args().binding(binding).text(key))?
+    }
+
+    fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error } {
+        let args = args().binding(binding).text(options.prefix).option_int(options.limit).option_text(options.cursor)
+        let r = call_host("kv.list", args)?
+        let cursor = r.option_text()
+        let keys = [Kv.Key { name: r.text(), expires_at: r.option_timestamp(), metadata: r.option_text() } for _ in 0..r.int()]
+        Kv.Page { keys, cursor }
+    }
+}
+
+priv fn get_args(binding: str, key: str, options: Kv.GetOptions) -> workers.internal.Args {
+    args().binding(binding).text(key).option_seconds(options.cache_ttl)
+}
+
+priv fn put_args(move args: workers.internal.Args, options: Kv.PutOptions) -> workers.internal.Args {
+    args.option_seconds(options.ttl).option_timestamp(options.expires_at).value(options.metadata)
+}
+
+priv struct Kv.Stored { entry: Kv.Entry, expires_at: Option<std.time.Timestamp> }
+
+priv fn Kv.Stored.is_there(s: Kv.Stored, now: std.time.Timestamp) -> bool {
+    if s.expires_at is .Some(end) { now.ns < end.ns } else { true }
+}
+
+priv fn stored_entry(
+    data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>>, binding: str, key: str, options: Kv.GetOptions
+) -> Option<Kv.Entry> needs { std.sys.Clock } fails { Error } {
+    check_key("GET", key)?
+    if options.cache_ttl is .Some(ttl) && seconds_of(ttl) < 30.0 {
+        let seconds = seconds_of(ttl).to_i64()
+        fail Error { message: "KV GET failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
+    }
+    let now = std.sys.Clock.wall()
+    std.sync.Shared.with_mutex(data, { mut m =>
+        if m.get_view((binding.clone(), key.clone())) is .Some(stored) && stored.is_there(now) {
+            .Some(stored.entry.clone())
+        } else {
+            .None
+        }
+    })
+}
+
+/// Fails for the keys that KV can't have, in its own words.
+priv fn check_key(method: str, key: str) fails { Error } {
+    if key == "" { fail Error { name: "TypeError", message: "Key name cannot be empty." } }
+    if key == "." || key == ".." { fail Error { name: "TypeError", message: "\"$key\" is not allowed as a key name." } }
+    if key.len() > 512 {
+        let message = "KV $method failed: 414 UTF-8 encoded length of ${key.len()} exceeds key length limit of 512."
+        fail Error { message }
+    }
+}
+
+/// When something with these options expires, in whole seconds as KV counts them. A `ttl` goes before `expires_at`.
+priv fn expiration(options: Kv.PutOptions, now: std.time.Timestamp) -> Option<std.time.Timestamp> fails { Error } {
+    let second = 1_000_000_000i64
+    let present = now.ns.div_floor(second)
+    let at = if options.ttl is .Some(ttl) {
+        let ttl = seconds_of(ttl).to_i64()
+        if ttl < 60 {
+            fail Error { message: "KV PUT failed: 400 Invalid expiration_ttl of $ttl. Expiration TTL must be at least 60." }
+        }
+        present + checked_seconds(ttl)?
+    } else if options.expires_at is .Some(at) {
+        let at = at.ns.div_floor(second)
+        if at < present + 60 {
+            let why = "Expiration times must be at least 60 seconds in the future."
+            fail Error { message: "KV PUT failed: 400 Invalid expiration of $at. $why" }
+        }
+        checked_seconds(at)?
+    } else {
+        return .None
+    }
+    .Some(std.time.Timestamp { ns: at * second })
+}
+
+/// Cloudflare's runtime has 32 bits for them.
+priv fn checked_seconds(seconds: i64) -> i64 fails { Error } {
+    if seconds <= std.i32.MAX.to_i64() { return seconds }
+    let message = "Value out of range. Must be between ${std.i32.MIN} and ${std.i32.MAX} (inclusive)."
+    fail Error { name: "TypeError", message }
+}
+
+/// The metadata as KV keeps it, for which `null` is none.
+priv fn checked_metadata(value: Js.Value) -> Option<str> fails { Error } {
+    let metadata = decode_json<std.json.Value>("the metadata", metadata_text(value)?)?
+    if has_long_integer(metadata) { fail rounded() }
+    // KV writes it anew, without the spaces that a `.Json` can have.
+    let text = as_in_javascript(metadata)?
+    if text.len() > 1024 {
+        fail Error { message: "KV PUT failed: 413 Metadata length of ${text.len()} exceeds limit of 1024." }
+    }
+    if metadata is .Null { .None } else { .Some(text) }
+}
+
+/// The JSON of `value` with the numbers that JavaScript writes: `2`, where Blood has `2.0` for an `f64`.
+priv fn as_in_javascript(value: std.json.Value) -> str fails { Error } {
+    match value {
+        .Number { value: number } => metadata_text(.Number(decode_json<f64>("the metadata", number.text)?))?
+        .List { items } => "[${std.text.join([as_in_javascript(items.get(i))? for i in 0..items.len()], ",")}]"
+        .Object { keys, values } => {
+            let entries = ["${std.json.encode(keys.get(i))}:${as_in_javascript(values.get(i))?}" for i in 0..keys.len()]
+            "{${std.text.join(entries, ",")}}"
+        }
+        _ => std.json.encode(value)
+    }
+}
+
+priv fn rounded() -> Error {
+    Error { name: "TypeError", message: "KV would round an integer past 2^53 in the metadata: write it as text" }
+}
+
+/// The JSON that JavaScript makes of `value`. `checkMetadata` in `src/runtime/bindings/kv.js` refuses the same as this.
+priv fn metadata_text(value: Js.Value) -> str fails { Error } {
+    match value {
+        .Undefined | .Null => "null"
+        .Bool(b) => "$b"
+        .Number(n) => {
+            // Blood writes `1.0`, where JavaScript has a `1`.
+            if value.as_i64() is .Some(whole) && is_safe_integer(whole) { "$whole" } else { std.json.encode(n) }
+        }
+        .BigInt(_) => fail rounded()
+        .Text(text) => std.json.encode(text)
+        .Json(text) => text.clone()
+        .List(items) => {
+            let parts: Vec<str> = []
+            for item in items { parts.push(metadata_text(item)?) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        .Object(entries) => {
+            let parts: Vec<str> = []
+            for entry in entries {
+                if !(entry.1 is .Undefined) { parts.push("${std.json.encode(entry.0)}:${metadata_text(entry.1)?}") }
+            }
+            "{${std.text.join(parts, ",")}}"
+        }
+        .Bytes(_) | .Date(_) | .Ref(_) => {
+            let message = "KV keeps metadata as JSON, which has no bytes, dates or references: write them as text"
+            fail Error { name: "TypeError", message }
+        }
+    }
+}
+
+/// Whether there is an integer in `value` that JavaScript's numbers can't hold.
+priv fn has_long_integer(value: std.json.Value) -> bool {
+    match value {
+        .Number { value: number } => {
+            let digits = if number.text.starts_with("-") { number.text[1..] } else { number.text[..] }
+            let limit = "9007199254740991"
+            std.slice.all<u8>(digits, { b => std.text.is_ascii_digit(b) })
+                && (digits.len() > limit.len() || (digits.len() == limit.len() && digits > limit))
+        }
+        .List { items } => any_long_integer(items)
+        .Object { values, .. } => any_long_integer(values)
+        _ => false
+    }
+}
+
+priv fn any_long_integer(values: buf<std.json.Value>) -> bool {
+    for i in 0..values.len() { if has_long_integer(values.get(i)) { return true } }
+    false
+}
+
+/// KV in memory, for tests. What is written is there at once, and expires by the clock that is provided. It refuses
+/// what KV refuses: keys and metadata that are too long, values that would last less than a minute, and lists of more
+/// than 1000 keys.
+pub layer Kv.Memory: Kv needs { std.sys.Clock } {
+    /// By binding and key.
+    let data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>> = std.sync.Shared.new_mutex<Map<(str, str), Kv.Stored>>(Map.new())
+
+    fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error } {
+        if stored_entry(data, binding, key, options)? is .Some(entry) { .Some(entry.value) } else { .None }
+    }
+
+    fn get_with_metadata(binding: str, key: str, options: Kv.GetOptions) -> Option<Kv.Entry> fails { Error } {
+        stored_entry(data, binding, key, options)?
+    }
+
+    fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error } {
+        if stored_entry(data, binding, key, options)? is .Some(entry) { .Some(.Bytes(entry.value)) } else { .None }
+    }
+
+    fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {
+        check_key("PUT", key)?
+        let expires_at = expiration(options, std.sys.Clock.wall())?
+        let entry = Kv.Entry { value: std.slice.to_vec(value), metadata: checked_metadata(options.metadata)? }
+        std.sync.Shared.with_mutex(data, { mut m =>
+            m.insert((binding.clone(), key.clone()), Kv.Stored { entry, expires_at })
+        })
+    }
+
+    fn put_stream(_binding: str, _key: str, _value: Stream, _options: Kv.PutOptions) fails { Error } { fail outside_js() }
+
+    fn delete(binding: str, key: str) fails { Error } {
+        check_key("DELETE", key)?
+        std.sync.Shared.with_mutex(data, { mut m => let _ = m.remove((binding.clone(), key.clone())) })
+    }
+
+    fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error } {
+        // To KV, a limit of 0 is none.
+        let limit = if options.limit == .Some(0) { 1000 } else { options.limit ?? 1000 }
+        if limit > 1000 {
+            let message = "KV GET failed: 400 Invalid key_count_limit of $limit. Please specify an integer less than 1000."
+            fail Error { message }
+        }
+        let after = options.cursor.clone() ?? ""
+        let now = std.sys.Clock.wall()
+        let keys: Vec<Kv.Key> = []
+        std.sync.Shared.with_mutex(data, { mut m =>
+            m.for_each { at, stored =>
+                if at.0 == binding && at.1.starts_with(options.prefix) && at.1 > after && stored.is_there(now) {
+                    let metadata = stored.entry.metadata.clone()
+                    keys.push(Kv.Key { name: at.1.clone(), expires_at: stored.expires_at, metadata })
+                }
+            }
+        })
+        keys.sort_by { a, b => a.name.cmp(b.name) }
+        if keys.len() <= limit { return Kv.Page { keys } }
+        keys.truncate(limit)
+        Kv.Page { cursor: .Some(keys[limit - 1].name.clone()), keys }
+    }
+}

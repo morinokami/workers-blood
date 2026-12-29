@@ -1,0 +1,21 @@
+{
+  "name": "websockets",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "kv_namespaces": [{ "binding": "NOTES" }],
+  "tail_consumers": [{ "service": "listener" }],
+  "services": [{ "binding": "SELF", "service": "websockets" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" },
+      { "name": "STRICT_ROOMS", "class_name": "StrictRoom" },
+      { "name": "QUIET_ROOMS", "class_name": "QuietRoom" },
+    ],
+  },
+  "exports": {
+    "Room": { "type": "durable-object", "storage": "sqlite" },
+    "StrictRoom": { "type": "durable-object", "storage": "sqlite" },
+    "QuietRoom": { "type": "durable-object", "storage": "sqlite" },
+  },
+}

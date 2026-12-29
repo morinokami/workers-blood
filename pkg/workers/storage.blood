@@ -1,0 +1,264 @@
+namespace workers
+
+/// What a Durable Object remembers: values by key, and an alarm. It is the storage of the object that is handling
+/// the event, so there is no binding to name, and no other object can reach it.
+///
+///     let count = (workers.Storage.get<i64>("count")? ?? 0) + 1
+///     workers.Storage.put("count", count)?
+///
+/// The object takes no other event between two of these calls, unless the handler waits for something else there,
+/// such as a `fetch`. In a class with SQLite, writes that follow each other like this also reach the disk together,
+/// or not at all.
+///
+/// A handler that fails keeps what it has written until then. `Storage.transaction` does all or nothing.
+///
+/// A key and its value may have 8 MB together. A class from before Durable Objects had SQLite can store only
+/// 128 KiB at a key.
+pub shareable service Storage {
+    /// What is stored at `key`, for code that doesn't know whether it is bytes. The others use `Storage.get`.
+    fn get_value(key: str) -> Option<Storage.Value> fails { Error }
+    /// See `Storage.put`.
+    fn put_value(key: str, value: Storage.Value) fails { Error }
+    /// See `Storage.delete`.
+    fn delete_value(key: str) -> bool fails { Error }
+    /// See `Storage.list`.
+    fn list_values(options: Storage.ListOptions) -> Vec<(str, Storage.Value)> fails { Error }
+    /// Deletes everything: the values, the tables of SQL and the alarm. With a compatibility date before 2026-02-24,
+    /// the alarm stays. This can't be part of a transaction.
+    fn delete_all() fails { Error }
+    /// When the alarm goes off, if one is set. While `on_alarm` runs, it no longer is.
+    fn alarm() -> Option<std.time.Timestamp> fails { Error }
+    /// Has `DurableObject.on_alarm` run at `at`, or right away if that is in the past. It can be up to a minute late.
+    /// An object has one alarm, so setting it again moves it.
+    fn set_alarm(at: std.time.Timestamp) fails { Error }
+    fn delete_alarm() fails { Error }
+    /// Starts a transaction, which has to end with `commit` or `rollback`. `Storage.transaction` sees to that.
+    fn begin() fails { Error }
+    fn commit() fails { Error }
+    fn rollback()
+}
+
+/// What can be stored at a key.
+@derive(Eq, Show)
+pub enum Storage.Value {
+    /// The JSON of anything but bytes.
+    Json(str)
+    Bytes(Vec<u8>)
+}
+
+pub struct Storage.ListOptions {
+    pub prefix: str = ""
+    /// The key to start at.
+    pub start: Option<str> = .None
+    /// The key to start after, instead of `start`. With the last key of one list, you get the next one.
+    pub start_after: Option<str> = .None
+    /// The key to stop before.
+    pub end: Option<str> = .None
+    /// How many keys at most, but not 0. Without a limit, everything has to fit in memory.
+    pub limit: Option<u64> = .None
+    /// From the last key to the first. `start` is still the least key, and `end` is above the greatest.
+    pub reverse: bool = false
+}
+
+/// The value of `key`. A class written in JavaScript can have stored it. Then it reads like its `JSON.stringify`: a
+/// `Date` is text, and a `Map` is `{}`.
+pub fn Storage.get<T: std.Json>(key: str) -> Option<T> needs { Storage } fails { Error } {
+    if Storage.get_value(copy_of(key))? is .Some(value) { .Some(decode_stored<T>(key, value)?) } else { .None }
+}
+
+/// Stores `value` as what its JSON is in JavaScript, so that a class written in JavaScript can read it. A bare number
+/// needs its type: `put<i64>("count", 0)`.
+pub fn Storage.put<T: std.Json>(key: str, value: T) needs { Storage } fails { Error } {
+    Storage.put_value(key, .Json(std.json.encode(value)))?
+}
+
+/// The value of `key`, which has to be bytes.
+pub fn Storage.get_bytes(key: str) -> Option<Vec<u8>> needs { Storage } fails { Error } {
+    match Storage.get_value(copy_of(key))? {
+        .Some(.Bytes(bytes)) => .Some(bytes)
+        .Some(.Json(_)) => fail Error { name: "TypeError", message: "the value of $key isn't bytes: read it with get" }
+        .None => .None
+    }
+}
+
+/// Stores bytes, which JavaScript reads as a `Uint8Array`.
+pub fn Storage.put_bytes(key: str, value: [u8]) needs { Storage } fails { Error } {
+    Storage.put_value(key, .Bytes(std.slice.to_vec(value)))?
+}
+
+/// Deletes `key`, and says whether it was there.
+pub fn Storage.delete(key: str) -> bool needs { Storage } fails { Error } { Storage.delete_value(key)? }
+
+/// Keys with their values, in the order of the keys' UTF-8 bytes: `workers.Storage.list<Note>(prefix: "note/")?`.
+pub fn Storage.list<T: std.Json>(options: Storage.ListOptions = .{}) -> Vec<(str, T)> needs { Storage } fails { Error } {
+    [(key.clone(), decode_stored<T>(key, value)?) for (key, value) in Storage.list_values(options)?]
+}
+
+/// Has the alarm go off when `delay` has passed. See `Storage.set_alarm`.
+pub fn Storage.set_alarm_in(delay: std.time.Duration) needs { Storage, std.sys.Clock } fails { Error } {
+    Storage.set_alarm(std.time.Timestamp { ns: std.sys.Clock.wall().ns + delay.ns })?
+}
+
+/// Runs `work` and keeps all that it writes, or none of it when it fails or traps. The alarm counts as written too.
+///
+///     workers.Storage.transaction() {
+///         take(from, amount)?
+///         give(to, amount)?       // when this fails, the first line is undone
+///     }?
+///
+/// Only a failure undoes anything: a `return` leaves `work` and keeps what it wrote, whatever it returns. When a
+/// transaction inside another one fails, it is undone alone.
+///
+/// The object takes no other event until `work` is done, even while that waits for something else. When that takes
+/// 30 seconds, everything is undone, and the handler fails.
+pub fn Storage.transaction<T>(work: () -> T fails E) -> T needs { Storage } fails { Error, E } {
+    Storage.begin()?
+    let result = {
+        errdefer Storage.rollback()
+        work()?
+    }
+    Storage.commit()?
+    result
+}
+
+priv fn decode_stored<T: std.Json>(key: str, value: Storage.Value) -> T fails { Error } {
+    match value {
+        .Json(text) => decode_json<T>("the value of $key", text)?
+        .Bytes(_) => fail Error { name: "TypeError", message: "the value of $key is bytes: read it with get_bytes" }
+    }
+}
+
+/// The storage of the object.
+pub layer Storage.Live: Storage needs { Js } {
+    fn get_value(key: str) -> Option<Storage.Value> fails { Error } {
+        let r = call_host("storage.get", args().ref(EVENT).text(key))?
+        if r.is_null() { .None } else { .Some(stored_value(mut r)) }
+    }
+
+    fn put_value(key: str, value: Storage.Value) fails { Error } {
+        let args = args().ref(EVENT).text(key)
+        match value {
+            .Json(text) => tell_host("storage.put", args.json(text))?
+            .Bytes(bytes) => tell_host("storage.put", args.payload(), bytes)?
+        }
+    }
+
+    fn delete_value(key: str) -> bool fails { Error } {
+        let r = call_host("storage.delete", args().ref(EVENT).text(key))?
+        r.bool()
+    }
+
+    fn list_values(options: Storage.ListOptions) -> Vec<(str, Storage.Value)> fails { Error } {
+        let from = args().ref(EVENT).text(options.prefix).option_text(options.start).option_text(options.start_after)
+        let args = from.option_text(options.end).option_int(options.limit).bool(options.reverse)
+        let r = call_host("storage.list", args)?
+        [(r.text(), stored_value(mut r)) for _ in 0..r.int()]
+    }
+
+    fn delete_all() fails { Error } { tell_host("storage.deleteAll", args().ref(EVENT))? }
+
+    fn alarm() -> Option<std.time.Timestamp> fails { Error } {
+        let r = call_host("storage.alarm", args().ref(EVENT))?
+        r.option_timestamp()
+    }
+
+    fn set_alarm(at: std.time.Timestamp) fails { Error } {
+        tell_host("storage.setAlarm", args().ref(EVENT).timestamp(at))?
+    }
+
+    fn delete_alarm() fails { Error } { tell_host("storage.deleteAlarm", args().ref(EVENT))? }
+
+    fn begin() fails { Error } { tell_host("storage.begin", args().ref(EVENT))? }
+
+    fn commit() fails { Error } { tell_host("storage.end", args().ref(EVENT).bool(true))? }
+
+    // The failure that undoes the transaction is what the caller gets.
+    fn rollback() { tell_host("storage.end", args().ref(EVENT).bool(false)) ?? () }
+}
+
+/// JavaScript sends JSON as text.
+priv fn stored_value(mut r: workers.internal.Reader) -> Storage.Value {
+    if r.bytes[r.at] == TAG_BYTES { .Bytes(r.vec()) } else { .Json(r.text()) }
+}
+
+priv struct Storage.Contents {
+    values: Map<str, Storage.Value> = Map.new()
+    alarm: Option<std.time.Timestamp> = .None
+}
+
+priv struct Storage.State {
+    now: Storage.Contents = .{}
+    /// What there was when each open transaction began.
+    before: Vec<Storage.Contents> = []
+}
+
+/// The storage of one object in memory, for tests. The alarm doesn't go off: call what handles it. A test with a
+/// second object provides another `workers.Storage.Memory` inside.
+pub layer Storage.Memory: Storage {
+    let state: std.sync.Shared<std.sync.Mutex<Storage.State>> = std.sync.Shared.new_mutex<Storage.State>(.{})
+
+    fn get_value(key: str) -> Option<Storage.Value> fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.now.values.get_view(key) is .Some(value) { .Some(value.to_owned()) } else { .None }
+        })
+    }
+
+    fn put_value(key: str, value: Storage.Value) fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s => s.now.values.insert(key.clone(), value.clone()) })
+    }
+
+    fn delete_value(key: str) -> bool fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s => s.now.values.remove(key) is .Some(_) })
+    }
+
+    fn list_values(options: Storage.ListOptions) -> Vec<(str, Storage.Value)> fails { Error } {
+        if options.limit == .Some(0) { fail Error { name: "TypeError", message: "List limit must be positive." } }
+        if options.start is .Some(_) && options.start_after is .Some(_) {
+            fail Error { name: "TypeError", message: "list() cannot be called with both start and startAfter values." }
+        }
+        let found = std.sync.Shared.with_mutex(state, { mut s => s.now.values.entries() })
+        found.retain { entry => options.has(entry.0) }
+        found.sort_by { a, b => a.0.cmp(b.0) }
+        if options.reverse { found.reverse() }
+        if options.limit is .Some(limit) { found.truncate(limit) }
+        found
+    }
+
+    fn delete_all() fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if !s.before.is_empty() { fail Error { message: "Cannot call deleteAll() within a transaction" } }
+            s.now = .{}
+        })
+    }
+
+    fn alarm() -> Option<std.time.Timestamp> fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s => s.now.alarm })
+    }
+
+    fn set_alarm(at: std.time.Timestamp) fails { Error } {
+        // Nothing smaller than a millisecond gets to JavaScript.
+        let ms = timestamp_to_ms(at)
+        std.sync.Shared.with_mutex(state, { mut s => s.now.alarm = .Some(timestamp_from_ms(ms)) })
+    }
+
+    fn delete_alarm() fails { Error } { std.sync.Shared.with_mutex(state, { mut s => s.now.alarm = .None }) }
+
+    fn begin() fails { Error } { std.sync.Shared.with_mutex(state, { mut s => s.before.push(s.now.clone()) }) }
+
+    fn commit() fails { Error } {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let _ = s.before.pop() catch { _ => fail Error { message: "there is no transaction to end" } }
+        })
+    }
+
+    fn rollback() {
+        std.sync.Shared.with_mutex(state, { mut s => if (try s.before.pop()) is .Ok(before) { s.now = before } })
+    }
+}
+
+/// Whether a list with these options has `key` in it, if there is no limit.
+priv fn Storage.ListOptions.has(options: Storage.ListOptions, key: str) -> bool {
+    let before = if options.end is .Some(end) { key < end } else { true }
+    let after = if options.start_after is .Some(start) { key > start } else { true }
+    before && after && key >= (options.start ?? "") && key.starts_with(options.prefix)
+}

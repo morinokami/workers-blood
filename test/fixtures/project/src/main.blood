@@ -1,0 +1,31 @@
+/// A project outside of this repository, with every package of the library. `test/cli/project.test.js` installs it.
+namespace app
+
+@derive(http.Api)
+service Greetings {
+    @http.get(path: "/hello/{name}")
+    fn hello(name: str) -> str fails { NoDatabase }
+}
+
+@derive(Show)
+struct NoDatabase {}
+
+impl http.Status for NoDatabase {
+    fn status(_e: Self) -> u16 { 503 }
+}
+
+layer Greetings.FromSql: Greetings needs { sql.Db } {
+    fn hello(name: str) -> str fails { NoDatabase } {
+        sql"SELECT 'Hello, ' || $name".scalar<str>() catch { _ => fail NoDatabase {} }
+    }
+}
+
+pub fn main() {
+    provide { workers.Live, workers.sql.D1("DB"), Greetings.FromSql, Greetings.Http.App } { workers.http.on_fetch() }
+}
+
+test "says hello with the help of a database" {
+    provide { workers.Memory, sql.sqlite.Memory, Greetings.FromSql, Greetings.Http.App, http.Call.Loopback } {
+        assert Greetings.Http.Client { base: "http://localhost" }.hello("Ada")? == "Hello, Ada"
+    }
+}

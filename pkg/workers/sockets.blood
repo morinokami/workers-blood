@@ -1,0 +1,292 @@
+namespace workers
+
+/// Who encrypts a connection.
+@derive(Copy, Eq, Show)
+pub enum Tls {
+    /// Cloudflare, which checks the certificate of the server too.
+    On
+    /// Nobody, or the program itself.
+    Off
+    /// Cloudflare, but not before `workers.start_tls`, for protocols that begin without encryption.
+    StartTls
+}
+
+@derive(Copy)
+pub struct ConnectOptions {
+    pub tls: Tls = .On
+    /// How long the server may take to be there. Without this, it is for as long as Cloudflare waits.
+    pub timeout: Option<std.time.Duration> = .None
+}
+
+/// Connections that Cloudflare encrypts. For others, `std.sys.Net` is enough.
+pub shareable service Sockets {
+    fn dial(host: str, port: u16, options: ConnectOptions) -> std.os.Fd fails { std.sys.IoError }
+    fn start_tls(fd: std.os.Fd) fails { std.sys.IoError }
+}
+
+/// Connects to a server over TCP. Cloudflare encrypts the connection unless `tls` is `.Off` or `.StartTls`, and in
+/// JavaScript it does so only when asked to.
+///
+/// What this returns works like any socket of the standard library: `std.sys.Net` reads from it, writes to it and
+/// closes it, and clients such as `redis.Client.connect_with_fd` take it. It ends with the event, if not earlier.
+///
+///     let socket = workers.connect("redis.example.com", 6380, timeout: .Some(std.time.seconds(5)))?
+pub fn connect(
+    host: str, port: u16, options: ConnectOptions = .{},
+) -> std.os.Fd needs { Sockets } fails { std.sys.IoError } {
+    Sockets.dial(host, port, options)?
+}
+
+/// Encrypts what follows on a connection that `workers.connect` made with `tls: .StartTls`. This fails when the server
+/// has sent something that nobody read, so there is no need to look for that with `std.sys.Net.readable`. When nothing
+/// is there, that begins to wait for more, as a queue and a read that doesn't block do, and then this fails too.
+pub fn start_tls(fd: std.os.Fd) needs { Sockets } fails { std.sys.IoError } { Sockets.start_tls(fd)? }
+
+/// A database behind Hyperdrive: `const DB: workers.Hyperdrive = workers.hyperdrive("DB")`.
+@derive(Eq, Show)
+pub struct Hyperdrive { priv binding: str }
+
+/// The database that the Worker's configuration binds to `binding`, as in
+/// `env: { DB: bindings.hyperdrive({ id: "<its ID in Hyperdrive>" }) }`.
+pub fn hyperdrive(binding: str) -> Hyperdrive { Hyperdrive { binding: copy_of(binding) } }
+
+/// The URL for a client such as `pg`: `postgres://user:password@host:5432/name`. It is good for the event that is being
+/// handled.
+pub fn Hyperdrive.connection_string(h: Hyperdrive) -> str needs { Platform } fails { Error } { Platform.hyperdrive(h.binding)? }
+
+/// The sockets of Workers as the ones of the standard library. Packages that are the client of some server, such as
+/// `pg` and `redis`, work with them as they are. What Workers don't have, such as UDP, fails with `ENOTSUP`.
+///
+/// A descriptor is the number of an object that stays in JavaScript: a `Connection` of
+/// `src/runtime/bindings/sockets.js`.
+pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
+    /// The names of the hosts that `resolve` gave addresses to.
+    let hosts: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn dial(host: str, port: u16, options: ConnectOptions) -> std.os.Fd fails { std.sys.IoError } {
+        open_socket(host, port, options.tls, options.timeout)?
+    }
+
+    fn start_tls(fd: std.os.Fd) fails { std.sys.IoError } { tell_socket("sockets.startTls", args().fd(fd))? }
+
+    /// Cloudflare looks names up when it connects, and doesn't say what it finds. So this makes an address up, which
+    /// stands for the name.
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "" { fail .InvalidHost { host: "" } }
+        if (try std.sys.IpAddr.parse(host)) is .Ok(_) { return [copy_of(host)] }
+        let index = std.sync.Shared.with_mutex(hosts, { mut names =>
+            names.push(host.clone())
+            names.len() - 1
+        })
+        [std.sys.Ipv4Addr.from_bits(MADE_UP + index.to_u32()).text()]
+    }
+
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        open_socket(host_of(hosts, addr.ip()), addr.port(), .Off, timeout.map { move t => duration_of(t) })?
+    }
+
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        let fd = open_socket(host_of(hosts, addr.ip()), addr.port(), .Off, .None)?
+        tell_socket("sockets.setBlocking", args().fd(fd).bool(false)) ?? ()
+        .Connected { fd }
+    }
+
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } {}
+
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
+        tell_socket("sockets.setBlocking", args().fd(fd).bool(!on))?
+    }
+
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_socket(fd, bytes)? }
+
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if from > tx.len() { fail std.sys.io_of(std.os.EINVAL, "") }
+        write_socket(fd, tx.view_of()[from..tx.len()])?
+        tx.len() - from
+    }
+
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        write_socket(fd, a)?
+        write_socket(fd, b)?
+        a.len() + b.len()
+    }
+
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if max_bytes == 0 { return 0 }
+        let came = try {
+            bytes_from_host("sockets.read", args().fd(fd).int(max_bytes.to_i64()))?
+        } catch { e => fail broken(e) }
+        if came is .Some(bytes) {
+            into.push_bytes(bytes)
+            return bytes.len()
+        }
+        // Nothing is here yet, and the socket is one that doesn't wait.
+        fail std.sys.io_of(std.os.EAGAIN, "")
+    }
+
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        try {
+            let r = call_host("sockets.unread", args().fd(fd))?
+            r.int()
+        } catch { e => fail broken(e) }
+    }
+
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { tell_socket("sockets.end", args().fd(fd))? }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let closed = try tell_host("sockets.close", args().fd(fd))
+        Js.release(Js.Ref { id: std.os.into_raw(move fd).to_u32() })
+        if closed is .Err(e) { fail broken(e) }
+    }
+
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail unsupported() }
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail unsupported() }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail unsupported() }
+}
+
+/// No network at all, for tests: nobody can be reached.
+pub layer Sockets.Denied: Sockets, std.sys.Net, std.sys.Dns {
+    fn dial(host: str, port: u16, _options: ConnectOptions) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ECONNREFUSED, "$host:$port")
+    }
+    fn start_tls(_fd: std.os.Fd) fails { std.sys.IoError } { fail unsupported() }
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } { fail .NotFound { host: host.clone() } }
+    fn connect(addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ECONNREFUSED, "${addr.ip().text()}:${addr.port()}")
+    }
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { fail unsupported() }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } { fail unsupported() }
+    fn set_nonblocking(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError } { fail unsupported() }
+    fn send(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail unsupported() }
+    fn send_from(_fd: std.os.Fd, _tx: std.bytes.Bytes, _from: u64) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn send_vectored2(_fd: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn recv_upto(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn readable(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } { fail unsupported() }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let _ = std.os.into_raw(move fd) }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+    fn socket(_family: std.sys.IpFamily, _kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail unsupported() }
+    fn local_port(_fd: std.os.Fd) -> u16 fails { std.sys.IoError } { fail unsupported() }
+    fn bind(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail unsupported() }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail unsupported() }
+    fn recv_from(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { fail unsupported() }
+}
+
+/// Waits for the sockets of `Sockets.Live`. The queues are the ones that the standard library has for tests, because
+/// these need no operating system: they know who waits for what, and hear from here what has happened.
+pub layer SocketPoll: std.sys.Poll needs { Js } {
+    /// The sockets in any of the queues.
+    let watched: std.sync.Shared<std.sync.Mutex<Vec<i32>>> = std.sync.Shared.new_mutex<Vec<i32>>([])
+
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.test_poller() }
+
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        provide { std.sys.Poll.Test } { std.sys.Poll.register(mut p, fd, token, interest)? }
+        std.sync.Shared.with_mutex(watched, { mut fds => if !fds.contains(fd) { fds.push(fd) } })
+    }
+
+    fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        provide { std.sys.Poll.Test } { std.sys.Poll.modify(mut p, fd, token, interest)? }
+    }
+
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        provide { std.sys.Poll.Test } { std.sys.Poll.deregister(mut p, fd)? }
+    }
+
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let fds = std.sync.Shared.with_mutex(watched, { mut fds => fds.clone() })
+        tell_what_happened(mut p, fds, timeout_ns)?
+        provide { std.sys.Poll.Test } { std.sys.Poll.wait(mut p, mut out, timeout_ns)? }
+    }
+
+    fn close(mut p: std.sys.Poller) fails { std.sys.IoError } {
+        provide { std.sys.Poll.Test } { std.sys.Poll.close(mut p)? }
+    }
+}
+
+/// 198.18.0.0, the start of a range that no host on the internet has.
+priv const MADE_UP: u32 = 0xC612_0000
+
+/// The name that `resolve` made the address `ip` up for, or `ip` itself.
+priv fn host_of(hosts: std.sync.Shared<std.sync.Mutex<Vec<str>>>, ip: std.sys.IpAddr) -> str {
+    match ip {
+        .V6(_) => "[${ip.text()}]"
+        .V4(v4) => {
+            if v4.bits() < MADE_UP { return ip.text() }
+            let index = (v4.bits() - MADE_UP).to_u64()
+            std.sync.Shared.with_mutex(hosts, { mut names => if index < names.len() { names[index].clone() } else { ip.text() } })
+        }
+    }
+}
+
+priv fn open_socket(
+    host: str, port: u16, tls: Tls, timeout: Option<std.time.Duration>,
+) -> std.os.Fd needs { Js } fails { std.sys.IoError } {
+    let encryption = match tls {
+        .On => "on"
+        .Off => "off"
+        .StartTls => "starttls"
+    }
+    let args = args().ref(EVENT).text(host).int(port.to_i64()).text(encryption).option_ms(timeout)
+    let socket = try { ref_from_host("sockets.connect", args)? } catch {
+        e => fail std.sys.io_of(std.os.ECONNREFUSED, "$host:$port: ${e.message}")
+    }
+    if socket is .Some(ref) { std.os.from_raw(ref.id.to_i32()) } else { fail std.sys.io_of(std.os.ETIMEDOUT, "$host:$port") }
+}
+
+priv fn duration_of(t: std.os.Timespec) -> std.time.Duration { std.time.Duration { ns: t.sec * 1_000_000_000 + t.nsec } }
+
+priv fn write_socket(fd: std.os.Fd, bytes: [u8]) needs { Js } fails { std.sys.IoError } {
+    if bytes.is_empty() { return }
+    try { tell_host("sockets.write", args().fd(fd).payload(), bytes)? } catch { e => fail broken(e) }
+}
+
+priv fn tell_socket(name: str, args: workers.internal.Args) needs { Js } fails { std.sys.IoError } {
+    try { tell_host(name, args)? } catch { e => fail broken(e) }
+}
+
+/// The JavaScript object behind a socket.
+priv fn workers.internal.Args.fd(move a: workers.internal.Args, fd: std.os.Fd) -> workers.internal.Args { a.ref(ref_of(fd.borrow().raw_fd().to_u32())) }
+
+priv fn broken(e: Error) -> std.sys.IoError { std.sys.io_of(std.os.ECONNRESET, e.message) }
+
+priv fn unsupported() -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, "sockets of Workers") }
+
+/// Waits until something happens that `p` waits for, and tells `p`. Writing never has to wait here, because
+/// `sockets.write` does.
+priv fn tell_what_happened(mut p: std.sys.Poller, fds: [i32], timeout_ns: Option<u64>) needs { Js } fails { std.sys.IoError } {
+    let readers: Vec<i32> = []
+    let has_writer = false
+    for fd in fds {
+        if std.sys.test_poll_interest(p, fd) is .Some(interest) {
+            if interest.contains(.Readable) { readers.push(fd) }
+            if interest.contains(.Writable) {
+                has_writer = true
+                std.sys.test_poll_ready(mut p, fd, std.sys.ReadySet.of(.Writable))?
+            }
+        }
+    }
+    let args = args()
+    args = if has_writer { args.int(0) } else if timeout_ns is .Some(ns) { args.number((ns.to_f64() / 1e6).ceil()) } else { args.undefined() }
+    for fd in readers { args = args.ref(ref_of(fd.to_u32())) }
+    let r = try { call_host("sockets.wait", args)? } catch { e => fail broken(e) }
+    for fd in readers {
+        if r.bool() {
+            let ready = std.sys.ReadySet.of(.Readable)
+            let writes = std.sys.test_poll_interest(p, fd) is .Some(interest) && interest.contains(.Writable)
+            std.sys.test_poll_ready(mut p, fd, if writes { ready.with(.Writable) } else { ready })?
+        }
+    }
+}

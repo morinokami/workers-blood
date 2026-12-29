@@ -1,0 +1,4 @@
+Workspace {
+    toolchain: "0.0.26"
+    members: [".", "node_modules/workers-blood/pkg/workers"]
+}

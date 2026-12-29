@@ -1,0 +1,8 @@
+Workspace {
+    toolchain: "0.0.26"
+    members: [
+        "src"
+        // `npm install` brings this one.
+        "node_modules/workers-blood/pkg/workers"
+    ]
+}

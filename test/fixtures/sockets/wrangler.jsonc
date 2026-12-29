@@ -1,0 +1,8 @@
+{
+  "name": "sockets",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "durable_objects": { "bindings": [{ "name": "LINES", "class_name": "Line" }] },
+  "exports": { "Line": { "type": "durable-object", "storage": "sqlite" } },
+}

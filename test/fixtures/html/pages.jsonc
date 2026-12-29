@@ -1,0 +1,6 @@
+{
+  "name": "pages",
+  "main": "pages.js",
+  "compatibility_date": "2026-12-17",
+  "services": [{ "binding": "HTML", "service": "html" }],
+}

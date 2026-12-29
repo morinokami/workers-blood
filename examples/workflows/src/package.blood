@@ -1,0 +1,7 @@
+Package {
+    name: "workflows_example"
+    entry: "workflows_example.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

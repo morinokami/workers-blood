@@ -1,0 +1,266 @@
+/// WebSockets that do what a client tells them, for `test/workerd/websockets.test.js`.
+namespace websockets_fixture
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const SELF: workers.Fetcher = workers.service_binding("SELF")
+const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("ROOMS")
+const STRICT_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("STRICT_ROOMS")
+const QUIET_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("QUIET_ROOMS")
+
+@derive(std.Json)
+struct Member { name: str, asked: i64 = 0 }
+
+fn told(close: workers.WebSocket.Close) -> str { "${close.code} ${close.reason} ${close.was_clean}" }
+
+/// Does what a message says: a word, and what goes with it. Bytes come back as they are.
+fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.Live } fails { workers.Error } {
+    let text = match message {
+        .Bytes(bytes) => return socket.send_bytes(bytes)?
+        .Text(text) => text
+    }
+    let words = std.text.split_once(text, " ") ?? std.text.Pair { before: text.clone(), after: "" }
+    let rest = words.after
+    match words.before {
+        "echo" => socket.send(rest)?
+        "nap" => {
+            std.time.sleep(std.time.millis(200))
+            socket.send("awake")?
+        }
+        "count" => for i in 0..1000 { socket.send("$i")? }
+        "ask" => {
+            let member: Member = workers.WebSocket.Message.json(.Text(rest))?
+            member.asked += 1
+            socket.send_json(member)?
+        }
+        "close" => socket.close(code: 4001, reason: rest)?
+        "close-badly" => socket.close(code: 1005)?
+        "close-twice" => {
+            socket.close()?
+            socket.send("too late")?
+            socket.close(code: 4001)?
+        }
+        "fail" => fail workers.Error { message: "failed: $rest" }
+        "trap" => {
+            let items: Vec<u8> = []
+            socket.send("${items[rest.len()]}")?
+        }
+        "try" => obey(socket, .Text(rest)) catch { e => socket.send("$e")? }
+
+        // These are for a room.
+        "tell" => for other in workers.websockets()? { if other != socket { other.send(rest)? } }
+        "send-away" => for other in workers.websockets()? {
+            if other != socket { other.close(code: 4001, reason: rest.clone())? }
+        }
+        "open" => socket.send(names_of(workers.websockets()?)?)?
+        "tagged" => socket.send(names_of(workers.websockets(tag: .Some(rest))?)?)?
+        "tags" => socket.send("${socket.tags()?}")?
+        "attach" => socket.attach(rest)?
+        "who" => {
+            let member = socket.attachment<Member>()? ?? return socket.send("nobody")?
+            member.asked += 1
+            socket.attach(member)?
+            socket.send("${member.name} ${member.asked}")?
+        }
+        "answer-by-itself" => workers.set_websocket_auto_response(rest, "yes")?
+        "receive" => { let _ = socket.receive()? }
+        _ => socket.send("what is $text?")?
+    }
+}
+
+fn names_of(sockets: [workers.WebSocket]) -> str needs { workers.Live } fails { workers.Error } {
+    let names: Vec<str> = []
+    for socket in sockets {
+        names.push(if socket.attachment<Member>()? is .Some(m) { m.name.clone() } else { "nobody" })
+    }
+    "$names"
+}
+
+/// Talks until the client says "return" or is gone, and then notes how the connection ended.
+fn talk(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+    while socket.receive()? is .Some(message) {
+        if message == .Text("return") { return }
+        obey(socket, message)?
+    }
+    if socket.closed()? is .Some(close) { NOTES.put(id, told(close))? }
+}
+
+/// Only sends, until nobody listens any more.
+fn push(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+    let sent = 0i64
+    while socket.closed()? is .None {
+        socket.send("$sent")?
+        sent += 1
+        std.time.sleep(std.time.millis(20))
+    }
+    NOTES.put(id, "stopped")?
+}
+
+/// Stands between a client and another Worker, until one of them leaves.
+fn relay(client: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+    let server = SELF.connect_websocket(.get("https://worker/talk?id=$id"))?
+    loop {
+        let (from, message) = workers.WebSocket.receive_any([client, server])?
+        let to = if from == client { server } else { client }
+        match message {
+            .Some(.Text(text)) => to.send(text)?
+            .Some(.Bytes(bytes)) => to.send_bytes(bytes)?
+            .None => return
+        }
+    }
+}
+
+/// Takes four messages, two of the client and two of another Worker, only after all of them arrived.
+fn collect(client: workers.WebSocket) needs { workers.Live } fails { workers.Error } {
+    let server = SELF.connect_websocket(.get("https://worker/talk"))?
+    for word in ["one", "three"] {
+        server.send("echo $word")?
+        std.time.sleep(std.time.millis(100))
+        client.send("after $word?")?
+        std.time.sleep(std.time.millis(100))
+    }
+    let heard: Vec<str> = []
+    for _ in 0..4 {
+        let (from, message) = workers.WebSocket.receive_any([client, server])?
+        if message is .Some(.Text(text)) { heard.push("${if from == client { "client" } else { "server" }}: $text") }
+    }
+    client.send("$heard")?
+}
+
+/// Is the client of another WebSocket, and tells how that went.
+fn visit(to: workers.Fetcher, url: str) -> str needs { workers.Live } fails { workers.Error } {
+    let socket = to.connect_websocket(workers.Request.get(url).with_header("x-visitor", "Ada"))?
+    socket.send("echo one")?
+    socket.send_bytes([1, 2])?
+    socket.send("close bye")?
+    let said: Vec<str> = []
+    while socket.receive()? is .Some(message) {
+        said.push(match message {
+            .Text(text) => text.clone()
+            .Bytes(bytes) => "$bytes"
+        })
+    }
+    // Whoever asks again hears the same.
+    if socket.receive()? is .Some(_) { return "there is more" }
+    if socket.closed()? is .Some(close) { "$said ${told(close)}" } else { "$said" }
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let id = req.query("id") ?? "nobody"
+    match req.path() {
+        "/talk" => workers.websocket(req) { socket => talk(socket, id)? }?
+        "/push" => workers.websocket(req) { socket => push(socket, id)? }?
+        "/relay" => workers.websocket(req) { socket => relay(socket, id)? }?
+        "/collect" => workers.websocket(req) { socket => collect(socket)? }?
+        "/protocol" => workers.websocket(req, protocol: .Some("two")) { socket => socket.send("hi")? }?
+        "/accept" => workers.accept_websocket(req)?.1
+        "/note" => .text(NOTES.get(id)? ?? "")
+        "/room" => ROOMS.get_by_name(id).fetch(req)?
+        "/strict-room" => STRICT_ROOMS.get_by_name(id).fetch(req)?
+        "/quiet-room" => QUIET_ROOMS.get_by_name(id).fetch(req)?
+        "/visit" => .text(visit(.Internet, req.query("url") ?? "")?)
+        "/visit-worker" => .text(visit(SELF, "https://worker/talk?id=$id")?)
+        "/visit-room" => .text(visit(ROOMS.get_by_name(id), "wss://room/")?)
+        "/visit-page" => {
+            let answer = visit(SELF, "https://worker/page?id=$id") catch { e => "$e" }
+            // The page must notice soon, and not only when this handler is done.
+            for _ in 0..50 {
+                if NOTES.get(id)? is .Some(note) { return .text("$answer, $note") }
+                std.time.sleep(std.time.millis(20))
+            }
+            workers.Response.text(answer)
+        }
+        "/page" => {
+            let sent = try workers.stream(.text("")) { out =>
+                loop {
+                    out.write("more\n")?
+                    std.time.sleep(std.time.millis(20))
+                }
+            }
+            NOTES.put(id, "and nobody reads it")?
+            sent?
+        }
+        "/limited" => {
+            let limit = workers.FetchOptions { timeout: .Some(std.time.seconds(1)) }
+            let socket = SELF.connect_websocket(.get("https://worker/push?id=$id"), limit)?
+            // These take longer than that.
+            for _ in 0..60 { let _ = socket.receive()? }
+            let is_open = socket.closed()? is .None
+            let late = try SELF.connect_websocket(.get("https://worker/late"), limit)
+            let quiet = SELF.connect_websocket(.get("https://worker/talk"))?
+            let nothing = try quiet.receive(timeout: .Some(std.time.millis(100)))
+            quiet.send("echo here")?
+            let message = quiet.receive(timeout: .Some(std.time.seconds(10)))?
+            workers.Response.text("$is_open $late $nothing $message")
+        }
+        "/late" => {
+            std.time.sleep(std.time.seconds(10))
+            workers.Response.empty(404)
+        }
+        "/leave-open" => {
+            let _ = SELF.connect_websocket(.get("https://worker/talk?id=$id"))?
+            workers.Response.text("left")
+        }
+        _ => .empty(404)
+    }
+}
+
+/// Lets a client into a room, with the tags and the name that the query has.
+fn enter(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    // Without hibernation, as in a Worker.
+    if req.query("then") == .Some("stay") { return workers.websocket(req) { socket => talk(socket, "stay")? }? }
+    let tags = [value.clone() for (key, value) in req.query_pairs() if key == "tag"]
+    let (socket, response) = workers.accept_websocket(req, tags: tags)?
+    if req.query("name") is .Some(name) { socket.attach(Member { name })? }
+    match req.query("then") ?? "" {
+        "greet" => {
+            socket.send("welcome")?
+            response.with_header("sec-websocket-protocol", "two")
+        }
+        "refuse" => .empty(403)
+        "fail" => fail workers.Error { message: "failed after it accepted" }
+        "trap" => {
+            assert req.query("name") is .Some(_)
+            response
+        }
+        _ => response
+    }
+}
+
+/// Tells the others who left, and how.
+fn say_goodbye(from: workers.WebSocket, how: str) needs { workers.Live } fails { workers.Error } {
+    let tags = from.tags()?
+    let who = if tags.len() > 0 { "${names_of([from])?} with $tags: " } else { "" }
+    tell_all("$who$how")?
+}
+
+fn tell_all(news: str) needs { workers.Live } fails { workers.Error } {
+    let sockets = workers.websockets()?
+    for socket in sockets { socket.send("$news, and ${sockets.len()} stay")? }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+
+        workers.define_durable_object("Room") { room =>
+            room.on_start() {
+                std.Log.info("a room starts")
+                try workers.set_websocket_auto_response("ping", "pong")
+            }
+            room.on_fetch { req => try enter(req) }
+            room.on_websocket_message { socket, message => try obey(socket, message) }
+            room.on_websocket_close { socket, close => try say_goodbye(socket, told(close)) }
+        }
+
+        workers.define_durable_object("StrictRoom") { room =>
+            room.on_fetch { req => try enter(req) }
+            room.on_websocket_message { socket, message => try obey(socket, message) }
+            room.on_websocket_close { socket, close => try say_goodbye(socket, told(close)) }
+            room.on_websocket_error { socket, e => try say_goodbye(socket, "error: $e") }
+        }
+
+        workers.define_durable_object("QuietRoom") { room =>
+            room.on_fetch { req => try enter(req) }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "postgres_example"
+    entry: "postgres_example.main"
+    deps: [
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

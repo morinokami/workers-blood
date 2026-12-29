@@ -1,0 +1,102 @@
+/// A Worker that rewrites pages, for `test/workerd/html.test.js`.
+namespace html_fixture
+
+const PAGES: workers.Fetcher = workers.service_binding("PAGES")
+const OBJECTS: workers.DurableObject.Namespace = workers.durable_objects("OBJECTS")
+const SEEN: workers.Kv.Namespace = workers.kv("SEEN")
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+
+const EDITS: [str; 13] = [
+    "before", "after", "prepend", "append", "set-text", "set-html", "replace-text", "replace-html", "remove", "unwrap",
+    "rename", "a", "hr",
+]
+
+/// Does what the name of the element says.
+fn edit(mut element: workers.Element) {
+    match element.selector {
+        "before" => {
+            element.before(.Text("<&>"))
+            element.before(.Html("<hr>"))
+        }
+        "after" => {
+            element.after(.Text("<&>"))
+            element.after(.Html("<hr>"))
+        }
+        "prepend" => {
+            element.prepend(.Text("<&>"))
+            element.prepend(.Html("<hr>"))
+        }
+        "append" => {
+            element.append(.Text("<&>"))
+            element.append(.Html("<hr>"))
+        }
+        "set-text" => element.set_inner_content(.Text("<&>"))
+        "set-html" => element.set_inner_content(.Html("<hr>"))
+        "replace-text" => element.replace(.Text("<&>"))
+        "replace-html" => element.replace(.Html("<hr>"))
+        "remove" => element.remove()
+        "unwrap" => element.remove_and_keep_content()
+        "rename" => element.tag_name = "h2"
+        _ => {
+            element.set_attribute("Title", "\"><script>")
+            element.remove_attribute("Class")
+        }
+    }
+}
+
+/// Says in front of the element what there is to see of it.
+fn show(mut element: workers.Element) {
+    let href = element.attribute("HREF") ?? "none"
+    let seen = element.attribute("seen") ?? "none"
+    element.before(.Html("[${element.selector}: ${element.tag_name}, href $href, seen by $seen]"))
+    element.set_attribute("seen", element.selector.clone())
+}
+
+/// Numbers the paragraphs of a page of the other Worker, or of a file. At number `at`, it does what the query says in
+/// `do`. With a `key`, it notes how far it got, but not before the test asks for that. With `sent`, there is an answer
+/// already.
+fn number(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let count: u64 = 0
+    let page = if req.path().starts_with("/files/") { FILES.respond(req, req.path()[7..])? } else { PAGES.fetch(req)? }
+    if req.query("half") is .Some(_) { page.body = page.body.tee()?.0 }
+    if req.query("sent") is .Some(_) { let _ = workers.send(.text("sent"))? }
+    let rewritten = try workers.rewrite_html(page, ["p"]) { p =>
+        count += 1
+        p.set_attribute("n", "$count")
+        if req.query("at") == .Some("$count") {
+            match req.query("do") ?? "" {
+                "wait" => std.time.sleep(std.time.millis(300))
+                "fail" => fail workers.Error { message: "I don't like number $count" }
+                "trap" => assert false
+                "remove" => p.remove()
+                _ => p.set_attribute("not a name", "")
+            }
+        }
+    }
+    if req.query("key") is .Some(key) {
+        while SEEN.get("asked for $key")? is .None { std.time.sleep(std.time.millis(20)) }
+        SEEN.put(key, if rewritten is .Err(e) { "$count, then $e" } else { "$count" })?
+    }
+    rewritten?.with_header("x-late", "1")
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let r = workers.router(req)
+    r.post("/edit") { _ => workers.rewrite_html(.html(req.text()?), EDITS) { element => edit(mut element) }? }?
+    r.post("/show") { _ => workers.rewrite_html(.html(req.text()?), ["a", "[href]"]) { a => show(mut a) }? }?
+    r.post("/select") { _ =>
+        workers.rewrite_html(.html("<p>"), [req.text()?]) { _ => } catch { e => .text("$e") }
+    }
+    r.any("/pages/*") { _ => number(req)? }?
+    r.get("/careful/*") { _ => number(req) catch { e => .text("$e") } }
+    r.get("/files/*") { _ => number(req)? }?
+    r.get("/object/*") { _ => OBJECTS.get_by_name("one").fetch(req)? }?
+    r.finish()
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_durable_object("Rewriter") { object => object.on_fetch { req => try number(req) } }
+    }
+}

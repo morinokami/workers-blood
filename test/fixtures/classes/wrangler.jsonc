@@ -1,0 +1,13 @@
+{
+  "name": "classes",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "services": [
+    { "binding": "SELF", "service": "classes" },
+    { "binding": "ADMIN", "service": "classes", "entrypoint": "Admin" },
+  ],
+  "durable_objects": { "bindings": [{ "name": "ECHOES", "class_name": "Echo" }] },
+  "exports": { "Echo": { "type": "durable-object", "storage": "sqlite" } },
+  "triggers": { "crons": ["*/5 * * * *", "0 0 1 1 *"] },
+}

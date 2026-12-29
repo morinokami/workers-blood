@@ -1,0 +1,19 @@
+{
+  "name": "load",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "tail_consumers": [{ "service": "listener" }],
+  "kv_namespaces": [{ "binding": "DONE" }],
+  "services": [{ "binding": "SELF", "service": "load" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "LATE", "class_name": "Late" },
+      { "name": "STUCK", "class_name": "Stuck" },
+    ],
+  },
+  "exports": {
+    "Late": { "type": "durable-object", "storage": "sqlite" },
+    "Stuck": { "type": "durable-object", "storage": "sqlite" },
+  },
+}

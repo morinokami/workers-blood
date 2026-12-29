@@ -1,0 +1,339 @@
+// The binary form in which values cross between Blood and JavaScript: one tag byte, then the value.
+// `pkg/workers/value.blood` holds the other half; `test/runtime/codec.test.js` and
+// `pkg/workers/value_tests.blood` pin the same bytes on both sides.
+
+import { parseJson } from "./json.js";
+
+export const TAG_UNDEFINED = 0;
+export const TAG_NULL = 1;
+export const TAG_FALSE = 2;
+export const TAG_TRUE = 3;
+/** A double. */
+export const TAG_NUMBER = 4;
+/** A signed 64-bit integer that crosses as a BigInt. */
+export const TAG_BIGINT = 5;
+/** A u32 length, then UTF-8. */
+export const TAG_TEXT = 6;
+/** A u32 length, then the bytes. */
+export const TAG_BYTES = 7;
+/** A double: milliseconds since the Unix epoch. */
+export const TAG_DATE = 8;
+/** A u32 count, then the values. */
+export const TAG_LIST = 9;
+/** A u32 count, then a key (u32 length, UTF-8) and a value for each entry. */
+export const TAG_OBJECT = 10;
+/** A u32 index into the instance's reference table. */
+export const TAG_REF = 11;
+/** Stands for the byte slice passed next to the arguments, so a large body is copied once. */
+export const TAG_PAYLOAD = 12;
+/** A u32 length, then the JSON text of a value. Only Blood sends it. */
+export const TAG_JSON = 13;
+/** A u32 length, then the name of a binding, for which the binding goes in. Only Blood sends it. */
+export const TAG_BINDING = 14;
+/** Like `TAG_REF`, for a body that the call uses up, so that Blood lets go of it. Only Blood sends it. */
+export const TAG_BODY = 15;
+
+/** How deeply lists and objects may nest on their way to Blood, whose stack is small. */
+export const MAX_DEPTH = 64;
+
+const encoder = new TextEncoder();
+// Text that starts with U+FEFF keeps it.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/**
+ * @param {Uint8Array} bytes
+ * @param {number} start
+ * @param {number} length
+ * @returns {string}
+ */
+export function decodeText(bytes, start, length) {
+  // Names, keys and header fields are short ASCII, for which this beats a TextDecoder call.
+  if (length <= 24) {
+    let text = "";
+    for (let i = start, end = start + length; i < end; i++) {
+      const byte = bytes[i];
+      if (byte >= 0x80) return decoder.decode(bytes.subarray(start, start + length));
+      text += String.fromCharCode(byte);
+    }
+    return text;
+  }
+  return decoder.decode(bytes.subarray(start, start + length));
+}
+
+/**
+ * Sets a property that came from data, for which `__proto__` is an ordinary key.
+ * @param {Record<string, unknown>} object
+ * @param {string} key
+ * @param {unknown} value
+ */
+function setOwn(object, key, value) {
+  if (key === "__proto__") {
+    Object.defineProperty(object, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    object[key] = value;
+  }
+}
+
+/**
+ * What the tags that carry no value of their own stand for.
+ * @typedef {object} Context
+ * @property {(id: number) => unknown} ref
+ * @property {(id: number) => unknown} body
+ * @property {(name: string) => unknown} binding
+ * @property {Uint8Array} payload still in wasm memory
+ */
+
+/**
+ * Decodes the values Blood wrote at `start..end`. Everything is copied out of wasm memory, which
+ * the instance goes on to reuse.
+ * @param {Uint8Array} bytes
+ * @param {number} start
+ * @param {number} end
+ * @param {Context} context
+ * @returns {unknown[]}
+ */
+export function decodeValues(bytes, start, end, context) {
+  if (start === end) return [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = start;
+
+  const text = () => {
+    const length = view.getUint32(at, true);
+    at += 4 + length;
+    return decodeText(bytes, at - length, length);
+  };
+
+  /** @returns {unknown} */
+  const value = () => {
+    const tag = bytes[at++];
+    switch (tag) {
+      case TAG_UNDEFINED:
+        return undefined;
+      case TAG_NULL:
+        return null;
+      case TAG_FALSE:
+        return false;
+      case TAG_TRUE:
+        return true;
+      case TAG_NUMBER:
+        at += 8;
+        return view.getFloat64(at - 8, true);
+      case TAG_BIGINT:
+        at += 8;
+        return view.getBigInt64(at - 8, true);
+      case TAG_TEXT:
+        return text();
+      case TAG_BYTES: {
+        const length = view.getUint32(at, true);
+        at += 4 + length;
+        return bytes.slice(at - length, at);
+      }
+      case TAG_DATE:
+        at += 8;
+        return new Date(view.getFloat64(at - 8, true));
+      case TAG_LIST: {
+        const count = view.getUint32(at, true);
+        at += 4;
+        const list = [];
+        for (let i = 0; i < count; i++) list.push(value());
+        return list;
+      }
+      case TAG_OBJECT: {
+        const count = view.getUint32(at, true);
+        at += 4;
+        /** @type {Record<string, unknown>} */
+        const object = {};
+        for (let i = 0; i < count; i++) {
+          const key = text();
+          setOwn(object, key, value());
+        }
+        return object;
+      }
+      case TAG_REF:
+        at += 4;
+        return context.ref(view.getUint32(at - 4, true));
+      case TAG_PAYLOAD:
+        return context.payload.slice();
+      case TAG_JSON:
+        return parseJson(text());
+      case TAG_BINDING:
+        return context.binding(text());
+      case TAG_BODY:
+        at += 4;
+        return context.body(view.getUint32(at - 4, true));
+      default:
+        throw new Error(`workers-blood: unknown tag ${tag} in a value from Blood`);
+    }
+  };
+
+  const values = [];
+  while (at < end) values.push(value());
+  if (at !== end) throw new Error("workers-blood: a value from Blood runs past its end");
+  return values;
+}
+
+/** Encodes JavaScript values into one growing buffer. */
+export class Writer {
+  /** @type {Uint8Array} */
+  #bytes;
+  /** @type {DataView} */
+  #view;
+  #at = 0;
+  /** @type {(value: object) => number} */
+  #ref;
+
+  /** @param {(value: object) => number} ref gives a value that stays in JavaScript a table index */
+  constructor(ref) {
+    this.#bytes = new Uint8Array(256);
+    this.#view = new DataView(this.#bytes.buffer);
+    this.#ref = ref;
+  }
+
+  /** @param {number} extra */
+  #reserve(extra) {
+    const want = this.#at + extra;
+    if (want <= this.#bytes.length) return;
+    const grown = new Uint8Array(Math.max(want, this.#bytes.length * 2));
+    grown.set(this.#bytes.subarray(0, this.#at));
+    this.#bytes = grown;
+    this.#view = new DataView(grown.buffer);
+  }
+
+  /** @param {number} tag */
+  #tag(tag) {
+    this.#reserve(1);
+    this.#bytes[this.#at++] = tag;
+  }
+
+  /** @param {number} value */
+  #u32(value) {
+    this.#reserve(4);
+    this.#view.setUint32(this.#at, value, true);
+    this.#at += 4;
+  }
+
+  /** @param {number} value */
+  #f64(value) {
+    this.#reserve(8);
+    this.#view.setFloat64(this.#at, value, true);
+    this.#at += 8;
+  }
+
+  /** @param {string} text */
+  #text(text) {
+    // UTF-8 takes at most three bytes for each UTF-16 code unit.
+    this.#reserve(4 + text.length * 3);
+    const { written } = encoder.encodeInto(text, this.#bytes.subarray(this.#at + 4));
+    this.#view.setUint32(this.#at, written, true);
+    this.#at += 4 + written;
+  }
+
+  /** @param {Uint8Array} bytes */
+  #raw(bytes) {
+    this.#u32(bytes.length);
+    this.#reserve(bytes.length);
+    this.#bytes.set(bytes, this.#at);
+    this.#at += bytes.length;
+  }
+
+  /**
+   * @param {unknown} value
+   * @param {number} [depth]
+   */
+  value(value, depth = 0) {
+    switch (typeof value) {
+      case "undefined":
+        return this.#tag(TAG_UNDEFINED);
+      case "boolean":
+        return this.#tag(value ? TAG_TRUE : TAG_FALSE);
+      case "number":
+        this.#tag(TAG_NUMBER);
+        return this.#f64(value);
+      case "bigint":
+        if (BigInt.asIntN(64, value) !== value) {
+          throw new RangeError(`${value} does not fit in 64 bits`);
+        }
+        this.#tag(TAG_BIGINT);
+        this.#reserve(8);
+        this.#view.setBigInt64(this.#at, value, true);
+        this.#at += 8;
+        return;
+      case "string":
+        this.#tag(TAG_TEXT);
+        return this.#text(value);
+      case "function":
+        this.#tag(TAG_REF);
+        return this.#u32(this.#ref(value));
+      case "symbol":
+        throw new TypeError("a symbol cannot be passed to Blood");
+    }
+    if (value === null) return this.#tag(TAG_NULL);
+    const object = /** @type {object} */ (value);
+    const bytes = asBytes(object);
+    if (bytes) {
+      this.#tag(TAG_BYTES);
+      return this.#raw(bytes);
+    }
+    if (object instanceof Date) {
+      this.#tag(TAG_DATE);
+      return this.#f64(object.getTime());
+    }
+    if (Array.isArray(object)) {
+      if (depth >= MAX_DEPTH) throw tooDeep();
+      this.#tag(TAG_LIST);
+      this.#u32(object.length);
+      for (const item of object) this.value(item, depth + 1);
+      return;
+    }
+    if (isPlain(object)) {
+      if (depth >= MAX_DEPTH) throw tooDeep();
+      const entries = Object.entries(object);
+      this.#tag(TAG_OBJECT);
+      this.#u32(entries.length);
+      for (const [key, item] of entries) {
+        this.#text(key);
+        this.value(item, depth + 1);
+      }
+      return;
+    }
+    this.#tag(TAG_REF);
+    this.#u32(this.#ref(object));
+  }
+
+  /** The bytes written so far, in a buffer of their own. */
+  finish() {
+    return this.#bytes.subarray(0, this.#at);
+  }
+}
+
+const tooDeep = () => new RangeError(`a value nests more than ${MAX_DEPTH} levels deep`);
+
+/** @param {object} value */
+export function isPlain(value) {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * The bytes of an ArrayBuffer or of a view on one, or undefined for anything else.
+ * @param {unknown} value
+ * @returns {Uint8Array | undefined}
+ */
+export function asBytes(value) {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value))
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return undefined;
+}
+
+/**
+ * @param {string} text
+ * @returns {Uint8Array}
+ */
+export const encodeText = (text) => encoder.encode(text);

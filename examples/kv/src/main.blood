@@ -1,0 +1,51 @@
+/// A link shortener that keeps its links in Workers KV. Everybody can change them, so don't leave it on the internet
+/// like this.
+///
+///     curl -X PUT -d https://blood-lang.org http://localhost:8787/blood
+///     curl -i http://localhost:8787/blood
+///     curl http://localhost:8787/
+namespace kv_example
+
+const LINKS: workers.Kv.Namespace = workers.kv("LINKS")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+    let slug = req.path()[1..].clone()
+    match req.method {
+        .Get if slug == "" => .json([key.name.clone() for key in LINKS.list()?.keys])
+        .Get => match LINKS.get(slug)? {
+            .Some(url) => .redirect(url)
+            .None => fail workers.Error { status: 404, message: "there is no link called $slug" }
+        }
+        .Put => {
+            let url = req.text()?
+            if !url.starts_with("https://") {
+                fail workers.Error { status: 400, message: "a link starts with https://" }
+            }
+            LINKS.put(slug, url, ttl: .Some(std.time.seconds(30 * 24 * 60 * 60)))?
+            workers.Response.text("$slug now leads to $url\n", status: 201)
+        }
+        .Delete => {
+            LINKS.delete(slug)?
+            workers.Response.empty(204)
+        }
+        _ => workers.Response.empty(405).with_header("allow", "GET, PUT, DELETE")
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}
+
+test "a link can be stored, followed and deleted" {
+    provide { workers.Memory } {
+        let put = handle(.put("/blood", .Text("https://blood-lang.org")))?
+        assert put.status == 201
+        let get = handle(.get("/blood"))?
+        assert (get.status, get.header("location")) == (302, .Some("https://blood-lang.org"))
+        assert handle(.get("/"))?.body == .Text(r#"["blood"]"#)
+        assert handle(.delete("/blood"))?.status == 204
+        assert (try handle(.get("/blood"))) == .Err(workers.Error { status: 404, message: "there is no link called blood" })
+    }
+}

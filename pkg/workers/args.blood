@@ -1,0 +1,161 @@
+namespace workers
+
+/// Arguments for a function in `src/runtime`, in the encoding of `value.blood`:
+/// `args().binding("NOTES").text(key).option_seconds(ttl)`. Like everything in `workers.internal`, this is only for
+/// this package, and changes without notice. It isn't `priv` because the other files wouldn't find the methods then.
+pub struct workers.internal.Args { priv out: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn workers.internal.args() -> workers.internal.Args { workers.internal.Args {} }
+
+priv fn args() -> workers.internal.Args { workers.internal.args() }
+
+priv fn encode_values(values: [Js.Value]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for value in values { encode_value(mut out, value) }
+    out
+}
+
+pub fn workers.internal.Args.text(move a: workers.internal.Args, value: str) -> workers.internal.Args {
+    encode_text(mut a.out, TAG_TEXT, value)
+    a
+}
+
+pub fn workers.internal.Args.bytes(move a: workers.internal.Args, value: [u8]) -> workers.internal.Args {
+    encode_bytes(mut a.out, value)
+    a
+}
+
+pub fn workers.internal.Args.number(move a: workers.internal.Args, value: f64) -> workers.internal.Args {
+    encode_f64(mut a.out, TAG_NUMBER, value)
+    a
+}
+
+pub fn workers.internal.Args.int(move a: workers.internal.Args, value: i64) -> workers.internal.Args {
+    encode_i64(mut a.out, value)
+    a
+}
+
+pub fn workers.internal.Args.bool(move a: workers.internal.Args, value: bool) -> workers.internal.Args {
+    a.out.push_byte(if value { TAG_TRUE } else { TAG_FALSE })
+    a
+}
+
+pub fn workers.internal.Args.null(move a: workers.internal.Args) -> workers.internal.Args {
+    a.out.push_byte(TAG_NULL)
+    a
+}
+
+/// Leaves an argument out that others follow.
+pub fn workers.internal.Args.undefined(move a: workers.internal.Args) -> workers.internal.Args {
+    a.out.push_byte(TAG_UNDEFINED)
+    a
+}
+
+pub fn workers.internal.Args.ref(move a: workers.internal.Args, value: Js.Ref) -> workers.internal.Args {
+    encode_ref(mut a.out, TAG_REF, value)
+    a
+}
+
+/// The value that `text` is as JSON.
+pub fn workers.internal.Args.json(move a: workers.internal.Args, text: str) -> workers.internal.Args {
+    encode_text(mut a.out, TAG_JSON, text)
+    a
+}
+
+pub fn workers.internal.Args.value(move a: workers.internal.Args, value: Js.Value) -> workers.internal.Args {
+    encode_value(mut a.out, value)
+    a
+}
+
+pub fn workers.internal.Args.values(move a: workers.internal.Args, values: [Js.Value]) -> workers.internal.Args {
+    for value in values { encode_value(mut a.out, value) }
+    a
+}
+
+/// A `Date`.
+pub fn workers.internal.Args.timestamp(move a: workers.internal.Args, value: std.time.Timestamp) -> workers.internal.Args {
+    encode_f64(mut a.out, TAG_DATE, timestamp_to_ms(value))
+    a
+}
+
+/// Starts a list. The next `count` values belong to it.
+pub fn workers.internal.Args.list(move a: workers.internal.Args, count: u64) -> workers.internal.Args {
+    a.out.push_byte(TAG_LIST)
+    a.out.push_u32_le(count.to_u32())
+    a
+}
+
+/// The binding `name` of the Worker, or the class `name` that it defines itself. When there is neither, the call
+/// fails and says so.
+pub fn workers.internal.Args.binding(move a: workers.internal.Args, name: str) -> workers.internal.Args {
+    encode_text(mut a.out, TAG_BINDING, name)
+    a
+}
+
+/// Stands for the bytes that travel next to the arguments, which are copied once instead of twice.
+pub fn workers.internal.Args.payload(move a: workers.internal.Args) -> workers.internal.Args {
+    a.out.push_byte(TAG_PAYLOAD)
+    a
+}
+
+/// A body that the call uses up. Its `payload()` has to travel next to the arguments.
+pub fn workers.internal.Args.body(move a: workers.internal.Args, body: Body) -> workers.internal.Args {
+    match body {
+        .Empty | .Sent => a.null()
+        .Text(_) | .Bytes(_) => a.payload()
+        .Stream(stream) => a.stream(stream)
+    }
+}
+
+/// A stream that the call uses up. This lets go of it: a handler that serves a WebSocket can go on for hours, and take
+/// thousands of them.
+pub fn workers.internal.Args.stream(move a: workers.internal.Args, stream: Stream) -> workers.internal.Args {
+    encode_ref(mut a.out, TAG_BODY, stream.source)
+    a
+}
+
+/// Headers as `pairs`.
+pub fn workers.internal.Args.headers(move a: workers.internal.Args, headers: Headers) -> workers.internal.Args { a.pairs(headers.entries()) }
+
+/// One list: a name, its value, the next name, and so on.
+pub fn workers.internal.Args.pairs(move a: workers.internal.Args, pairs: [(str, str)]) -> workers.internal.Args {
+    let list = a.list(pairs.len() * 2)
+    for (name, value) in pairs {
+        encode_text(mut list.out, TAG_TEXT, name)
+        encode_text(mut list.out, TAG_TEXT, value)
+    }
+    list
+}
+
+/// A list of strings.
+pub fn workers.internal.Args.texts(move a: workers.internal.Args, values: [str]) -> workers.internal.Args {
+    let list = a.list(values.len())
+    for value in values { encode_text(mut list.out, TAG_TEXT, value) }
+    list
+}
+
+pub fn workers.internal.Args.option_text(move a: workers.internal.Args, value: Option<str>) -> workers.internal.Args {
+    if value is .Some(text) { a.text(text) } else { a.undefined() }
+}
+
+pub fn workers.internal.Args.option_int(move a: workers.internal.Args, value: Option<u64>) -> workers.internal.Args {
+    if value is .Some(n) { a.int(n.to_i64()) } else { a.undefined() }
+}
+
+pub fn workers.internal.Args.option_timestamp(move a: workers.internal.Args, value: Option<std.time.Timestamp>) -> workers.internal.Args {
+    if value is .Some(t) { a.timestamp(t) } else { a.undefined() }
+}
+
+pub fn workers.internal.Args.option_seconds(move a: workers.internal.Args, value: Option<std.time.Duration>) -> workers.internal.Args {
+    if value is .Some(d) { a.number(seconds_of(d)) } else { a.undefined() }
+}
+
+pub fn workers.internal.Args.option_ms(move a: workers.internal.Args, value: Option<std.time.Duration>) -> workers.internal.Args {
+    if value is .Some(d) { a.number(ms_of(d)) } else { a.undefined() }
+}
+
+/// Whole seconds, and at least as many as `d` lasts: an API that has a minimum shouldn't be asked for less.
+priv fn seconds_of(d: std.time.Duration) -> f64 { ((d.ns + 999_999_999) / 1_000_000_000).to_f64() }
+
+/// Whole milliseconds, and at least as many as `d` lasts.
+priv fn ms_of(d: std.time.Duration) -> f64 { ((d.ns + 999_999) / 1_000_000).to_f64() }

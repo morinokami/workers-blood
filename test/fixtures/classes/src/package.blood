@@ -1,0 +1,7 @@
+Package {
+    name: "classes_fixture"
+    entry: "classes_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "bridge_fixture"
+    entry: "bridge_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,174 @@
+namespace workers
+
+/// Which HTTP status an error stands for, when a handler that somebody waits for fails with it.
+///
+/// Of a request: from 200 to 499, the client gets that status, with the error's text as the body. With any other, the
+/// request fails the way an uncaught JavaScript exception does: the client gets Cloudflare's error page without a
+/// word about the cause, which goes to the Worker's logs and counts as an error in its metrics.
+///
+/// Of a method, as `on_call` and `on_command` add them: the caller gets the status and the text of the error, whatever
+/// the status is.
+///
+///     impl workers.Status for ShopError {
+///         fn status(e: Self) -> u16 { if e is .SoldOut { 409 } else { 500 } }
+///     }
+pub trait Status {
+    fn status(e: Self) -> u16 { 500 }
+}
+
+impl Status for Error {
+    fn status(e: Self) -> u16 { e.status }
+}
+
+/// What a handler can return when somebody waits for its answer: the `T` that they want, or the `Result` that `try`
+/// makes of a function that can fail. The failure has a status, because it is for them.
+///
+/// `on_fetch` and `on_command` ask for `std.Storable` as well: what their handlers return has to own all that it
+/// contains. A generic function around one of them needs the same bound.
+pub trait Answer<T> {
+    fn into_answer(move a: Self) -> Result<T, Error> from { a }
+}
+
+impl Answer<Response> for Response {
+    fn into_answer(move a: Self) -> Result<Response, Error> { .Ok(a) }
+}
+
+impl Answer<()> for () {
+    fn into_answer(move a: Self) -> Result<(), Error> { .Ok(()) }
+}
+
+impl<T, E: Status + std.Show> Answer<T> for Result<T, E> {
+    fn into_answer(move a: Self) -> Result<T, Error> {
+        match move a {
+            .Ok(value) => .Ok(value)
+            .Err(e) => .Err(Error { message: "$e", status: Status.status<E>(e) })
+        }
+    }
+}
+
+/// What the handler of any other event can return: nothing, or the `Result` that `try` makes of that.
+/// A failure goes to the Worker's logs, and to Cloudflare, which tries most events again. There is nobody who would get
+/// a value. For a step of a workflow that returns one, there is `Workflow.Run.do`.
+pub trait Outcome {
+    fn to_outcome(o: Self) -> Result<(), Error>
+}
+
+impl Outcome for () {
+    fn to_outcome(o: Self) -> Result<(), Error> { .Ok(()) }
+}
+
+impl<E: std.Show> Outcome for Result<(), E> {
+    fn to_outcome(o: Self) -> Result<(), Error> {
+        match o {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err(Error { message: "$e" })
+        }
+    }
+}
+
+/// Answers HTTP requests with what `handler` returns.
+///
+///     pub fn main() {
+///         provide { workers.Live } {
+///             workers.on_fetch { req => try handle(req) }
+///         }
+///     }
+pub fn on_fetch<A: Answer<Response> + std.Storable>(handler: Request -> A) needs { Js, Streams } { answer_fetch("", handler) }
+
+/// `on_fetch` for `class`, or for the Worker itself when that is empty.
+priv fn answer_fetch<A: Answer<Response> + std.Storable>(class: str, handler: Request -> A) needs { Js, Streams } {
+    if !is_event("fetch", class) { return }
+    try {
+        let response = match move handler(take_request()?).into_answer() {
+            .Ok(response) => response
+            .Err(e) => match e.status {
+                // A response with one of these has no body.
+                204 | 205 | 304 => Response.empty(e.status)
+                status if status >= 200 && status < 500 => Response.text("$e\n", status: status)
+                _ => fail e
+            }
+        }
+        if !(response.body is .Sent) { let _ = Streams.send(move response)? }
+    } catch {
+        e => fail_event(e)
+    }
+}
+
+/// What Cloudflare knows about the client of the request that is being handled, such as its `country` and the
+/// data center it reached, in the fields that `T` has:
+///
+///     @derive(std.Json)
+///     struct Place { country: Option<str> = .None, city: Option<str> = .None }
+///
+///     let place: Place = workers.cf_properties()?
+pub fn cf_properties<T: std.Json>() -> T needs { Platform } fails { Error } {
+    decode_json<T>("cf", Platform.cf_properties()?)?
+}
+
+/// A time that a schedule in the Worker's configuration names.
+@derive(Eq, Show)
+pub struct Scheduled {
+    /// The cron expression, as the configuration spells it.
+    pub cron: str
+    /// The time that the schedule names. The event can come a little later.
+    pub scheduled_time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+}
+
+/// Runs `handler` on the schedules in the Worker's configuration, such as
+/// `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]`.
+pub fn on_scheduled<O: Outcome>(handler: Scheduled -> O) needs { Js } {
+    if !is_event("scheduled") { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    finish(handler(Scheduled { cron: r.text(), scheduled_time: r.timestamp() }))
+}
+
+/// Whether the event that woke the Worker is a `kind`, for `class` or for the Worker itself. While the
+/// Worker is being built, this is also how it tells what it handles.
+priv fn is_event(kind: str, class: str = "", method: str = "") -> bool needs { Js } {
+    let args = args().text(kind).text(class).text(method)
+    (try Js.send(.Call, EVENT, "is", args.out, [], .Ref)) is .Ok(.Ref(_))
+}
+
+/// Tells that the Worker has a class. Returns whether the event that woke the Worker is for it.
+priv fn is_class(kind: str, name: str) -> bool needs { Js } {
+    (try Js.send(.Call, EVENT, "isClass", args().text(kind).text(name).out, [], .Ref)) is .Ok(.Ref(_))
+}
+
+/// What there is to know about the event.
+priv fn event_details() -> workers.internal.Reader needs { Js } fails { Error } {
+    reader_of(bytes_in(Js.send(.Call, EVENT, "details", [], [], .Value)?) ?? [])
+}
+
+/// Passes a handler's failure on.
+priv fn finish<O: Outcome>(outcome: O) needs { Js } {
+    if outcome.to_outcome() is .Err(e) { fail_event(e) }
+}
+
+/// Makes the event fail, for JavaScript and for Cloudflare.
+priv fn fail_event(e: Error) needs { Js } {
+    let _ = Js.send(.Call, EVENT, "fail", args().text("$e").int(e.status.to_i64()).out, [], .Nothing) ?? return
+}
+
+/// The request that is being handled. Its head comes as lines: the method, the URL, and then each
+/// header's name and value, none of which can hold a line break.
+priv fn take_request() -> Request needs { Js } fails { Error } {
+    let head = text_from(bytes_in(Js.send(.Call, EVENT, "head", [], [], .Bytes)?) ?? [])
+    let at: u64 = 0
+    let method = Method.from_name(next_line(head, mut at))
+    let url = next_line(head, mut at)
+    let has_body = next_line(head, mut at) == "body"
+    let headers = Headers.new()
+    while at < head.len() {
+        let name = next_line(head, mut at)
+        headers.entries.push((name, next_line(head, mut at)))
+    }
+    let body: Body = if has_body { .Stream(Stream { source: EVENT }) } else { .Empty }
+    Request { method, url, headers, body, is_incoming: true }
+}
+
+priv fn next_line(text: str, mut at: u64) -> str {
+    let start = at
+    let end = std.text.find_byte_from(text, start, { b => b == '\n' }) ?? text.len()
+    at = end + 1
+    text[start..end].clone()
+}

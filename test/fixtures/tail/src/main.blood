@@ -1,0 +1,41 @@
+/// Keeps what other Workers fail with in KV.
+namespace tail_fixture
+
+const FAILURES: workers.Kv.Namespace = workers.kv("FAILURES")
+
+@derive(std.Json)
+struct Answer { status: u16 }
+
+@derive(std.Json)
+struct Request { response: Option<Answer> = .None }
+
+fn keep(traces: [workers.Trace]) needs { workers.Kv } fails { workers.Error } {
+    for trace in traces {
+        let script = trace.script_name ?? "somebody"
+        if trace.event_timestamp is .Some(time) { FAILURES.put("began", std.time.format_rfc3339(time))? }
+        for failure in trace.exceptions {
+            FAILURES.put("stack", failure.stack ?? "none")?
+            FAILURES.put("$script ${std.time.format_rfc3339(failure.timestamp)}", "${failure.name}: ${failure.message}")?
+        }
+        for log in trace.logs { FAILURES.put("${trace.outcome} ${log.level}", log.message)? }
+        if trace.event is .Some(event) {
+            let request = std.json.decode<Request>(event) ?? Request {}
+            if request.response is .Some(answer) { FAILURES.put("status", "${answer.status}")? }
+        }
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_tail { traces => try keep(traces) }
+    }
+}
+
+test "keeps what failed" {
+    provide { workers.Memory } {
+        let timestamp = std.time.Timestamp { ns: 1_000_000_000 }
+        let failure = workers.Trace.Exception { name: "TypeError", message: "no", timestamp }
+        keep([workers.Trace { script_name: .Some("shop"), exceptions: [failure] }])?
+        assert FAILURES.get("shop 1970-01-01T00:00:01Z")? == .Some("TypeError: no")
+    }
+}

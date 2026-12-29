@@ -1,0 +1,12 @@
+Package {
+    name: "docs_fixture"
+    entry: "docs_fixture.requests.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "redis", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+        Dep { name: "workers.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "workers.sql", caps: [.Clock] }
+    ]
+}

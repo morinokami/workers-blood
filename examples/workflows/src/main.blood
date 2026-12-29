@@ -1,0 +1,108 @@
+/// A newsletter that only goes to those who want it. Whoever signs up gets a mail with a link, and has three days to
+/// press the button there. Until then the workflow waits, and nothing of it runs.
+///
+///     curl -d ada@example.com http://localhost:8787/
+///
+/// `cf dev` doesn't send the mail, but shows which file has its text. Press the button behind the link in there,
+/// and see who is on the list:
+///
+///     npx cf kv keys list --namespace-id READERS --local
+///
+/// A mail to leave@example.com takes its sender off the list:
+///
+///     curl 'http://localhost:8787/cdn-cgi/local/email?from=ada@example.com&to=leave@example.com' \
+///         -d $'From: ada@example.com\nTo: leave@example.com\nMessage-ID: <1@example.com>\n\nEnough'
+namespace workflows_example
+
+const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+const READERS: workers.Kv.Namespace = workers.kv("READERS")
+
+/// Where people reach this Worker. The link in the mail begins with it, so before you deploy, write the address on
+/// Cloudflare here.
+const SITE: str = "http://localhost:8787"
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let id = req.path()[1..].clone()
+    match req.method {
+        .Post if id == "" => {
+            let address = req.text()?
+            if !address.contains("@") { fail workers.Error { status: 400, message: "that isn't an address" } }
+            SIGNUPS.create(address)?
+            workers.Response.text("look into your mail\n", status: 202)
+        }
+        // Programs that check mail follow the links in it, but they don't press buttons.
+        .Get if id != "" => .html("<form method=\"post\"><button>Yes, send me the newsletter</button></form>")
+        .Post => {
+            let signup = SIGNUPS.get(id)
+            if signup.status()?.state == .Complete {
+                fail workers.Error { status: 410, message: "this link was used already, or is too old" }
+            }
+            signup.send_event("yes", true)?
+            workers.Response.text("welcome\n")
+        }
+        _ => workers.Response.empty(404)
+    }
+}
+
+/// What happens to a sign-up. After the wait, Cloudflare may start this again from the top, but the steps that are done
+/// only return their results then. So the mail isn't sent again.
+fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let address: str = run.params()?
+    run.do("ask") { try ask(address, run.id) }?
+    let answer = try run.wait_for_event<bool>("the answer", type: "yes", timeout: std.time.seconds(3 * 24 * 60 * 60))
+    // Whoever doesn't want the newsletter needn't do anything, so that is no failure.
+    if answer is .Err(workers.Error { name: "WorkflowTimeoutError", .. }) { return }
+    answer?
+    run.command("put on the list") { try READERS.put(address, "") }?
+}
+
+fn ask(address: str, id: str) -> str needs { workers.Live } fails { workers.Error } {
+    MAIL.send(
+        from: .{ email: "news@example.com", name: .Some("The newsletter") },
+        to: [.new(address)],
+        subject: "Do you want our newsletter?",
+        text: .Some("If you do, tell us here: $SITE/$id\n\nIf you don't, you won't hear from us again."),
+        headers: .from_pairs([("List-Unsubscribe", "<mailto:leave@example.com>")]),
+    )?
+}
+
+/// Anybody can send a mail in the name of somebody else. All that comes of it here is one newsletter less.
+fn leave(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    if message.to != "leave@example.com" { return message.reject("nobody reads this mail") }
+    READERS.delete(message.from)?
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_workflow("Signup") { run => try sign_up(run) }
+        workers.on_email { message => try leave(message) }
+    }
+}
+
+test "only those who say yes are on the list" {
+    provide { workers.Memory } {
+        for address in ["ada@example.com", "bob@example.com"] {
+            assert handle(.post("/", .Text(address.clone())))?.status == 202
+        }
+        let runs = workers.Workflows.Memory.created(SIGNUPS)
+        handle(.post("/${runs[0].id}"))?
+        for run in runs { sign_up(run)? }
+        let mail = workers.Email.Memory.sent(MAIL)[0].clone()
+        assert mail.to == [.new("ada@example.com")]
+        assert (mail.text ?? "").contains("/${runs[0].id}\n")
+        assert [key.name.clone() for key in READERS.list()?.keys] == ["ada@example.com"]
+    }
+}
+
+test "a mail takes its sender off the list" {
+    provide { workers.Memory } {
+        READERS.put("ada@example.com", "")?
+        leave(.{ from: "ada@example.com", to: "news@example.com" })?
+        assert workers.Email.Memory.rejected().len() == 1
+        assert READERS.list()?.keys.len() == 1
+        leave(.{ from: "ada@example.com", to: "leave@example.com" })?
+        assert READERS.list()?.keys.is_empty()
+    }
+}

@@ -1,0 +1,11 @@
+/// Blood's package `http` in a Worker (`namespace workers.http`): `on_fetch` answers with an `http.App`, and `Fetch` is
+/// an `http.Client` that sends its requests with JavaScript's `fetch`.
+Package {
+    name: "workers.http"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

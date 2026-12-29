@@ -1,0 +1,6 @@
+{
+  "name": "shared",
+  "main": "shared.js",
+  "compatibility_date": "2026-12-17",
+  "kv_namespaces": [{ "binding": "DONE" }],
+}

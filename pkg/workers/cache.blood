@@ -1,0 +1,132 @@
+namespace workers
+
+/// Cloudflare's cache. Go through a `Cache` rather than calling these directly.
+pub shareable service Caches {
+    fn get(cache: str, request: Request) -> Option<Response> fails { Error }
+    /// Returns when the response is stored.
+    fn put(cache: str, request: Request, response: Response) fails { Error }
+    /// Returns while the response is still being stored. When that fails, only the log says so.
+    fn put_later(cache: str, request: Request, response: Response) fails { Error } { Caches.put(cache, request, response)? }
+    fn delete(cache: str, request: Request) -> bool fails { Error }
+}
+
+/// Responses that Cloudflare keeps close to the clients for a while: `const PAGES: workers.Cache = workers.cache()`.
+///
+/// Every data center has a cache of its own, which can drop a response at any time. The key is the URL of the request
+/// and nothing else, so a response that depends on a cookie or on another header doesn't belong in there.
+@derive(Eq, Show)
+pub struct Cache { priv name: str }
+
+/// The cache called `name`. Without a name, it is the one that `workers.fetch` uses.
+pub fn cache(name: str = "") -> Cache { Cache { name: copy_of(name) } }
+
+/// Answers `req` from the cache. When there is nothing for it, `make` makes a response, which the cache then gets too.
+/// The client doesn't wait for that.
+///
+///     workers.cache().respond(req) {
+///         workers.Response.html(render()?).with_header("cache-control", "max-age=60")
+///     }?
+///
+/// `make` answers all requests other than GET, and what it fails with isn't stored. It has to return the whole
+/// response, so it can't use `workers.send` or `workers.stream`.
+pub fn Cache.respond(c: Cache, req: Request, make: () -> Response fails E) -> Response needs { Caches, Streams } fails { Error, E } {
+    if req.method != .Get { return make()? }
+    if c.get(req)? is .Some(stored) { return stored }
+    let response = make()?
+    // These answer the range or the conditions of this client only.
+    if response.status is 206 | 304 | 412 | 416 { return response }
+    if response.body is .Sent { fail went_out() }
+    let (body, copy) = response.body.tee()?
+    Caches.put_later(c.name, req, Response { body: copy, status: response.status, headers: response.headers.clone() })?
+    Response { body, ..response }
+}
+
+/// The response that the cache has for a GET request. The headers `Range`, `If-None-Match` and `If-Modified-Since` of
+/// the request count, so it can be a 206 or a 304 for the client.
+pub fn Cache.get(c: Cache, req: Request) -> Option<Response> needs { Caches } fails { Error } { Caches.get(c.name, req)? }
+
+/// Stores the response to a GET request for as long as its `cache-control` says. Without that header, Cloudflare keeps
+/// a page for two hours, and `cf dev` doesn't keep it at all. One with `no-store` or `set-cookie` is never kept,
+/// which is no failure.
+///
+/// A body that JavaScript holds can be used once, and a `clone()` of the response leads to the same one. `body.tee()`
+/// makes two of it, one for the client and one for the cache. `respond` does that by itself.
+pub fn Cache.put(c: Cache, req: Request, response: Response) needs { Caches } fails { Error } {
+    if response.body is .Sent { fail went_out() }
+    Caches.put(c.name, req, response)?
+}
+
+/// Drops the response for a GET request, in this data center only. Returns whether there was one.
+pub fn Cache.delete(c: Cache, req: Request) -> bool needs { Caches } fails { Error } { Caches.delete(c.name, req)? }
+
+/// The cache of the data center that the Worker runs in.
+pub layer Caches.Live: Caches needs { Js } {
+    fn get(cache: str, request: Request) -> Option<Response> fails { Error } {
+        let r = call_host("cache.get", cache_args(cache, request))?
+        if r.is_null() { .None } else { .Some(r.response()) }
+    }
+
+    fn put(cache: str, request: Request, response: Response) fails { Error } {
+        tell_host("cache.put", cache_args(cache, request).response(response), payload_of(response.body))?
+    }
+
+    fn put_later(cache: str, request: Request, response: Response) fails { Error } {
+        let args = cache_args(cache, request).ref(CTX).response(response)
+        tell_host("cache.putLater", args, payload_of(response.body))?
+    }
+
+    fn delete(cache: str, request: Request) -> bool fails { Error } {
+        let r = call_host("cache.delete", cache_args(cache, request))?
+        r.bool()
+    }
+}
+
+/// The body of the request stays where it is: it makes no difference here, and the handler may want to read it.
+priv fn cache_args(cache: str, request: Request) -> workers.internal.Args {
+    args().text(cache).text(request.method.name()).text(request.url).headers(request.headers)
+}
+
+priv fn workers.internal.Args.response(move a: workers.internal.Args, r: Response) -> workers.internal.Args { a.int(r.status.to_i64()).headers(r.headers).body(r.body) }
+
+/// A cache in memory, for tests. It keeps every response until it is deleted, whatever the headers say, and takes any
+/// text for a URL.
+pub layer Caches.Memory: Caches {
+    /// By cache and URL.
+    let data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Response>>> = std.sync.Shared.new_mutex<Map<(str, str), Response>>(Map.new())
+
+    fn get(cache: str, request: Request) -> Option<Response> fails { Error } {
+        if request.method != .Get { return .None }
+        std.sync.Shared.with_mutex(data, { mut m => m.lookup(key_of(cache, request)) })
+    }
+
+    fn put(cache: str, request: Request, response: Response) fails { Error } {
+        if refused_by_cache(request, response) is .Some(message) { fail Error { name: "TypeError", message } }
+        std.sync.Shared.with_mutex(data, { mut m => m.insert(key_of(cache, request), response.clone()) })
+    }
+
+    fn put_later(cache: str, request: Request, response: Response) fails { Error } {
+        // A Worker only finds the reason in its log.
+        if refused_by_cache(request, response) is .Some(_) { return }
+        std.sync.Shared.with_mutex(data, { mut m => m.insert(key_of(cache, request), response.clone()) })
+    }
+
+    fn delete(cache: str, request: Request) -> bool fails { Error } {
+        if request.method != .Get { return false }
+        std.sync.Shared.with_mutex(data, { mut m => m.remove(key_of(cache, request)) is .Some(_) })
+    }
+}
+
+/// Why Cloudflare's cache doesn't take the response, in JavaScript's words.
+priv fn refused_by_cache(request: Request, response: Response) -> Option<str> {
+    let what = if request.method != .Get { "response to non-GET request" }
+        else if response.status == 206 { "response to a range request (206 Partial Content)" }
+        else if (response.header("vary") ?? "").contains("*") { "response with 'Vary: *' header" }
+        else { return .None }
+    .Some("Cannot cache $what.")
+}
+
+/// What follows a `#` is for the client only, and makes no other key.
+priv fn key_of(cache: str, request: Request) -> (str, str) {
+    let end = request.url.find("#") ?? request.url.len()
+    (cache.clone(), request.url[..end].clone())
+}

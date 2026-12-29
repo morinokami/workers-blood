@@ -1,0 +1,52 @@
+/// A guestbook in Postgres, which Blood's own client reaches through Hyperdrive. It needs a database on your computer.
+/// Name it before `npm run dev`:
+///
+///     export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB=postgres://user:password@localhost:5432/guestbook
+///
+/// Then sign the book, and read it:
+///
+///     curl -d '{"name": "Ada", "said": "Hello!"}' http://localhost:8787/
+///     curl http://localhost:8787/
+namespace postgres_example
+
+@derive(std.Json)
+struct Visit { name: str, said: str }
+
+@derive(Show, sql.Row, std.Json)
+struct Entry { id: i64, name: str, said: str }
+
+const DB: workers.Hyperdrive = workers.hyperdrive("DB")
+
+const TABLE: str = "CREATE TABLE IF NOT EXISTS guestbook (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, said TEXT NOT NULL)"
+
+fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
+    let entries: Vec<Entry> = sql"SELECT id, name, said FROM guestbook ORDER BY id DESC LIMIT 20".query_as()?
+    workers.Response.json(entries)
+}
+
+fn sign(visit: Visit) -> workers.Response needs { sql.Db } fails { sql.Error } {
+    let query = sql"INSERT INTO guestbook (name, said) VALUES (${visit.name}, ${visit.said}) RETURNING id, name, said"
+    workers.Response.json(query.returning_one<Entry>()?, status: 201)
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let visit: Option<Visit> = if req.method is .Post { .Some(req.json()?) } else { .None }
+    let url = DB.connection_string()?
+    let config = pg.Config.from_url(url) catch { e => fail workers.Error { message: "$e" } }
+    try {
+        // One connection for each request. Hyperdrive keeps the ones to the database itself, so this one opens fast.
+        provide { sql.pg.Open(sql.pg.PoolConfig { pg: config, max_size: 1 }) } {
+            sql.exec_script(TABLE)?
+            if visit is .Some(v) { sign(v)? } else { entries()? }
+        }
+    } catch {
+        sql.Error.UniqueViolation => fail workers.Error { status: 409, message: "this name is in the book already" }
+        e => fail workers.Error { message: "$e" }
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}

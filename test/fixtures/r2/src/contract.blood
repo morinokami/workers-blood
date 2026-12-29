@@ -1,0 +1,355 @@
+/// What R2 does, in memory and in workerd alike: `blood test` runs these functions on `workers.R2.Memory`, and
+/// `test/workerd/r2.test.js` runs them on `workers.R2.Live`.
+namespace r2_fixture.contract
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+const OTHER: workers.R2.Bucket = workers.r2("OTHER")
+
+fn there(object: Option<workers.R2.Object>) -> workers.R2.Object fails { workers.Error } {
+    object.clone() ?? fail workers.Error { message: "there is no object" }
+}
+
+fn error(message: str) -> workers.Error { workers.Error { message: message.clone() } }
+
+fn later(t: std.time.Timestamp, seconds: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.ns + seconds * 1_000_000_000 }
+}
+
+pub fn stores() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    assert FILES.get("a")? == .None
+    assert FILES.head("a")? == .None
+
+    let metadata = workers.R2.Metadata {
+        content_type: .Some("text/plain;charset=UTF-8")
+        content_language: .Some("fr")
+        content_disposition: .Some("attachment; filename=\"a.txt\"")
+        content_encoding: .Some("identity")
+        cache_control: .Some("public, max-age=60")
+        cache_expiry: .Some(std.time.Timestamp { ns: 1_900_000_000_123_000_000 })
+        custom: [("Who", "Zoé 🩸"), ("empty", "")]
+    }
+    let put = FILES.put("a", .Text("héllo"), metadata)?
+    assert (put.key.clone(), put.size, put.etag.clone()) == ("a", 6, "be50e8478cf24ff3595bc7307fb91b50")
+    assert put.http_etag() == "\"be50e8478cf24ff3595bc7307fb91b50\""
+    assert (put.metadata == metadata, put.range, put.body is .Empty) == (true, .None, true)
+    assert FILES.head("a")? == .Some(put.clone())
+    let got = there(FILES.get("a")?)?
+    assert got.body.text()? == "héllo"
+    assert workers.R2.Object { body: .Empty, ..got.clone() } == put
+    assert OTHER.get("a")? == .None
+
+    let again = FILES.put("a", .Text("héllo"))?
+    assert (again.etag == put.etag, again.version == put.version, again.metadata == .{}) == (true, false, true)
+
+    let raw: Vec<u8> = [0, 255, 10]
+    FILES.put("raw", .Bytes(raw.clone()), content_type: .Some("application/octet-stream"))?
+    let original = there(FILES.get("raw")?)?
+    let copy = OTHER.put("copy", original.body, original.metadata)?
+    assert (copy.etag == original.etag, copy.metadata == original.metadata) == (true, true)
+    assert there(OTHER.get("copy")?)?.body.bytes()? == raw
+
+    let nothing: Vec<workers.Body> = [.Empty, .Text(""), .Bytes([])]
+    for body in nothing {
+        FILES.put("nothing", body)?
+        let object = there(FILES.get("nothing")?)?
+        assert (object.size, object.body.text()?, object.body is .Empty) == (0, "", false)
+    }
+
+    FILES.delete("a")?
+    FILES.delete("a")?
+    assert FILES.get("a")? == .None
+    FILES.delete_many(["raw", "nothing", "missing"])?
+    FILES.delete_many([])?
+    assert FILES.list()? == workers.R2.Page { objects: [] }
+}
+
+pub fn ranges() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    FILES.put("digits", .Text("0123456789"))?
+    let parts: Vec<(workers.R2.Range, u64, str)> = [
+        (.From { offset: 3 }, 3, "3456789")
+        (.From { offset: 3, length: .Some(4) }, 3, "3456")
+        (.From { offset: 0, length: .Some(10) }, 0, "0123456789")
+        (.From { offset: 9, length: .Some(100) }, 9, "9")
+        (.From { offset: 9, length: .Some(std.u64.MAX) }, 9, "9")
+        (.Suffix(3), 7, "789")
+        (.Suffix(100), 0, "0123456789")
+        (.Suffix(std.u64.MAX), 0, "0123456789")
+    ]
+    for (range, offset, text) in parts {
+        let object = there(FILES.get("digits", range: .Some(range))?)?
+        assert object.size == 10
+        assert object.range == .Some(.From { offset, length: .Some(text.len()) })
+        assert object.body.text()? == text
+    }
+
+    let refused: Vec<workers.R2.Range> = [
+        .From { offset: 10 }, .From { offset: 11, length: .Some(1) }, .From { offset: std.u64.MAX }
+        .From { offset: 0, length: .Some(0) }, .Suffix(0)
+    ]
+    for range in refused {
+        let e = error("get: The requested range is not satisfiable (10039)")
+        assert (try FILES.get("digits", range: .Some(range))) == .Err(e)
+    }
+    assert FILES.get("nothing", range: .Some(.Suffix(1)))? == .None
+}
+
+pub fn limits() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let metadata = workers.R2.Metadata { custom: [("name", "v".repeat(8188))] }
+    let key = "k".repeat(1024)
+    assert FILES.put(key, .Text("fits"), metadata)?.metadata == metadata
+    assert there(FILES.get(key)?)?.body.text()? == "fits"
+    FILES.delete(key)?
+
+    let long = "k".repeat(1025)
+    let too_much = workers.R2.Metadata { custom: [("name", "v".repeat(8189))] }
+    let unknown = FILES.resume_multipart_upload("a", "unknown")
+    let results = [
+        try { let _ = FILES.put(long, .Text(""))? },
+        try { let _ = FILES.get(long)? },
+        try { let _ = FILES.head(long)? },
+        try FILES.delete_many(["a", long.clone()]),
+        try { let _ = FILES.create_multipart_upload(long)? },
+        try { let _ = FILES.put("a", .Text(""), too_much)? },
+        try { let _ = FILES.create_multipart_upload("a", too_much)? },
+        try unknown.abort(),
+    ]
+    assert [if result is .Err(e) { "$e" } else { "" } for result in results] == [
+        "put: The specified object name is not valid. (10020)",
+        "get: The specified object name is not valid. (10020)",
+        "head: The specified object name is not valid. (10020)",
+        "delete: The specified object name is not valid. (10020)",
+        "createMultipartUpload: The specified object name is not valid. (10020)",
+        "put: Your metadata headers exceed the maximum allowed metadata size. (10012)",
+        "createMultipartUpload: Your metadata headers exceed the maximum allowed metadata size. (10012)",
+        "abortMultipartUpload: We encountered an internal error. Please try again. (10001)",
+    ]
+    assert FILES.head("a")? == .None
+}
+
+pub fn conditions() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let object = FILES.put("a", .Text("one"))?
+    let etag = object.etag.clone()
+    let at = object.uploaded
+    let conditions: Vec<(workers.R2.Condition, bool)> = [
+        (.{}, true)
+        (.{ etag_matches: .Some(etag.clone()) }, true)
+        (.{ etag_matches: .Some("*") }, true)
+        (.{ etag_matches: .Some("other") }, false)
+        (.{ etag_does_not_match: .Some(etag.clone()) }, false)
+        (.{ etag_does_not_match: .Some("*") }, false)
+        (.{ etag_does_not_match: .Some("other") }, true)
+        (.{ uploaded_before: .Some(at) }, false)
+        (.{ uploaded_before: .Some(later(at, 1)) }, true)
+        (.{ uploaded_after: .Some(at) }, false)
+        (.{ uploaded_after: .Some(later(at, -1)) }, true)
+        // An ETag decides alone.
+        (.{ etag_matches: .Some(etag.clone()), uploaded_before: .Some(later(at, -1)) }, true)
+        (.{ etag_does_not_match: .Some("other"), uploaded_after: .Some(later(at, 1)) }, true)
+        (.{ etag_matches: .Some("other"), uploaded_before: .Some(later(at, 1)) }, false)
+    ]
+    for (only_if, holds) in conditions {
+        let got = there(FILES.get("a", only_if: only_if.clone())?)?
+        assert (got.version == object.version, got.body is .Empty) == (true, !holds)
+        assert got.body.text()? == if holds { "one" } else { "" }
+    }
+
+    // Only one of two that write at once finds the ETag that it read before.
+    let metadata = workers.R2.Metadata { content_type: .Some("text/plain") }
+    let two = there(FILES.put_if("a", .Text("two"), .{ etag_matches: .Some(etag.clone()) }, metadata)?)?
+    assert two.metadata == metadata
+    assert FILES.put_if("a", .Text("three"), etag_matches: .Some(etag.clone()))? == .None
+    let kept = there(FILES.get("a")?)?
+    assert (kept.body.text()?, kept.metadata == metadata) == ("two", true)
+
+    // Without an object there is nothing to match, and nothing that is older or newer.
+    let missing: Vec<(workers.R2.Condition, bool)> = [
+        (.{ etag_matches: .Some("*") }, false)
+        (.{ uploaded_after: .Some(later(at, -1)) }, false)
+        (.{ uploaded_before: .Some(later(at, 1)) }, true)
+        (.{ etag_does_not_match: .Some(etag.clone()) }, true)
+        (.{ etag_does_not_match: .Some("*") }, true)
+    ]
+    for (condition, holds) in missing {
+        FILES.delete("b")?
+        assert FILES.put_if("b", .Text("new"), condition)? is .Some(_) == holds
+        assert FILES.head("b")? is .Some(_) == holds
+    }
+
+    let quoted = workers.R2.Condition { etag_matches: .Some(object.http_etag()) }
+    let message = "Conditional ETag should not be wrapped in quotes (${object.http_etag()})."
+    let e = workers.Error { name: "TypeError", message }
+    assert (try FILES.get("a", only_if: quoted.clone())) == .Err(e.clone())
+    assert (try FILES.put_if("a", .Empty, quoted)) == .Err(e)
+}
+
+fn keys(page: workers.R2.Page) -> Vec<str> { [object.key.clone() for object in page.objects] }
+
+pub fn lists() needs { workers.R2 } fails { workers.Error } {
+    for key in ["b/2", "a", "é", "c/x/1", "b", "b/1", "c/x/2"] {
+        FILES.put(key, .Text(key.clone()), custom: [("key", key.clone())])?
+    }
+    OTHER.put("z", .Empty)?
+
+    let all = FILES.list()?
+    assert keys(all) == ["a", "b", "b/1", "b/2", "c/x/1", "c/x/2", "é"]
+    assert (all.prefixes.len(), all.cursor is .None) == (0, true)
+    assert (all.objects[6].size, all.objects[6].metadata == .{}, all.objects[6].body is .Empty) == (2, true, true)
+    assert FILES.list(metadata: true)?.objects[6] == there(FILES.head("é")?)?
+
+    let first = FILES.list(limit: .Some(3))?
+    assert keys(first) == ["a", "b", "b/1"]
+    let second = FILES.list(limit: .Some(3), cursor: first.cursor)?
+    assert keys(second) == ["b/2", "c/x/1", "c/x/2"]
+    let third = FILES.list(limit: .Some(3), cursor: second.cursor)?
+    assert (keys(third), third.cursor) == (["é"], .None)
+
+    assert keys(FILES.list(prefix: "b/")?) == ["b/1", "b/2"]
+    assert keys(FILES.list(prefix: "b/", start_after: .Some("b/1"))?) == ["b/2"]
+    assert keys(FILES.list(prefix: "x")?) == []
+
+    let root = FILES.list(delimiter: "/")?
+    assert (keys(root), root.prefixes) == (["a", "b", "é"], ["b/", "c/"])
+    let folder = FILES.list(prefix: "c/", delimiter: "/")?
+    assert (keys(folder), folder.prefixes) == ([], ["c/x/"])
+    let start = FILES.list(delimiter: "/", limit: .Some(3))?
+    assert (keys(start), start.prefixes) == (["a", "b"], ["b/"])
+    let rest = FILES.list(delimiter: "/", limit: .Some(3), cursor: start.cursor)?
+    assert (keys(rest), rest.prefixes, rest.cursor) == (["é"], ["c/"], .None)
+
+    for limit in [0u64, 1001] {
+        let e = error("list: MaxKeys params must be positive integer <= 1000. (10022)")
+        assert (try FILES.list(limit: .Some(limit))) == .Err(e)
+    }
+}
+
+pub fn uploads() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let large = Vec.filled<u8>(5 * 1024 * 1024, 'x')
+    let upload = FILES.create_multipart_upload("film", content_type: .Some("video/mp4"), custom: [("by", "ada")])?
+    let two = upload.upload_part(2, .Text("not the end"))?
+    let two = upload.upload_part(2, .Text("the end"))?
+    let one = FILES.resume_multipart_upload(upload.key, upload.upload_id).upload_part(1, .Bytes(large.clone()))?
+    assert (one.part_number, two.part_number) == (1, 2)
+    assert FILES.head("film")? == .None
+    let film = upload.complete([two.clone(), one.clone()])?
+    assert (film.key.clone(), film.size, film.etag.clone()) == ("film", 5_242_887, "a334376c08dec28a059ba0177b030d39-2")
+    assert film.metadata == workers.R2.Metadata { content_type: .Some("video/mp4"), custom: [("by", "ada")] }
+    assert FILES.head("film")? == .Some(film)
+    assert there(FILES.get("film", range: .Some(.Suffix(9)))?)?.body.text()? == "xxthe end"
+
+    let over = "The specified multipart upload does not exist. (10024)"
+    assert (try upload.upload_part(3, .Empty)) == .Err(error("uploadPart: $over"))
+    assert (try upload.complete([one, two])) == .Err(error("completeMultipartUpload: $over"))
+
+    let bad = FILES.create_multipart_upload("bad")?
+    let larger = large.clone()
+    larger.push('y')
+    let bodies: Vec<workers.Body> = [
+        .Text("small"), .Text("end"), .Bytes(large.clone()), .Bytes(larger), .Bytes(large), .Text("end")
+    ]
+    let parts: Vec<workers.R2.UploadedPart> = []
+    for body in bodies { parts.push(bad.upload_part(parts.len() + 1, body)?) }
+    // One that R2 doesn't have, and one with the ETag of another.
+    parts.push(workers.R2.UploadedPart { part_number: 7, etag: "d41d8cd98f00b204e9800998ecf8427e" })
+    parts.push(workers.R2.UploadedPart { part_number: 3, ..parts[5].clone() })
+    let refused: Vec<(Vec<u64>, str)> = [
+        ([0, 1], "Your proposed upload is smaller than the minimum allowed object size. (10011)")
+        ([2, 3], "There was a problem with the multipart upload. (10048)")
+        ([3, 4, 5], "There was a problem with the multipart upload. (10048)")
+        ([2, 6], "One or more of the specified parts could not be found. (10025)")
+        ([7], "One or more of the specified parts could not be found. (10025)")
+        ([2, 2], "We encountered an internal error. Please try again. (10001)")
+    ]
+    for (indexes, message) in refused {
+        let some = [parts[i].clone() for i in indexes]
+        assert (try bad.complete(some)) == .Err(error("completeMultipartUpload: $message"))
+    }
+    for number in [0u64, 10_001] {
+        let message = "Part number must be between 1 and 10000 (inclusive). Actual value was: $number"
+        assert (try bad.upload_part(number, .Text("x"))) == .Err(workers.Error { name: "TypeError", message })
+    }
+    bad.abort()?
+    bad.abort()?
+    assert (try bad.upload_part(1, .Text("x"))) == .Err(error("uploadPart: $over"))
+    assert FILES.head("bad")? == .None
+
+    let nothing = FILES.create_multipart_upload("nothing")?.complete([])?
+    assert (nothing.size, nothing.etag) == (0, "d41d8cd98f00b204e9800998ecf8427e-0")
+}
+
+fn http_date(t: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(t), "%a, %d %b %Y %H:%M:%S GMT") }
+
+pub fn responds() needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let object = FILES.put("a.txt", .Text("0123456789"))?
+    let etag = object.http_etag()
+    let now = http_date(object.uploaded)
+    let before = http_date(later(object.uploaded, -1))
+    let after = http_date(later(object.uploaded, 1))
+
+    let requests: Vec<(Vec<(str, str)>, u16, str)> = [
+        ([], 200, "0123456789")
+
+        ([("if-none-match", etag.clone())], 304, "")
+        ([("if-none-match", "W/$etag")], 304, "")
+        ([("if-none-match", "\"x\" , $etag")], 304, "")
+        ([("if-none-match", "*")], 304, "")
+        ([("if-none-match", "\"x\"")], 200, "0123456789")
+        ([("if-none-match", object.etag.clone())], 200, "0123456789")
+        ([("if-modified-since", now.clone())], 304, "")
+        ([("if-modified-since", after.clone())], 304, "")
+        ([("if-modified-since", before.clone())], 200, "0123456789")
+        ([("if-modified-since", "yesterday")], 200, "0123456789")
+        ([("if-none-match", "\"x\""), ("if-modified-since", after.clone())], 200, "0123456789")
+
+        ([("if-match", etag.clone())], 200, "0123456789")
+        ([("if-match", "*")], 200, "0123456789")
+        ([("if-match", "W/$etag")], 412, "")
+        ([("if-match", "\"x\"")], 412, "")
+        ([("if-unmodified-since", now.clone())], 200, "0123456789")
+        ([("if-unmodified-since", before.clone())], 412, "")
+        ([("if-unmodified-since", "yesterday")], 200, "0123456789")
+        ([("if-match", etag.clone()), ("if-unmodified-since", before.clone())], 200, "0123456789")
+        ([("if-match", "\"x\""), ("if-none-match", etag.clone())], 412, "")
+        ([("if-match", etag.clone()), ("if-none-match", etag.clone())], 304, "")
+
+        ([("range", "bytes=2-4")], 206, "234")
+        ([("range", "bytes=-4")], 206, "6789")
+        ([("range", "bytes=0-")], 206, "0123456789")
+        ([("range", "bytes=10-")], 416, "")
+        ([("range", "bytes=10-20")], 416, "")
+        ([("range", "bytes=0-0,2-2")], 200, "0123456789")
+        ([("range", "bytes=2-4"), ("if-range", etag.clone())], 206, "234")
+        ([("range", "bytes=2-4"), ("if-range", "\"x\"")], 200, "0123456789")
+        ([("range", "bytes=10-"), ("if-range", "\"x\"")], 200, "0123456789")
+        ([("range", "bytes=2-4"), ("if-none-match", etag.clone())], 304, "")
+        ([("range", "bytes=10-"), ("if-match", "\"x\"")], 412, "")
+    ]
+    for (headers, status, text) in requests {
+        let req = workers.Request { url: "https://example.com", headers: workers.Headers.from_pairs(headers) }
+        let response = FILES.respond(req, "a.txt")?
+        assert response.status == status
+        assert response.body.text()? == text
+    }
+
+    let head = FILES.respond(.new(.Head, "https://example.com"), "a.txt")?
+    assert (head.status, head.body is .Empty) == (200, true)
+    assert head.header("content-length") == .Some("10")
+    assert FILES.respond(.delete("https://example.com"), "a.txt")?.status == 405
+
+    let longest = std.text.repeat("é", 512)
+    FILES.put(longest, .Empty)?
+    assert FILES.respond(.get("https://example.com"), longest)?.status == 200
+    for key in ["missing", "", "$longest."] {
+        assert FILES.respond(.get("https://example.com"), key)?.status == 404
+        assert FILES.respond(.new(.Head, "https://example.com"), key)?.status == 404
+    }
+}
+
+test "R2 in memory does what the real one does" {
+    provide { workers.Memory } { stores()? }
+    provide { workers.Memory } { ranges()? }
+    provide { workers.Memory } { limits()? }
+    provide { workers.Memory } { conditions()? }
+    provide { workers.Memory } { lists()? }
+    provide { workers.Memory } { uploads()? }
+    provide { workers.Memory } { responds()? }
+}

@@ -1,0 +1,86 @@
+/// A Worker with caches, for `test/workerd/cache.test.js`.
+namespace cache_fixture
+
+/// Looks up, stores or deletes a response for the URL of the request, in the cache that the header `cache` names.
+/// What gets stored is the body of the request, with the headers that have `store-` in front.
+fn stored(req: workers.Request) -> workers.Response needs { workers.Caches } fails { workers.Error } {
+    let cache = workers.cache(req.header("cache") ?? "")
+    let key = workers.Request.get(req.url)
+    match req.method {
+        .Put => {
+            let response = workers.Response { body: req.body.clone() }
+            for (name, value) in req.headers.entries() {
+                if name.starts_with("store-") { response.headers.append(name[6..].clone(), value) }
+            }
+            cache.put(key, response)?
+            workers.Response.empty(204)
+        }
+        .Delete => .text("${cache.delete(key)?}")
+        _ => cache.get(req)? ?? workers.Response.empty(404)
+    }
+}
+
+/// The page that the header `say` asks for.
+fn page(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let say = req.header("say") ?? "hello"
+    let page = match say {
+        "fail" => fail workers.Error { status: 404, message: "no page" }
+        "lines" => workers.service_binding("SELF").fetch(.get("http://self/lines"))?
+        "part" => workers.Response.text("part", status: 206)
+        "not modified" => workers.Response.empty(304)
+        "vary" => workers.Response.text(say).with_header("vary", "*")
+        "stream" => return workers.stream(.text("")) { out => out.write(say)? }?
+        _ => workers.Response.text(say)
+    }
+    page.with_header("cache-control", "max-age=60")
+}
+
+fn by_hand(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let (body, copy) = page(req)?.body.tee()?
+    let answer = workers.send(workers.Response { body })?
+    workers.cache().put(req, workers.Response { body: copy }.with_header("cache-control", "max-age=60"))?
+    answer
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    if req.path().starts_with("/stored/") { return stored(req)? }
+    if req.path().starts_with("/page/") {
+        let response = workers.cache().respond(req) { page(req)? }?
+        return response.with_header("x-frame-options", "DENY")
+    }
+    match req.path() {
+        "/complaints" => .json(complaints())
+        "/by-hand" => workers.cache().get(req)? ?? by_hand(req)?
+        "/lines" => workers.stream(.text("")) { out =>
+            for i in 0..5 {
+                out.write("line $i\n")?
+                std.time.sleep(std.time.millis(100))
+            }
+        }?
+        _ => .empty(404)
+    }
+}
+
+/// What the cache says about responses that can't be stored.
+fn complaints() -> Vec<str> needs { workers.Caches } {
+    let get = workers.Request.get("https://x/refused")
+    let response = workers.Response.text("")
+    let refused = [
+        (workers.Request.post(get.url), response.clone()),
+        (get.clone(), response.clone().with_status(206)),
+        (get.clone(), response.clone().with_header("vary", "*")),
+        (get.clone(), workers.Response { body: .Sent }),
+        (workers.Request.get("/refused"), response.clone()),
+    ]
+    let complaints: Vec<str> = []
+    for (req, response) in refused {
+        if (try workers.cache().put(req, response)) is .Err(e) { complaints.push("$e") }
+    }
+    complaints
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}

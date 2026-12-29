@@ -1,0 +1,88 @@
+/// The code in `docs/r2.md`.
+namespace docs_fixture.r2
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let key = req.path()[1..]
+    if req.method is .Put {
+        FILES.put(key, req.body, content_type: .Some("image/png"))?
+        return .empty(201)
+    }
+    FILES.respond(req, key)?
+}
+
+/// A website whose pages are objects in R2, such as `site/index.html`.
+fn page(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let key = "site"
+    // The browser asks for `/my%20photo.png` when it wants `my photo.png`.
+    std.enc.push_percent_decode_lossy(mut key, req.path())
+    if key == "site/" { key = "site/index.html" }
+    let response = FILES.respond(req, key)?
+    if response.status == 404 { return .html("<h1>There is no such page</h1>", status: 404) }
+    response.with_header("x-content-type-options", "nosniff")
+}
+
+fn rename(from: str, to: str) needs { workers.R2 } fails { workers.Error } {
+    let file = FILES.get(from)? ?? fail workers.Error { status: 404, message: "there is no file called $from" }
+    FILES.put(to, file.body, file.metadata)?
+    FILES.delete(from)?
+}
+
+/// Stores a text, unless there is one with that name already.
+fn publish(name: str, text: str) needs { workers.R2 } fails { workers.Error } {
+    let metadata = workers.R2.Metadata { content_type: .Some("text/plain"), custom: [("author", "ada")] }
+    let stored = FILES.put_if(name, .Text("$text"), .{ etag_does_not_match: .Some("*") }, metadata)?
+    if stored is .None { fail workers.Error { status: 409, message: "there is a text called $name already" } }
+}
+
+/// The files and the folders in a folder, such as `photos/`.
+fn names(folder: str) -> Vec<str> needs { workers.R2 } fails { workers.Error } {
+    let names: Vec<str> = []
+    let cursor: Option<str> = .None
+    loop {
+        let page = FILES.list(prefix: "$folder", delimiter: "/", cursor: cursor)?
+        for name in page.prefixes { names.push(name.clone()) }
+        for file in page.objects { names.push(file.key.clone()) }
+        if page.cursor is .None { return names }
+        cursor = page.cursor.clone()
+    }
+}
+
+test "files can be stored, sent, renamed, published and listed" {
+    provide { workers.Memory } {
+        assert handle(.put("/photos/a.png", .Text("a")))?.status == 201
+        assert handle(.get("/photos/a.png"))?.header("content-type") == .Some("image/png")
+        rename("photos/a.png", "photos/b.png")?
+        assert handle(.get("/photos/a.png"))?.status == 404
+        assert handle(.get("/photos/b.png"))?.header("content-type") == .Some("image/png")
+        assert (try rename("a", "b")) == .Err(workers.Error { status: 404, message: "there is no file called a" })
+        publish("site/index.html", "welcome")?
+        let e = workers.Error { status: 409, message: "there is a text called site/index.html already" }
+        assert (try publish("site/index.html", "again")) == .Err(e)
+        publish("site/über uns.html", "we")?
+        assert (page(.get("/"))?.body.text()?, page(.get("/x"))?.status) == ("welcome", 404)
+        assert page(.get("/%C3%BCber%20uns.html"))?.body.text()? == "we"
+        publish("photos/list", "b.png")?
+        assert names("")? == ["photos/", "site/"]
+        assert names("photos/")? == ["photos/b.png", "photos/list"]
+    }
+}
+
+/// Whether there is no report yet, or one that is more than a day old.
+fn is_stale(key: str) -> bool needs { workers.R2, std.sys.Clock } fails { workers.Error } {
+    let .Some(report) = FILES.head(key)? else { return true }
+    std.time.between(report.uploaded, std.sys.Clock.wall()) > std.time.seconds(24 * 60 * 60)
+}
+
+test "a report is stale after a day" {
+    provide { std.sys.Clock.Test } {
+        provide { workers.R2.Memory } {
+            assert is_stale("report.pdf")?
+            FILES.put("report.pdf", .Text("…"))?
+            assert !is_stale("report.pdf")?
+            std.sys.Clock.Test.advance(std.time.seconds(25 * 60 * 60))
+            assert is_stale("report.pdf")?
+        }
+    }
+}

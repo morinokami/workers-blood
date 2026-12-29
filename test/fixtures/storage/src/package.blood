@@ -1,0 +1,7 @@
+Package {
+    name: "storage_fixture"
+    entry: "storage_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

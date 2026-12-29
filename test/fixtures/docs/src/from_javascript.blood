@@ -1,0 +1,334 @@
+/// The code in `docs/from-javascript.md`: the example first, and then every call that its tables show.
+namespace docs_fixture.from_javascript
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+@derive(std.Json)
+struct Note { title: str, done: bool = false }
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+    let note = NOTES.get_json<Note>(req.path())? ?? return .text("There is no such note", status: 404)
+    let answer = workers.send(.json(note))?
+    NOTES.put("last", req.path(), ttl: .Some(std.time.seconds(60)))?
+    answer
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+const ORDERS: workers.Queue = workers.queue("ORDERS")
+const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
+const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+const OTHER: workers.Fetcher = workers.service_binding("OTHER")
+const DB: workers.Hyperdrive = workers.hyperdrive("DB")
+
+@derive(std.Json)
+struct Order { id: str }
+
+@derive(std.Json)
+struct Place { city: Option<str> = .None }
+
+@derive(std.Json)
+struct Prompt { prompt: str }
+
+@derive(std.Json)
+struct Reply { response: str }
+
+@derive(std.Json)
+struct Player { name: str }
+
+// The Worker itself.
+
+pub fn define() needs { workers.Live } {
+    workers.on_scheduled { event => std.Log.info("tick", [.Str("at", std.time.format_rfc3339(event.scheduled_time))]) }
+    workers.on_queue { batch => batch.each { message => try ship(message) } }
+    workers.on_email { message => try sort_out(message) }
+    workers.on_tail { traces => std.Log.info("${traces.len()} events", []) }
+    workers.on_call("count") { call => count(call) }
+    workers.on_command("reset") { _ => try NOTES.delete("last") }
+    workers.define_entrypoint("Admin") { admin => admin.on_call("count") { call => count(call) } }
+    workers.define_workflow("Signup") { run => try sign_up(run) }
+    workers.define_durable_object("Room") { room =>
+        room.on_start() { try workers.Storage.put("count", 0i64) }
+        room.on_fetch { req => try join(req) }
+        room.on_call("count") { call => count(call) }
+        room.on_alarm { alarm => std.Log.info("alarm ${alarm.retry_count}", []) }
+        room.on_websocket_message { socket, message => try hear(socket, message) }
+        room.on_websocket_close { _, close => std.Log.info("closed with ${close.code}", []) }
+        room.on_websocket_error { _, error => std.Log.error("$error", []) }
+    }
+}
+
+fn count(call: workers.Call) -> Result<i64, workers.Error> needs { workers.Js } { try call.arg<i64>(0) }
+
+fn environment(model: str, input: Prompt) needs { workers.Live } fails { workers.Error } {
+    let _ = std.sys.Env.var("GREETING")
+    let _ = workers.secret("API_KEY")?
+    let _: Reply = workers.Js.env("AI")?.call_json("run", [.text(model), .json(input)])?
+    let _ = workers.Js.context().get("props")?
+}
+
+// Requests and responses.
+
+fn read(req: workers.Request, move url: str, move text: str) needs { workers.Live } fails { workers.Error } {
+    let _ = req.method == .Post
+    let _ = req.path()
+    let _ = req.query("page")
+    let _ = req.query_string()
+    let _ = req.header("accept")
+    let _ = req.json<Order>()?
+    let _ = req.text()?
+    let _ = req.bytes()?
+    let _ = req.form()?.get("name")
+    let _ = workers.cf_properties<Place>()?.city
+    let _ = req.body.tee()?
+    let _ = workers.Request.post(url, .Text(text))
+    let _ = workers.Request { url, ..req.clone() }
+}
+
+fn text() -> workers.Response { .text("Not found", status: 404) }
+fn html(page: str) -> workers.Response { .html(page) }
+fn json(order: Order) -> workers.Response { .json(order, status: 201) }
+fn png(move bytes: Vec<u8>) -> workers.Response { .bytes(bytes, "image/png") }
+fn nothing() -> workers.Response { .empty(204) }
+fn elsewhere(url: str) -> workers.Response { .redirect(url, 301) }
+fn cached(page: str) -> workers.Response { workers.Response.html(page).with_header("cache-control", "max-age=60") }
+fn signed_in(id: str) -> workers.Response { workers.Response.redirect("/").with_cookie("session", id) }
+fn framed(move response: workers.Response) -> workers.Response { response.with_header("x-frame-options", "DENY") }
+
+fn stream() -> workers.Response needs { workers.Streams } fails { workers.Error } {
+    workers.stream(.text("")) { out => out.write("line\n")? }?
+}
+
+// Other servers and Workers.
+
+fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key: str) needs { workers.Live } fails { workers.Error } {
+    let response = workers.fetch(.get(url))?
+    let _ = response.is_ok()
+    let _ = response.status
+    let _ = response.header("etag")
+    let _ = response.body.json<Order>()?
+    let _ = response.body.text()?
+    let _ = response.body.bytes()?
+    let _ = workers.fetch(workers.Request.post(url).with_json(order))?
+    let _ = workers.fetch(workers.Request.post(url).with_form(.from_pairs([("grant_type", "refresh_token")])))?
+    let _ = workers.fetch(workers.Request.get(url).with_header("authorization", "Bearer $key"))?
+    let _ = workers.fetch(.get(url), timeout: .Some(std.time.seconds(5)))?
+    let _ = workers.fetch(.get(url), redirect: .Some(.Manual))?
+    let _ = workers.fetch(.get(url), cf: .Object([("cacheTtl", .int(300))]))?
+    let _ = workers.fetch_all([.get(a), .get(b)])
+    let _ = workers.service_binding("ASSETS").fetch(req)?
+    let _ = OTHER.call<i64>("add", [.int(1), .int(2)])?
+    OTHER.command("reset")?
+    let _ = workers.cache().get(req)?
+    let _ = workers.cache("news").delete(req)?
+}
+
+fn linked(move response: workers.Response) -> workers.Response needs { workers.Js } fails { workers.Error } {
+    workers.rewrite_html(response, ["a[href]"]) { element => change(mut element, "<b>here</b>") }?
+}
+
+fn change(mut element: workers.Element, move html: str) {
+    let _ = element.attribute("href")
+    element.set_attribute("rel", "nofollow")
+    element.set_inner_content(.Html(html))
+    element.remove_and_keep_content()
+}
+
+fn remembered(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    workers.cache().respond(req) { workers.fetch(req)? }?
+}
+
+// Storage.
+
+fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.Timestamp) needs { workers.Live } fails { workers.Error } {
+    let _ = NOTES.get(key)?
+    let _ = NOTES.get_json<Note>(key)?
+    let _ = NOTES.get_bytes(key)?
+    let _ = NOTES.get_body(key)?
+    if NOTES.get_with_metadata(key)? is .Some(entry) {
+        let _ = entry.text()
+        let _ = entry.json<Note>()?
+        let _ = entry.metadata_json<Player>()?
+    }
+    NOTES.put(key, text)?
+    NOTES.put_json(key, note)?
+    NOTES.put_body(key, req.body)?
+    NOTES.put(key, text, expires_at: .Some(at), metadata: .Object([("author", .text("Ada"))]))?
+    let page = NOTES.list(prefix: "user:")?
+    let _ = page.cursor is .None
+    NOTES.delete(key)?
+}
+
+@derive(sql.Row)
+struct Entry { id: i64, text: str }
+
+fn queries(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"SELECT * FROM notes WHERE id = $id".query_opt<Entry>()?
+    let _ = sql"SELECT * FROM notes ORDER BY id DESC LIMIT 1".query_opt<Entry>()?
+    let _ = sql"SELECT * FROM notes".query_as<Entry>()?
+    let _ = sql"DELETE FROM notes".exec()?
+    let batch = sql.batch()
+    let _ = batch.exec(sql"DELETE FROM notes")
+    let _ = batch.run()?
+}
+
+fn in_d1() needs { workers.Live } fails { sql.Error } { provide { workers.sql.D1("NOTES") } { queries(1)? } }
+fn in_an_object_too() needs { workers.Live } fails { sql.Error } { provide { workers.sql.Storage } { queries(1)? } }
+
+fn r2(req: workers.Request, key: str, keys: [str]) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let _ = FILES.put(key, req.body, content_type: .Some("image/png"), custom: [("by", "Ada")])?
+    let _ = FILES.put_if(key, req.body, etag_does_not_match: .Some("*"))?
+    if FILES.get(key, range: .Some(.From { offset: 0, length: .Some(100) }))? is .Some(object) {
+        let _ = object.body.bytes()?
+        let _ = object.http_etag()
+    }
+    let _ = FILES.head(key)?
+    let page = FILES.list(prefix: "photos/", delimiter: "/")?
+    let _ = page.prefixes
+    FILES.delete(key)?
+    FILES.delete_many(keys)?
+    let upload: workers.R2.MultipartUpload = FILES.create_multipart_upload(key)?
+    let part = upload.upload_part(1, req.body)?
+    let _ = upload.complete([part])?
+    FILES.respond(req, key)?
+}
+
+// Queues.
+
+fn send(order: Order, text: str, bytes: Vec<u8>) needs { workers.Live } fails { workers.Error } {
+    ORDERS.send_json(order)?
+    ORDERS.send(text)?
+    ORDERS.send_bytes(bytes)?
+    ORDERS.send(text, delay: .Some(std.time.seconds(60)))?
+    ORDERS.send_batch([.json(order), .Text("text")])?
+}
+
+fn ship(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
+    let _ = message.json<Order>()?
+    let _ = message.text()
+    let _ = message.bytes()
+    message.ack()
+    message.retry(delay: .Some(std.time.seconds(60)))
+}
+
+fn at_once(batch: workers.Queue.Batch) needs { workers.Live } {
+    batch.ack_all()
+    batch.retry_all()
+}
+
+// Durable Objects and WebSockets.
+
+fn rooms(id: str, text: str) needs { workers.Live } fails { workers.Error } {
+    let _ = ROOMS.get_by_name("lobby")
+    let _ = ROOMS.get_by_name("lobby", location_hint: .Some("weur"))
+    let _ = ROOMS.new_id()?
+    let room = ROOMS.get_by_id(id)
+    let _ = room.call<i64>("count")?
+    room.command("say", [.text(text)])?
+}
+
+fn in_an_object() needs { workers.Live } fails { workers.Error } {
+    let _ = workers.durable_object_id()?
+    let _ = workers.durable_object_name()?
+    let _ = workers.Storage.get<i64>("count")?
+    workers.Storage.put("count", 1i64)?
+    let _ = workers.Storage.list<i64>(prefix: "count")?
+    let _ = workers.Storage.delete("count")?
+    workers.Storage.transaction() { workers.Storage.put("count", 2i64)? }?
+    workers.Storage.set_alarm_in(std.time.seconds(60))?
+    let _ = workers.Storage.alarm()?
+    workers.Storage.delete_alarm()?
+    workers.Storage.delete_all()?
+    workers.set_websocket_auto_response("ping", "pong")?
+    for other in workers.websockets(tag: .Some("player"))? { other.send("hi")? }
+}
+
+fn join(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let (socket, response) = workers.accept_websocket(req, tags: ["player"])?
+    socket.attach(Player { name: "Ada" })?
+    let _ = socket.attachment<Player>()?
+    response
+}
+
+fn hear(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.WebSockets } fails { workers.Error } {
+    if message is .Text(text) { socket.send(text)? }
+}
+
+fn echo(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    workers.websocket(req) { socket =>
+        while socket.receive()? is .Some(message) { hear(socket, message)? }
+    }?
+}
+
+fn dial(player: Player) needs { workers.Live } fails { workers.Error } {
+    let socket = workers.connect_websocket(.get("wss://example.com"))?
+    socket.send_json(player)?
+    socket.close(code: 1000, reason: "done")?
+}
+
+// Workflows.
+
+fn start(order: Order, move id: str) needs { workers.Live } fails { workers.Error } {
+    let instance = SIGNUPS.get(id)
+    instance.send_event("paid", true)?
+    let _ = instance.status()?.output_json<str>()?
+    let _ = SIGNUPS.create(order, id: .Some(id))?
+}
+
+fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let order = run.params<Order>()?
+    let receipt = run.do("charge", retries: 3, timeout: std.time.seconds(60)) { try charge(order) }?
+    let _ = run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?
+    run.command("thank") { try thank(receipt) }?
+    run.sleep("a minute", std.time.seconds(60))?
+    let _ = run.wait_for_event<bool>("the money", type: "paid")?
+    run.set_output(receipt)?
+}
+
+fn charge(order: Order) -> str fails { workers.Error } { "receipt for ${order.id}" }
+
+fn thank(receipt: str) fails { workers.Error } {
+    if receipt == "" { fail workers.Error.non_retryable("there is no receipt") }
+}
+
+// Mail and connections.
+
+fn sort_out(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    if message.size > 1_000_000 { message.reject("too large") } else { message.forward("ada@example.com")? }
+}
+
+fn write_to(address: str) needs { workers.Live } fails { workers.Error } {
+    let _ = MAIL.send(from: .new("shop@example.com"), to: [.new(address)], subject: "Hi", text: .Some("Hello"))?
+    let _ = DB.connection_string()?
+}
+
+fn dial_securely(host: str, port: u16) needs { workers.Live } fails { std.sys.IoError } {
+    let fd = workers.connect(host, port)?
+    std.sys.Net.close_quiet(move fd)
+    let fd = workers.connect(host, port, tls: .StartTls)?
+    defer std.sys.Net.close_quiet(move fd)
+    workers.start_tls(fd)?
+}
+
+// JavaScript's own functions.
+
+fn standard(id: str, order: Order, text: str, secret: str, a: [u8], b: [u8]) needs { workers.Live } fails { workers.Error, std.os.Errno, std.json.Bad } {
+    std.Log.info("an order", [.Str("id", id)])
+    std.Log.error("no order", [])
+    let _ = std.json.encode(order)
+    let _ = std.json.decode<Order>(text)?
+    let _ = std.Uuid.v4()?
+    let _ = std.sys.Random.bytes(32)?
+    let _ = std.crypto.sha256(text)
+    let _ = std.crypto.hmac_sha256(secret, text)
+    let _ = std.crypto.ct_eq(a, b)
+    let _ = std.enc.base64_str(a, .Standard)
+    let _ = std.sys.Clock.wall()
+    std.time.sleep(std.time.seconds(1))
+}

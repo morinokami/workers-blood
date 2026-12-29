@@ -1,0 +1,11 @@
+namespace hello
+
+pub fn greet() -> str { "Hello from another package!\n" }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "Hello from another package!\n"
+}

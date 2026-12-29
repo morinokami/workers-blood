@@ -1,0 +1,7 @@
+Package {
+    name: "r2_example"
+    entry: "r2_example.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

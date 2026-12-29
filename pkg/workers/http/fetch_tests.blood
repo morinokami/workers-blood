@@ -1,0 +1,125 @@
+namespace workers.http.fetch_tests
+
+/// Answers as the path of a request says, or else with what it was asked for.
+layer Echo: workers.Fetch {
+    fn fetch(to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        match request.path() {
+            "/hello" => .text("hello")
+            "/gzip" => workers.Response.text("plain")
+                .with_header("Content-Encoding", "gzip")
+                .with_header("Content-Length", "9")
+            "/deflate" => workers.Response.text("packed").with_header("Content-Encoding", "deflate")
+            "/late" => fail workers.Error { name: "TimeoutError", message: "too late" }
+            "/refused" => fail workers.Error { name: "TypeError", message: "Invalid URL" }
+            "/lost" => fail workers.Error { message: "Network connection lost." }
+            "/options" => .text("$to ${options.redirect} ${options.timeout}")
+            _ => {
+                let headers = ["$name=$value" for (name, value) in request.headers.entries()]
+                workers.Response.text("${request.method.name()} ${request.url} $headers ${request.body}")
+            }
+        }
+    }
+
+    /// Tells every request which ones were sent with it.
+    fn fetch_all(_to: workers.Fetcher, requests: [workers.Request], _options: workers.FetchOptions)
+        -> Vec<Result<workers.Response, workers.Error>> {
+        let paths = [request.path().to_owned() for request in requests]
+        [.Ok(.text("$paths")) for _ in requests]
+    }
+}
+
+fn text(req: http.ClientRequest) -> str needs { http.Client } fails { http.ClientError } {
+    std.text.from_utf8_lossy(http.Client.execute(req)?.body)
+}
+
+fn error(req: http.ClientRequest) -> str needs { http.Client } {
+    text(req) catch { e => "$e" }
+}
+
+test "sends what the client is asked for" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(workers.service_binding("API")) } {
+        assert text(.get("http://a/b?c=1"))? == "GET http://a/b?c=1 [] Body.Empty"
+        let post = http.ClientRequest.post("http://a/")
+        let json = post.clone().with_json_body("{}").with_added_header("X-A", "1")?.with_added_header("X-A", "2")?
+        assert text(json)? == "POST http://a/ [x-a=1, x-a=2, content-type=application/json] Body.Text { 0: {} }"
+        let css = post.clone().with_text_body("ö{}").with_header("Content-Type", "text/css")?
+        assert text(css)? == "POST http://a/ [content-type=text/css] Body.Text { 0: ö{} }"
+        let bytes = post.with_bytes_body([1, 2])
+        assert text(bytes)? == "POST http://a/ [content-type=application/octet-stream] Body.Bytes { 0: [1, 2] }"
+    }
+}
+
+test "leaves redirects to the client, and has one timeout" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        let req = http.ClientRequest.get("http://a/options").with_timeout(http.ClientTimeout { total_ms: 1500 })
+        assert text(req)? == "Fetcher.Internet Option.Some { value: Redirect.Manual } Option.Some { value: ${std.time.millis(1500)} }"
+        req.timeout.total_ms = 0
+        assert text(req)? == "Fetcher.Internet Option.Some { value: Redirect.Manual } Option.None"
+    }
+}
+
+test "says how a request failed" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        assert error(.get("http://a/late")) == "GET http://a/late: timed out during total"
+        assert error(.get("http://a/refused")) == "GET http://a/refused: invalid url: Invalid URL"
+        assert error(.get("http://a/lost")) == "GET http://a/lost: transport: Network connection lost."
+    }
+}
+
+test "leaves out the encoding that the platform has undone" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        let plain = http.Client.execute(.get("http://a/gzip"))?.headers
+        assert (plain.get("content-encoding"), plain.get("content-length")) == (.None, .None)
+        assert http.Client.execute(.get("http://a/deflate"))?.headers.get("content-encoding") == .Some("deflate")
+    }
+}
+
+test "reads a body in pieces that aren't too large" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        let (_, _, body) = http.Client.open(.get("http://a/hello"))?.into_parts()
+        defer body.close_quiet()
+        for piece in ["he false", "ll false", "o true"] {
+            let chunk = http.Client.read_body(mut body, 2)?
+            assert "${std.text.from_utf8_lossy(chunk.data)} ${chunk.done}" == piece
+        }
+        assert http.Client.read_body(mut body, 2)?.done
+        provide { workers.http.Fetch(.Internet) } {
+            assert (try http.Client.read_body(mut body, 2)) is .Err(_)
+        }
+    }
+}
+
+/// Which requests are sent together, when each has its number as its path and one of `timeouts` in all.
+fn groups(timeouts: [u64], at_once: u64) -> Vec<str> needs { http.Client } fails { http.ClientError } {
+    let reqs = [http.ClientRequest.get("http://a/$i") for i in 0..timeouts.len()]
+    for i in 0..timeouts.len() { reqs[i].timeout = http.ClientTimeout { connect_ms: i, total_ms: timeouts[i] } }
+    let texts: Vec<str> = []
+    for result in http.Client.execute_all(reqs, at_once) {
+        match result {
+            .Ok(res) => texts.push(std.text.from_utf8_lossy(res.body))
+            .Err(e) => fail e.clone()
+        }
+    }
+    texts
+}
+
+test "sends a batch in groups that have the same timeout" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        assert groups([9, 9, 9], 2)? == ["[/0, /1]", "[/0, /1]", "[/2]"]
+        assert groups([9, 9, 9], 0)? == ["[/0, /1, /2]", "[/0, /1, /2]", "[/0, /1, /2]"]
+        assert groups([9, 5, 5], 3)? == ["[/0]", "[/1, /2]", "[/1, /2]"]
+        assert groups([], 1)? == []
+    }
+}
+
+test "limits the body of each response" {
+    provide { workers.Streams.Memory, Echo, workers.http.Fetch(.Internet) } {
+        let req = http.ClientRequest.get("http://a/hello").with_max_response_bytes(5)
+        assert text(req)? == "hello"
+        req.max_response_bytes = 4
+        assert error(req) == "GET http://a/hello: HTTP 200: body of 5 bytes over 4"
+        for result in http.Client.execute_all([req], 1) {
+            assert result is .Err(e) && "$e" == "GET http://a/hello: HTTP 200: body of 8 bytes over 4"
+        }
+    }
+}

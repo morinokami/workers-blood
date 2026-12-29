@@ -1,0 +1,16 @@
+{
+  "name": "my-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "test": "blood test",
+    "build": "cf build",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0",
+    "workers-blood": "*",
+    "wrangler": "^4.177.0"
+  }
+}

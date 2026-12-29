@@ -1,0 +1,104 @@
+namespace http_fixture
+
+/// What `/pull/{case}` can send. The number of a flight is an index in here.
+fn streams() -> Vec<str> { ["pieces", "wait", "abort", "trap", "forever"] }
+
+/// Does what the path of a request says, and logs how that ended.
+layer Probe: http.Exchange needs { workers.Live } {
+    let pulls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/reply/{case}", 0)?
+        b.add(.Get, "/pull/{case}", 1)?
+        b.add(.Get, "/pipe", 2)?
+        b.add(.Get, "/outcome/{case}", 3)?
+        b.add(.Get, "/client/{case}", 4)?
+        b.add(.Get, "/echo", 5)?
+        b.add(.Post, "/echo", 6)?
+        b.add(.Post, "/small", 7, http.RoutePolicy { max_body: .Some(8) })?
+        b.add(.Post, "/large", 8, http.RoutePolicy { max_body: .Some(5_000_000) })?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.header("x-stop") is .Some(_) { .Reply(.text(403, "stopped")) } else { .Proceed }
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        let case = req.param(0) ?? ""
+        let query = std.text.from_utf8_lossy(req.query())
+        match req.route_id() {
+            0 => .Reply(reply(case))
+            1 => {
+                let head = http.ResponseHead.sse()
+                if case == "bad-status" { head.status = 600 }
+                .Pull { head, flight: .new(streams().index_of(case) ?? 0) }
+            }
+            2 => .Pipe { upstream: impatient(query) }
+            3 => match case {
+                "sse" => .Sse { head: .sse() }
+                "upgrade" => .Upgrade { head: .new(101) }
+                _ => .Abort
+            }
+            4 => .Reply(.text(200, ask(case, query)))
+            _ => .Reply(echo(req))
+        }
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) { head.headers.set("x-seen", "yes") ?? () }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let n = std.sync.Mutex.with(pulls) { mut n => n += 1; n }
+        let case = streams()[flight.raw()].clone()
+        // Both of these have nothing to say yet.
+        if case == "wait" && n % 3 != 0 { return if n % 3 == 1 { .Wait } else { .More } }
+        // What was written before is on its way by now.
+        if n > 1 { std.time.sleep(std.time.millis(60)) }
+        if case == "trap" { let _ = [1u64][n - 1] }
+        if case == "abort" && n == 2 { return .Abort }
+        out.push_str("$n ")
+        if (case == "pieces" && n == 5) || (case == "wait" && n == 9) { .Done } else { .More }
+    }
+
+    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        out.push_str(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))
+        if done { .Done } else { .More }
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        std.Log.info("closed ${meta.route_id} $reason")
+    }
+}
+
+/// Says what arrived.
+fn echo(req: http.Request) -> http.Response {
+    let body = req.body_bytes()
+    let text = if body.len() < 100 { std.text.from_utf8_lossy(body) } else { "${body.len()} bytes" }
+    let seen = [req.header(name) ?? "-" for name in ["host", "content-type", "cookie"]]
+    http.Response.ok("${http.method_name(req.method())} ${std.text.from_utf8_lossy(req.query())} $seen $text")
+}
+
+fn reply(case: str) -> http.Response needs { std.sys.Clock } {
+    match case {
+        "cookies" => http.Response.ok("two")
+            .with_added_header("Set-Cookie", "a=1; Path=/, x")
+            .with_added_header("Set-Cookie", "b=2")
+        "framing" => http.Response.ok("three").with_header("Connection", "close").with_header("Content-Length", "7")
+        "no-content" => http.Response.status(204)
+        "same" => http.Response.text(304, "dropped").with_header("ETag", "\"1\"")
+        "bad-status" => http.Response.status(600)
+        "gzip" | "br" => http.Response.ok("compressed").with_header("Content-Encoding", case)
+        // The word "hi". Nothing in a Worker takes care of this encoding.
+        "deflate" => http.Response.bytes(200, [0x78, 0x9c, 0xcb, 0xc8, 0x04, 0x00, 0x01, 0x3b, 0x00, 0xd2])
+            .with_header("Content-Encoding", case)
+        "busy" => http.Response.text(503, "busy")
+        "redirect" => http.Response.status(302)
+            .with_header("Location", "/echo")
+            .with_added_header("Set-Cookie", "seen=1; Path=/")
+        "slow" => {
+            std.time.sleep(std.time.seconds(5))
+            http.Response.ok("late")
+        }
+        _ => http.Response.ok("hello")
+    }
+}

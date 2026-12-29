@@ -1,0 +1,83 @@
+namespace http_fixture
+
+/// Sends requests with the package `http`, and tells what came of it.
+fn ask(case: str, to: str) -> str needs { workers.Live } {
+    if case == "shelf" { return shelf() catch { e => "$e" } }
+    provide { workers.http.Fetch(SELF) } {
+        match case {
+            "get" => outcome(try http.Client.execute(.get(to)))
+            "post" => outcome(try http.Client.execute(http.ClientRequest.post(to).with_json_body("{}")))
+            "limited" => outcome(try http.Client.execute(http.ClientRequest.get(to).with_max_response_bytes(4)))
+            "impatient" => outcome(try http.Client.execute(impatient(to)))
+            "pieces" => pieces(to) catch { e => "$e" }
+            "beginning" => beginning(to) catch { e => "$e" }
+            "all" => all(to)
+            _ => browse(to)
+        }
+    }
+}
+
+fn impatient(url: str) -> http.ClientRequest {
+    http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 1200 })
+}
+
+/// Reads a body three bytes at a time.
+fn pieces(url: str) -> str needs { http.Client } fails { http.ClientError } {
+    let (_, _, body) = http.Client.open(.get(url))?.into_parts()
+    defer body.close_quiet()
+    let pieces: Vec<str> = []
+    loop {
+        let chunk = http.Client.read_body(mut body, 3)?
+        pieces.push(std.text.from_utf8_lossy(chunk.data))
+        if chunk.done { break }
+    }
+    "$pieces"
+}
+
+/// Reads the beginning of a body, and closes it. The end of the event would do the same, but not that early.
+fn beginning(url: str) -> str needs { http.Client, std.sys.Clock } fails { http.ClientError } {
+    let (_, _, body) = http.Client.open(.get(url))?.into_parts()
+    defer std.time.sleep(std.time.millis(300))
+    defer body.close_quiet()
+    let chunk = http.Client.read_body(mut body, 1)?
+    "${std.text.from_utf8_lossy(chunk.data)} ${chunk.done}"
+}
+
+/// Sends a request to every URL in `urls`, at most three at a time.
+fn all(urls: str) -> str needs { http.Client } {
+    let reqs = [impatient(url) for url in std.text.split(urls, ",")]
+    let text = ""
+    for result in http.Client.execute_all(reqs, 3) { text.push("${outcome(result)}\n") }
+    text
+}
+
+/// Does what a browser does, with the layers that `http` has for that.
+fn browse(url: str) -> str needs { http.Client, workers.Live } {
+    let jar = std.sync.Shared.new_mutex<http.CookieJar>(http.CookieJar.new() catch { e => return "$e" })
+    defer std.sync.Shared.release_mutex<http.CookieJar>(move jar)
+    let patience = http.RetryConfig.backoff(http.BackoffOptions { attempts: 3, base_ms: 10 })
+    provide {
+        http.Client.Cookies(jar), http.Client.Redirects(http.RedirectConfig {})
+        http.Client.Retry(move patience), http.Client.Decompress(1_000_000)
+    } {
+        outcome(try http.Client.execute(.get(url)))
+    }
+}
+
+fn outcome(result: Result<http.ClientResponse, http.ClientError>) -> str {
+    match result {
+        .Ok(res) => {
+            let seen = [res.headers.get(name) ?? "-" for name in ["content-encoding", "location"]]
+            "${res.status} $seen ${std.text.from_utf8_lossy(res.body)}"
+        }
+        .Err(e) => "$e"
+    }
+}
+
+/// Talks to a Durable Object through the client that `@derive(http.Api)` makes.
+fn shelf() -> str needs { workers.Live } fails { http.ClientError } {
+    provide { workers.http.Fetch(SHELVES.get_by_name("gothic")), http.Call.FromClient } {
+        let shelf = Shelf.Http.Client { base: "http://shelf" }
+        "${shelf.list()?} ${shelf.get(1)?} ${shelf.add(Book.Draft { title: "Carmilla" })?} ${try shelf.get(9)}"
+    }
+}

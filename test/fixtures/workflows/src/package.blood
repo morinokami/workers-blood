@@ -1,0 +1,7 @@
+Package {
+    name: "workflows_fixture"
+    entry: "workflows_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

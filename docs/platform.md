@@ -1,0 +1,117 @@
+# Variables, logs and time
+
+`workers.Live` brings the services of Blood's standard library that a Worker can have. Code that uses them doesn't know that it is in a Worker.
+
+## Variables and secrets
+
+The Worker's variables are environment variables. In `cloudflare.config.ts` they are next to the bindings, in `env`:
+
+```ts
+env: { GREETING: bindings.text("hi"), LIMITS: bindings.json({ size: 3 }) },
+```
+
+`std.sys.Env.var("GREETING")` is `"hi"` then. A variable that isn't text in the configuration comes as JSON:
+
+```blood
+@derive(std.Json)
+struct Limits { size: u64 = 100 }
+
+/// `LIMITS` of the configuration, or the usual limits when there is none.
+fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
+    match std.sys.Env.var("LIMITS") {
+        .Some(json) => std.json.decode(json)?
+        .None => .{}
+    }
+}
+```
+
+Read variables in the handlers, and not in `main` before them. The build runs `main` too, to see which events it handles, and no variable is set then.
+
+Secrets are environment variables too. This asks for the value of one, and stores it on Cloudflare, where the Worker has to be already:
+
+```bash
+npx cf workers secrets update RATES_KEY --worker my-worker --type secret_text
+```
+
+On your computer they are in a file called `.dev.vars`, with a line such as `RATES_KEY=abc` for each, which doesn't belong in Git. `cf dev` reads it only when it starts.
+
+The configuration doesn't have to name the secrets. If it names one, with `RATES_KEY: bindings.secret()`, `cf dev` hands out only those that it names, and `cf deploy` fails while
+one of them isn't on Cloudflare. The [test server](testing.md#in-the-real-runtime) hands out a secret only when the configuration names it.
+
+A new Worker brings its secrets along: `npx cf deploy --secrets-file <file>` reads them from a file with JSON, such as `{ "RATES_KEY": "abc" }`. Later deployments keep them
+without the file. A file like `.dev.vars` works too, but there a `$` has to be `\$`, because `cf deploy` takes `$word` for a variable. And when your shell has a variable with
+the name of a secret, that one is uploaded instead, even if it is empty.
+
+The program reads a secret like every variable:
+
+```blood
+@derive(std.Json)
+struct Rates { usd: str }
+
+fn rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env } fails { workers.Error } {
+    let .Some(key) = std.sys.Env.var("RATES_KEY") else { fail workers.Error { message: "RATES_KEY isn't set" } }
+    let request = workers.Request.get("https://api.example.com/rates").with_header("authorization", "Bearer $key")
+    workers.fetch(request)?.body.json()?
+}
+```
+
+A secret of the account's [Secrets Store](https://developers.cloudflare.com/secrets-store/) is a binding, and not an environment variable. `workers.secret("NAME")` reads it, and
+fails when there is none. It reads the Worker's own secrets too. A test gives such a secret with a layer of `workers.Platform`, as the page about
+[requests](requests.md#where-the-client-is) shows for the client's city.
+
+`std.sys.Env.Fixed` has the variables of your choice in a test:
+
+```blood
+test "has the usual limits unless the configuration says otherwise" {
+    provide { std.sys.Env.Empty } { assert limits()?.size == 100 }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LIMITS", r#"{"size":3}"#)])?) } { assert limits()?.size == 3 }
+}
+```
+
+## Logs
+
+`std.Log.debug`, `info`, `warn` and `error` write to the Worker's log, which `cf dev`, `npx cf observability tail --worker my-worker` and the
+[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) show. The last two need `observability: { enabled: true }` in the configuration, as a new
+project has it. A message can have fields:
+
+```blood
+        std.Log.warn("no rates", [.Int("attempt", attempt), .Str("why", failure.message)])
+```
+
+It arrives as an object, `{ message: 'no rates', fields: { attempt: 1, why: '…' } }`, so you can search the logs for `fields.attempt`. A message without fields arrives as text.
+
+The fields only borrow their text. Put text that has a `$` in it into a `let` first, and give that name to `.Str`.
+
+What a program prints goes to the log too. When a handler fails, the log has the failure without your doing anything.
+
+## Time and random bytes
+
+`std.sys.Clock.wall()` tells the time, and `std.time.sleep` waits. While one event sleeps, the Worker handles others:
+
+```blood
+/// Tries three times, and waits longer each time.
+fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env, std.sys.Clock, std.Log } fails { workers.Error } {
+    for attempt in 1i64..3 {
+        let failure = match try rates() {
+            .Ok(found) => return found
+            .Err(e) => e
+        }
+        std.Log.warn("no rates", [.Int("attempt", attempt), .Str("why", failure.message)])
+        std.time.sleep(std.time.seconds(attempt))
+    }
+    rates()?
+}
+```
+
+On Cloudflare the clock [stands still while a Worker computes](https://developers.cloudflare.com/workers/runtime-apis/performance/), and goes on when it has waited for something.
+So it can measure how long a request to another server takes, but not how long your own code does.
+
+Random bytes are good enough for secrets:
+
+```blood
+/// Something that nobody can guess, such as the name of a session.
+fn token() -> str needs { std.sys.Random } fails { workers.Error } {
+    let bytes = std.sys.Random.bytes(16) catch { _ => fail workers.Error { message: "there are no random bytes" } }
+    std.enc.hex_str(bytes)
+}
+```

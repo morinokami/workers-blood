@@ -1,0 +1,25 @@
+/// The Worker that `test/workerd/kv.test.js` talks to.
+namespace kv_fixture
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+@derive(std.Json, Eq, Show)
+struct Author { id: u64 }
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    match req.path() {
+        "/stores" => contract.stores()?
+        "/lists" => contract.lists()?
+        "/metadata" => contract.metadata()?
+        "/expires" => contract.expires()?
+        "/refuses" => contract.refuses()?
+        "/author" => {
+            let entry = NOTES.get_with_metadata("from elsewhere")? ?? return .empty(404)
+            return workers.Response.text("${entry.metadata_json<Author>()?}")
+        }
+        _ => return .empty(404)
+    }
+    workers.Response.text("done")
+}
+
+pub fn main() { provide { workers.Live } { workers.on_fetch { req => try handle(req) } } }

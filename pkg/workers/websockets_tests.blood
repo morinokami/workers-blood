@@ -1,0 +1,201 @@
+namespace workers.websockets_tests
+
+fn upgrade(url: str) -> workers.Request { workers.Request.get(url).with_header("Upgrade", "WebSocket") }
+
+test "holds a conversation in memory" {
+    provide { workers.Memory } {
+        let (socket, response) = workers.accept_websocket(upgrade("https://x/"))?
+        let client = response.websocket()?
+        assert (response.status, socket == client, socket.receive()?) == (101, false, .None)
+        client.send("one")?
+        client.send_bytes([1, 255])?
+        client.send_json("two")?
+        assert socket.receive()? == .Some(.Text("one"))
+        assert socket.receive()? == .Some(.Bytes([1, 255]))
+        assert socket.receive()? == .Some(.Text(r#""two""#))
+        socket.send("three")?
+        assert (socket.closed()?, client.closed()?) == (.None, .None)
+        socket.close(code: 4001, reason: "enough")?
+        client.close()?
+        socket.send("four")?
+        assert client.receive()? == .Some(.Text("three"))
+        assert client.receive()? == .None
+        let close = workers.WebSocket.Close { code: 4001, reason: "enough" }
+        assert (socket.closed()?, client.closed()?) == (.Some(close.clone()), .Some(close))
+    }
+}
+
+test "waits for several sockets" {
+    provide { workers.Memory } {
+        let ends = [workers.accept_websocket(upgrade("https://x/"))? for _ in 0..3]
+        ends[1].1.websocket()?.send("one")?
+        ends[0].1.websocket()?.send("two")?
+        ends[2].1.websocket()?.send("three")?
+        let sockets = [ends[0].0, ends[1].0]
+        assert workers.WebSocket.receive_any(sockets)? == (sockets[1], .Some(.Text("one")))
+        assert workers.WebSocket.receive_any(sockets)? == (sockets[0], .Some(.Text("two")))
+        assert workers.WebSocket.receive_any(sockets)?.1 == .None
+        assert ends[2].0.receive()? == .Some(.Text("three"))
+    }
+}
+
+test "waits no longer than it should" {
+    provide { workers.Memory } {
+        let (socket, response) = workers.accept_websocket(upgrade("https://x/"))?
+        let (other, _) = workers.accept_websocket(upgrade("https://x/"))?
+        let client = response.websocket()?
+        let limit = workers.WebSocket.ReceiveOptions { timeout: .Some(std.time.seconds(1)) }
+        client.send("one")?
+        assert socket.receive(limit)? == .Some(.Text("one"))
+        assert (try socket.receive(limit)) is .Err(workers.Error { name: "TimeoutError", .. })
+        assert (try workers.WebSocket.receive_any([other, socket], limit)) is .Err(workers.Error { name: "TimeoutError", .. })
+        client.close()?
+        assert socket.receive(limit)? == .None
+        assert workers.WebSocket.receive_any([other, socket], limit)? == (socket, .None)
+    }
+}
+
+fn greet(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+    workers.websocket(req) { socket =>
+        socket.send("hello ${req.query("name") ?? fail workers.Error { status: 400, message: "who are you?" }}")?
+    }?
+}
+
+test "shows a test what a handler sent" {
+    provide { workers.Memory } {
+        let client = greet(upgrade("https://x/?name=Ada"))?.websocket()?
+        assert client.receive()? == .Some(.Text("hello Ada"))
+        assert client.closed()? == .Some(workers.WebSocket.Close { code: 1000 })
+        assert (try greet(upgrade("https://x/"))) == .Err(workers.Error { status: 400, message: "who are you?" })
+    }
+}
+
+test "refuses requests that aren't for a WebSocket" {
+    provide { workers.Memory } {
+        let plain = workers.Request.get("https://x/")
+        for req in [plain.clone(), plain.with_header("upgrade", "h2c")] {
+            for outcome in [try greet(req), try { workers.accept_websocket(req)?.1 }] {
+                match outcome {
+                    .Ok(_) => assert false
+                    .Err(e) => assert e.status == 426
+                }
+            }
+        }
+    }
+}
+
+test "finds the open sockets of an object" {
+    provide { workers.Memory } {
+        let (ada, _) = workers.accept_websocket(upgrade("https://x/"), tags: ["lobby", "vip"])?
+        let (grace, _) = workers.accept_websocket(upgrade("https://x/"), tags: ["lobby"])?
+        let _ = greet(upgrade("https://x/?name=Alan"))?
+        assert (ada.tags()?, grace.tags()?) == (["lobby", "vip"], ["lobby"])
+        assert workers.websockets()? == [grace, ada]
+        assert workers.websockets(tag: .Some("lobby"))? == [ada, grace]
+        assert workers.websockets(tag: .Some("vip"))? == [ada]
+        assert workers.websockets(tag: .Some("nobody"))? == []
+        ada.close()?
+        assert workers.websockets(tag: .Some("lobby"))? == [grace]
+    }
+}
+
+// `test/workerd/websockets.test.js` has the same limits in the real runtime.
+
+test "refuses what Cloudflare refuses" {
+    provide { workers.Memory } {
+        let tag = "x".repeat(256)
+        // The same tag again counts for nothing.
+        let (socket, _) = workers.accept_websocket(upgrade("https://x/"), tags: [tag.clone() for _ in 0..11])?
+        assert socket.tags()? == [tag.clone()]
+        socket.close(code: 4999, reason: "x".repeat(123))?
+        let outcomes = [
+            try { let _ = workers.accept_websocket(upgrade("https://x/"), tags: ["$i" for i in 0..11])? },
+            try { let _ = workers.accept_websocket(upgrade("https://x/"), tags: ["${tag}y"])? },
+            try socket.close(reason: "x".repeat(124)),
+        ]
+        assert [if outcome is .Err(e) { "$e" } else { "" } for outcome in outcomes] == [
+            "a Hibernatable WebSocket cannot have more than 10 tags",
+            "\"${tag}y\" is longer than the max tag length (256 characters).",
+            "SyntaxError: WebSocket close reason must not be longer than 123 bytes when UTF-8 encoded.",
+        ]
+        for code in [0u16, 999, 1004, 1005, 1006, 1015, 5000] {
+            let e = workers.Error { name: "InvalidAccessError", message: "Invalid WebSocket close code: $code." }
+            assert (try socket.close(code: code)) == .Err(e)
+        }
+        for code in [1000u16, 1001, 1011, 3000] { socket.close(code: code)? }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+struct Member { name: str }
+
+test "keeps something with a socket" {
+    provide { workers.Memory } {
+        let (socket, _) = workers.accept_websocket(upgrade("https://x/"))?
+        assert socket.attachment<Member>()? == .None
+        socket.attach(Member { name: "Ada" })?
+        assert socket.attachment<Member>()? == .Some(Member { name: "Ada" })
+        match try socket.attachment<i64>() {
+            .Ok(_) => assert false
+            .Err(e) => assert e.message.starts_with("the attachment isn't the expected JSON: ")
+        }
+    }
+}
+
+test "decodes messages" {
+    let ada = Member { name: "Ada" }
+    assert workers.WebSocket.Message.json<Member>(.Text(r#"{"name":"Ada"}"#))? == ada
+    assert workers.WebSocket.Message.json<Member>(.Bytes(std.bytes.of_str(r#"{"name":"Ada"}"#)))? == ada
+    match try workers.WebSocket.Message.json<Member>(.Bytes([0xFF])) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.message == "the message isn't UTF-8"
+    }
+}
+
+/// A server that says what it was asked for, and refuses everything on its second host.
+layer Server: workers.Fetch needs { workers.WebSockets } {
+    fn fetch(
+        _to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions,
+    ) -> workers.Response fails { workers.Error } {
+        if request.url.starts_with("https://closed.example/") { return .empty(503) }
+        let (socket, response) = workers.accept_websocket(request)?
+        socket.send(request.url)?
+        response
+    }
+}
+
+test "lets a test answer for a server" {
+    provide { workers.Memory } {
+        provide { Server } {
+            let urls = [("wss://x/a", "https://x/a"), ("ws://x/a", "http://x/a"), ("https://x/ws:", "https://x/ws:")]
+            for (url, asked) in urls {
+                assert workers.connect_websocket(.get(url))?.receive()? == .Some(.Text(asked.clone()))
+            }
+            let refused = workers.Error { message: "expected a WebSocket, but the answer has status 503" }
+            assert (try workers.connect_websocket(.get("wss://closed.example/"))) == .Err(refused)
+        }
+    }
+}
+
+// A tag and a protocol can come from a request, and what comes back can still be returned.
+
+fn tagged(req: workers.Request) -> Vec<workers.WebSocket> needs { workers.WebSockets } fails { workers.Error } {
+    workers.websockets(tag: .Some(req.path().to_owned()))?
+}
+
+fn enter(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+    let (_, response) = workers.accept_websocket(req, tags: [req.path().to_owned()])?
+    response
+}
+
+fn agree(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+    workers.websocket(req, protocol: .Some(req.path().to_owned())) { _ => }?
+}
+
+test "takes parts of a request" {
+    provide { workers.Memory } {
+        let _ = enter(upgrade("https://x/lobby"))?
+        assert tagged(.get("https://x/lobby"))?.len() == 1
+        assert agree(upgrade("https://x/lobby"))?.status == 101
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "sockets_fixture"
+    entry: "sockets_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

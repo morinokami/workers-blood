@@ -1,0 +1,278 @@
+/// What holds for D1 and for the database of a Durable Object, and most of it for `sql.sqlite.Memory`, too.
+namespace sql_fixture
+
+@derive(sql.Row, Eq, Show)
+struct Sample {
+    id: i64
+    i: i64
+    r: workers.sql.Real
+    t: str
+    b: Vec<u8>
+    yes: bool
+    maybe: Option<i64>
+    half: Option<workers.sql.Real>
+}
+
+@derive(sql.Row, Eq, Show)
+struct Item { id: i64, name: str }
+
+@derive(sql.Row, Eq, Show)
+struct Photo { id: i64, bytes: Vec<u8> }
+
+@derive(sql.Row, Eq, Show)
+struct Reading { day: str, celsius: workers.sql.Real }
+
+fn real(value: f64) -> workers.sql.Real { .{ value } }
+
+@derive(sql.Row)
+struct Plan { detail: str }
+
+fn check(name: str) needs { sql.Db } fails { sql.Error } {
+    match name {
+        "values" => values()?
+        "integers" => integers()?
+        "rows" => rows()?
+        "changes" => changes()?
+        "batches" => batches()?
+        "scripts" => scripts()?
+        "errors" => errors()?
+        "limits" => limits()?
+        "transactions" => transactions()?
+        "no-transactions" => no_transactions()?
+        "in-objects" => in_objects()?
+        "only-d1" => only_d1()?
+        "only-storage" => only_storage()?
+        "mistakes" => mistakes()?
+        _ => assert false
+    }
+}
+
+fn values() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE samples
+        (id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, b BLOB, yes INTEGER, maybe INTEGER, half REAL)
+        """)?
+    let odd = "\u{FEFF}'\"\\ \n ? ünï 世界 \u{1F980} a\u{0}b"
+    let most: i64 = 9_007_199_254_740_991
+    let samples: Vec<Sample> = [
+        .{ id: 1, i: 0, r: real(0.5), t: "", b: [], yes: false, maybe: .None, half: .None }
+        .{ id: 2, i: -1, r: real(-2.0), t: odd, b: [0, 255], yes: true, maybe: .Some(0), half: .Some(real(2.0)) }
+        .{ id: 3, i: most, r: real(1e300), t: "5", b: [1], yes: true, maybe: .Some(1), half: .None }
+        .{ id: 4, i: -most, r: real(5e-324), t: "x", b: [2], yes: true, maybe: .Some(-1), half: .Some(real(0.1)) }
+    ]
+    for s in samples {
+        let numbers = sql"${s.id}, ${s.i}, ${s.r}"
+        let rest = sql"${s.t.clone()}, ${s.b.clone()}, ${s.yes}, ${s.maybe}, ${s.half}"
+        assert sql"INSERT INTO samples VALUES ($numbers, $rest)".exec()? == 1
+    }
+    assert sql"SELECT * FROM samples ORDER BY id".query_as<Sample>()? == samples
+    let types = "typeof(i) || typeof(r) || typeof(t) || typeof(b) || typeof(yes) || typeof(maybe)"
+    assert sql"SELECT ${sql.frag(types)} FROM samples WHERE id = 1".scalar<str>()? == "integerrealtextblobintegernull"
+    let warmest = sql"SELECT ${"monday"} AS day, 21.0 AS celsius".query_one<Reading>()?
+    assert warmest == Reading { day: "monday", celsius: real(21.0) }
+    let long = std.text.repeat("ä", 500_000)
+    assert sql"SELECT ${long.clone()}".scalar<str>()? == long
+}
+
+/// JavaScript would make other numbers of these, or numbers with a point.
+fn integers() needs { sql.Db } fails { sql.Error } {
+    let five: i64 = 5
+    let made = sql"SELECT typeof($five) || $five || json_array($five) || ($five / 2) || typeof(${true})".scalar<str>()?
+    assert made == "integer5[5]2integer"
+    for n in [std.i64.MIN, -9_007_199_254_740_993, 9_007_199_254_740_993, std.i64.MAX] {
+        assert sql"SELECT CAST($n AS TEXT)".scalar<str>()? == "$n"
+    }
+    sql.exec_script("CREATE TABLE codes (code TEXT, big INTEGER, free)")?
+    let _ = sql"INSERT INTO codes VALUES ($five, ${9_007_199_254_740_993i64}, $five), (${"6"}, 1, ${"5"})".exec()?
+    assert sql"SELECT code FROM codes WHERE code = $five".scalar<str>()? == "5"
+    assert sql"SELECT count(*) FROM codes WHERE big = ${9_007_199_254_740_992i64}".scalar<i64>()? == 0
+    assert sql"SELECT count(*) FROM codes WHERE big = ${9_007_199_254_740_993i64}".scalar<i64>()? == 1
+    assert sql"SELECT count(*) FROM codes WHERE free = $five".scalar<i64>()? == 1
+    assert sql"SELECT code FROM codes ORDER BY big LIMIT ${1i64} OFFSET ${1i64}".scalar<str>()? == "5"
+    assert sql.scalar<str>("SELECT ?2 || '?' || ?1 || ?2 /* ? */ -- ?", [sql.int(1), sql.int(2)])? == "2?12"
+}
+
+fn rows() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+    let none: Vec<Item> = []
+    assert sql"SELECT * FROM items".query_as<Item>()? == none
+    assert sql"SELECT * FROM items".query_opt<Item>()? == .None
+    assert (try sql"SELECT * FROM items".query_one<Item>()) == .Err(.NotFound)
+    let tea = sql"INSERT INTO items (name) VALUES (${"tea"}) RETURNING *".returning_one<Item>()?
+    assert tea == Item { id: 1, name: "tea" }
+    let _ = sql"INSERT INTO items (name) VALUES (${"milk"}), (${"salt"})".exec()?
+    assert sql"SELECT name, 1 AS more, id FROM items WHERE id = 2".query_one<Item>()? == Item { id: 2, name: "milk" }
+    let some = sql"SELECT * FROM items WHERE id IN ${sql.list([3i64, 1])} ORDER BY id".query_as<Item>()?
+    assert [i.name.clone() for i in some] == ["tea", "salt"]
+    assert (try sql"SELECT * FROM items".query_one<Item>()) == .Err(.Decode)
+    assert (try sql"SELECT id FROM items".query_as<Item>()) == .Err(.Decode)
+    // Which of the two would it be?
+    assert (try sql"SELECT 1 AS id, 2 AS id, 'x' AS name".query_as<Item>()) == .Err(.Decode)
+}
+
+fn changes() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE stock (name TEXT UNIQUE, amount INTEGER)")?
+    assert sql"INSERT INTO stock VALUES (${"tea"}, 1), (${"milk"}, 2)".exec()? == 2
+    assert sql"UPDATE stock SET amount = amount".exec()? == 2
+    assert sql"UPDATE stock SET amount = 0 WHERE name = ${"salt"}".exec()? == 0
+    assert sql"INSERT INTO stock VALUES (${"tea"}, 5) ON CONFLICT DO UPDATE SET amount = excluded.amount".exec()? == 1
+    assert sql"INSERT OR IGNORE INTO stock VALUES (${"tea"}, 6)".exec()? == 0
+    assert sql"INSERT INTO stock VALUES (${"salt"}, 1) RETURNING name".exec()? == 1
+    assert sql"DELETE FROM stock WHERE amount > 1".exec()? == 2
+    assert sql"DELETE FROM stock".exec()? == 1
+}
+
+fn batches() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE lines (id INTEGER PRIMARY KEY, name TEXT, size INTEGER)")?
+    let b = sql.batch()
+    let add = b.exec(sql"INSERT INTO lines (name, size) VALUES (${"tea"}, ${5i64}), (${"milk"}, ${7i64})")
+    let salt = b.returning_one<Item>(sql"INSERT INTO lines (name) VALUES (${"salt"}) RETURNING id, name")
+    let all = b.query_all<Item>(sql"SELECT id, name FROM lines ORDER BY name")
+    let one = b.query_opt<Item>(sql"SELECT id, name FROM lines WHERE size = ${7i64}")
+    let none = b.query_opt<Item>(sql"SELECT id, name FROM lines WHERE size > ${7i64}")
+    let out = b.run()?
+    assert out.exec(add)? == 2
+    assert out.one(salt)? == Item { id: 3, name: "salt" }
+    assert [i.name.clone() for i in out.rows(all)?] == ["milk", "salt", "tea"]
+    assert out.opt(one)? == .Some(Item { id: 2, name: "milk" })
+    assert out.opt(none)? == .None
+    let _ = sql.batch().run()?
+    let b = sql.batch()
+    let photo = b.query_opt<Photo>(sql"SELECT 1 AS id, x'00FF' AS bytes")
+    let empty = b.query_opt<Photo>(sql"SELECT 2 AS id, x'' AS bytes")
+    let out = b.run()?
+    assert out.opt(photo)? == .Some(Photo { id: 1, bytes: [0, 255] })
+    assert out.opt(empty)? == .Some(Photo { id: 2, bytes: [] })
+}
+
+fn scripts() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        -- A comment; with a semicolon.
+        CREATE TABLE notes (
+            id INTEGER PRIMARY KEY, -- one more;
+            body TEXT NOT NULL DEFAULT 'a;b'
+        );
+        CREATE TABLE log (line TEXT);;
+        CREATE TRIGGER note_added AFTER INSERT ON notes BEGIN
+            INSERT INTO log VALUES (CASE WHEN new.id > 1 THEN 'more;' ELSE 'first;' END);
+            INSERT INTO log VALUES (new.body);
+        END;
+        INSERT INTO notes DEFAULT VALUES; /* ; */ INSERT INTO notes (body) VALUES ('?')
+        """)?
+    assert sql"SELECT group_concat(line, ' ') FROM log".scalar<str>()? == "first; a;b more; ?"
+    sql.exec_script("")?
+    sql.exec_script(" ; -- nothing\n")?
+}
+
+fn errors() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE tags (name TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK (size > 0));
+        CREATE TABLE uses (tag TEXT REFERENCES tags (name));
+        INSERT INTO tags VALUES ('a', 1);
+        CREATE TRIGGER few BEFORE INSERT ON tags WHEN (SELECT count(*) FROM tags) > 1
+            BEGIN SELECT RAISE(ABORT, 'enough tags'); END;
+        """)?
+    assert (try sql"INSERT INTO tags VALUES (${"a"}, 1)".exec()) == .Err(.UniqueViolation)
+    assert (try sql"INSERT INTO uses VALUES (${"b"})".exec()) == .Err(.ForeignKeyViolation)
+    assert (try sql"INSERT INTO tags VALUES (${"b"}, NULL)".exec()) == .Err(.Constraint)
+    assert (try sql"INSERT INTO tags VALUES (${"b"}, ${-1i64})".exec()) == .Err(.Constraint)
+    assert sql"INSERT INTO tags VALUES (${"b"}, 2)".exec()? == 1
+    assert (try sql"INSERT INTO tags VALUES (${"c"}, 2)".exec()) == .Err(.Constraint)
+    assert (try sql"SELECT ${1i64}, ${2i64} FORM tags".query_as<Item>()) is .Err(.Syntax { .. })
+    assert (try sql.exec("SELECT ?, ?", [sql.int(1)])) == .Err(.Usage)
+    assert (try sql.exec("SELECT ?", [])) == .Err(.Usage)
+    assert (try sql.exec("SELECT 1", [sql.int(1)])) == .Err(.Usage)
+    assert (try sql.exec("", [])) == .Err(.Usage)
+    assert (try sql"SELECT * FROM missing".exec()) == .Err(.Usage)
+    assert (try sql"SELECT missing FROM tags".exec()) == .Err(.Usage)
+    assert (try sql.exec("BEGIN", [])) == .Err(.Transaction)
+    assert (try sql"SELECT abs(${std.i64.MIN})".exec()) == .Err(.Decode)
+    // It goes on working afterwards.
+    assert sql"SELECT count(*) FROM tags".scalar<i64>()? == 2
+}
+
+/// Where Cloudflare's databases differ from `sql.sqlite.Memory`.
+fn limits() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE pairs (name TEXT UNIQUE, n INTEGER)")?
+    let most: i64 = 9_007_199_254_740_991
+    let _ = sql"INSERT INTO pairs VALUES (${"a"}, ${most + 2}), (${"b"}, $most)".exec()?
+    // These change nothing, whatever came before.
+    assert sql"SELECT * FROM pairs".exec()? == 0
+    assert sql"CREATE TABLE more (a)".exec()? == 0
+    // JavaScript rounds the first one, so it is refused.
+    assert (try sql"SELECT n FROM pairs WHERE name = 'a'".scalar<i64>()) == .Err(.Decode)
+    assert sql"SELECT CAST(n AS TEXT) FROM pairs WHERE name = 'a'".scalar<str>()? == "9007199254740993"
+    assert sql"SELECT n FROM pairs WHERE name = 'b'".scalar<i64>()? == most
+    // It has no 21.0 either, only 21.
+    assert (try sql"SELECT 21.0".scalar<f64>()) == .Err(.Decode)
+    assert sql"SELECT 21.5".scalar<f64>()? == 21.5
+    // The position is right, although more text than this was sent.
+    assert (try sql"SELECT ${1i64}, ${2i64} FORM pairs".exec()) == .Err(.Syntax { at: 17 })
+    // What is done to integers on their way doesn't keep the database from looking them up in an index.
+    let plan = sql"EXPLAIN QUERY PLAN SELECT * FROM pairs WHERE rowid = ${1i64}".query_one<Plan>()?
+    assert plan.detail == "SEARCH pairs USING INTEGER PRIMARY KEY (rowid=?)"
+    // A byte that isn't UTF-8.
+    assert sql"SELECT CAST(x'61ff62' AS TEXT)".scalar<str>()? == "a\u{FFFD}b"
+    // At most 100 parameters.
+    let many = [i for i in 0i64..100]
+    assert sql"SELECT count(*) FROM pairs WHERE n IN ${sql.list(many)}".scalar<i64>()? == 0
+    many.push(most)
+    assert (try sql"SELECT count(*) FROM pairs WHERE n IN ${sql.list(many)}".scalar<i64>()) == .Err(.Usage)
+    // A batch does everything or nothing.
+    let b = sql.batch()
+    let _ = b.exec(sql"INSERT INTO pairs VALUES (${"c"}, 1)")
+    let _ = b.exec(sql"INSERT INTO pairs VALUES (${"a"}, 1)")
+    assert (try { let _ = b.run()? }) == .Err(.UniqueViolation)
+    let script = "INSERT INTO pairs VALUES ('c', 1); INSERT INTO pairs VALUES ('a', 1)"
+    assert (try sql.exec_script(script)) == .Err(.UniqueViolation)
+    assert sql"SELECT count(*) FROM pairs".scalar<i64>()? == 2
+    assert (try sql.exec_script("BEGIN; COMMIT")) == .Err(.Transaction)
+    assert (try sql"SELECT ${1i64}, :name".exec()) == .Err(.Usage)
+    assert (try sql"ATTACH 'x' AS x".exec()) == .Err(.Usage)
+    assert (try sql"SELECT ${1i64}; SELECT ${2i64}".exec()) == .Err(.Usage)
+    assert (try sql.exec("SELECT ?", [sql.ext(.Postgres, 3802, false, [1u8])])) == .Err(.Usage)
+}
+
+const INFINITE: f64 = 1.0 / 0.0
+
+/// Adding a row to `a` adds two to `b`.
+const TRIGGER: str = """
+    CREATE TABLE a (n);
+    CREATE TABLE b (n);
+    CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO b VALUES (1), (2); END
+    """
+
+fn only_d1() needs { sql.Db } fails { sql.Error } {
+    assert (try sql"SELECT $INFINITE".exec()) == .Err(.Usage)
+    assert (try sql"SELECT ${-INFINITE}".exec()) == .Err(.Usage)
+    sql.exec_script(TRIGGER)?
+    assert sql"INSERT INTO a VALUES (1)".exec()? == 3
+    // In a batch, the last of two columns with the same name wins.
+    let b = sql.batch()
+    let item = b.query_one<Item>(sql"SELECT 1 AS id, 'x' AS name, 2 AS id")
+    let _ = b.exec(sql"DELETE FROM a")
+    assert b.run()?.one(item)? == Item { id: 2, name: "x" }
+}
+
+fn only_storage() needs { sql.Db } fails { sql.Error } {
+    assert sql"SELECT $INFINITE".scalar<f64>()? == INFINITE
+    sql.exec_script(TRIGGER)?
+    assert sql"INSERT INTO a VALUES (1)".exec()? == 1
+}
+
+/// For what the log has to say about them.
+fn mistakes() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE keys (key TEXT PRIMARY KEY, uses INTEGER)")?
+    for _ in 0..2 { let _ = try sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec() }
+    let _ = try sql"SELECT ${1i64} FORM keys WHERE key = ${"secret"}".exec()
+    let _ = try sql"DELETE FROM keys WHERE uses IN ${sql.list([i for i in 0i64..101])}".exec()
+}
+
+test "what holds for every database" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        for name in ["values", "integers", "rows", "changes", "batches", "scripts", "errors", "transactions"] {
+            check(name)?
+        }
+    }
+}

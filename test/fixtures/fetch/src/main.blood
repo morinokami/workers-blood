@@ -1,0 +1,232 @@
+/// One route for each thing that `test/workerd/fetch.test.js` looks at.
+namespace fetch_fixture
+
+@derive(std.Json, Show, Eq)
+struct Note { title: str, tags: Vec<str> = [] }
+
+@derive(std.Json, Show, Eq)
+struct Numbers { small: i64, exact: i64, large: i64, least: i64, float: f64 }
+
+@derive(std.Json)
+struct Place { country: Option<str> = .None, city: Option<str> = .None }
+
+@derive(Show)
+enum ShopError { SoldOut, Db }
+
+impl workers.Status for ShopError {
+    fn status(e: Self) -> u16 { if e is .SoldOut { 409 } else { 500 } }
+}
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const UPSTREAM: workers.Fetcher = workers.service_binding("UPSTREAM")
+
+/// Sends the request on to `to`, or another one, in the way that the query says.
+fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let url = "https://upstream${req.query("to") ?? "/"}"
+    let on = workers.Request { url: url.clone(), ..req.clone() }.with_header("x-by", "Blood")
+    let limit = std.time.seconds(1)
+    match req.query("how") ?? "" {
+        "" => UPSTREAM.fetch(on)?
+        "follow" => UPSTREAM.fetch(on, redirect: .Some(.Follow))?
+        "error" => UPSTREAM.fetch(on, redirect: .Some(.Error))?
+        "with cf" => UPSTREAM.fetch(on, cf: .Object([("city", .text("Atlantis"))]))?
+        "own" => UPSTREAM.fetch(.get(url))?
+        "own, manual" => UPSTREAM.fetch(.get(url), redirect: .Some(.Manual))?
+        "own, limited" => .text(UPSTREAM.fetch(.get(url), timeout: .Some(limit))?.body.text()?)
+        "at once" => {
+            let requests = [on.clone(), .get(url), workers.Request.post(url, .Text("a new one"))]
+            let texts = [match result {
+                .Ok(response) => "${response.status} ${response.body.text()?}"
+                .Err(e) => "$e"
+            } for result in UPSTREAM.fetch_all(requests, timeout: .Some(limit), redirect: .Some(.Error))]
+            workers.Response.text(std.text.join(texts, "\n"))
+        }
+        "several, limited" => {
+            let requests = [workers.Request.get("https://upstream$path") for path in std.text.split(req.query("to") ?? "/", ",")]
+            let texts = [match result {
+                .Ok(response) => response.body.text() catch { e => "its body: $e" }
+                .Err(e) => "$e"
+            } for result in UPSTREAM.fetch_all(requests, timeout: .Some(limit))]
+            workers.Response.text(std.text.join(texts, "\n"))
+        }
+        _ => .empty(404)
+    }
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    match (req.method, req.path()) {
+        (.Get, "/") => .text("Hello from Blood!\n")
+        (.Post, "/echo") => .text(req.text()?)
+        (.Post, "/bytes") => .bytes(req.bytes()?, "application/octet-stream")
+        (.Post, "/json") => .json(req.json<Note>()?)
+        (.Post, "/form") => .text("${req.form()?}")
+        (.Post, "/form/photo") => {
+            let form = workers.Js.request()?.call_ref("formData")?
+            let photo = form.call_ref("get", [.Text("photo")])?
+            let name = photo.get("name")?.as_str() ?? "-"
+            let bytes = photo.call_bytes("arrayBuffer")?
+            workers.Response.text("${form.call("get", [.Text("title")])?} $name ${bytes.len()}")
+        }
+        (_, "/request") => .text("${req.method} ${req.url} ${req.query("q") ?? "-"} ${req.header("X-Test") ?? "-"}")
+        (_, "/cookies") => workers.Response.text("two")
+            .with_added_header("set-cookie", "a=1; Path=/, x")
+            .with_added_header("set-cookie", "b=2")
+
+        (_, "/missing") => fail workers.Error { status: 404, message: "no such note" }
+        (_, "/broken") => fail workers.Error { message: "a secret detail" }
+        (_, "/status") => fail workers.Error {
+            status: (std.num.parse_u64(req.query("is") ?? "") ?? 500).to_u16(), message: "another server's answer",
+        }
+        (_, "/trap") => {
+            let items: Vec<u8> = [1]
+            workers.Response.text("${items[req.url.len()]}")
+        }
+        (_, "/sinks") => .text("${sink(0)}")
+        (_, "/bad-header") => workers.Response.text("x").with_header("x-a", "1\r\nx-b: 2")
+        (_, "/bad-status") => .empty(99)
+
+        (_, "/pass-on") => workers.Response { body: req.body.clone() }
+        (_, "/read-twice") => .text("${req.text()?}${req.text()?}")
+        (_, "/lines") => workers.stream(.text("")) { out =>
+            for i in 0..5 {
+                out.write("line $i\n")?
+                std.time.sleep(std.time.millis(60))
+            }
+        }?
+        // What the header says is about another body.
+        (_, "/unsized") => workers.stream(workers.Response.text("").with_header("Content-Length", "999")) { out =>
+            out.write("12345")?
+        }?
+        (_, "/sized") => {
+            let length = std.num.parse_u64(req.query("length") ?? "") ?? 5
+            workers.stream(workers.Response.text("").with_header("Content-Length", "999"), length: .Some(length)) { out =>
+                out.write("12")?
+                out.write("345")?
+            }?
+        }
+        (_, "/upper") => workers.stream(.text("")) { out =>
+            req.body.each_chunk { chunk => out.write(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))? }?
+        }?
+        (_, "/breaks-off") => workers.stream(.text("")) { out =>
+            out.write("one ")?
+            fail workers.Error { message: "in the middle" }
+        }?
+        (_, "/traps-on-the-way") => workers.stream(.text("")) { out =>
+            out.write("one ")?
+            assert req.url == ""
+        }?
+        (_, "/on") => send_on(req)?
+        (_, "/nobody") => {
+            let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
+            let answers = workers.service_binding("NOBODY").fetch_all(requests)
+            workers.Response.text(std.text.join(["$answer" for answer in answers], "\n"))
+        }
+        (_, "/twice") => {
+            let (one, other) = req.body.tee()?
+            NOTES.put_body("teed", one)?
+            workers.Response { body: other }
+        }
+        (_, "/use-twice") => {
+            NOTES.put("once", "once")?
+            let body = NOTES.get_body("once")? ?? .Empty
+            match req.query("first") ?? "" {
+                "read" => { let _ = body.text()? }
+                "store" => NOTES.put_body("again", body)?
+                "send" => { let _ = UPSTREAM.fetch(.post("https://upstream/", body.clone()))? }
+                "tee" => { let _ = body.tee()? }
+                "cancel" => body.cancel()
+                _ => if body is .Stream(stream) { let _ = stream.into_js()? }
+            }
+            workers.Response.text(body.text()?)
+        }
+        (_, "/early") => {
+            let answer = workers.send(.text("early"))?
+            std.time.sleep(std.time.millis(200))
+            NOTES.put("late", req.query("value") ?? "")?
+            answer
+        }
+        (_, "/late") => .text(NOTES.get("late")? ?? "nothing")
+        (_, "/sorry") => {
+            let _ = workers.send(.text("fine"))?
+            fail workers.Error { status: 404, message: "no such note" }
+        }
+
+        (_, "/no-content") => .empty(204)
+        (_, "/empty-text") => workers.Response.text("", status: 204)
+        (_, "/secret") => .text(workers.secret(req.query("binding") ?? "API_KEY")?)
+        (_, "/database") => .text(workers.hyperdrive(req.query("binding") ?? "DB").connection_string()?)
+        (_, "/platform") => {
+            let earlier = std.sys.Clock.wall()
+            std.time.sleep(std.time.millis(30))
+            let slept = std.time.between(earlier, std.sys.Clock.wall())
+            let random = std.sys.Random.bytes(100_000) catch { _ => fail workers.Error { message: "no random bytes" } }
+            let greeting = std.sys.Env.var("GREETING") ?? "-"
+            let limits = std.sys.Env.var("LIMITS") ?? "-"
+            let binding = std.sys.Env.var("NOTES") ?? "-"
+            workers.Response.text("${slept.ns >= 25_000_000} ${random.len()} $greeting $limits $binding")
+        }
+        (_, "/log") => {
+            std.Log.info("plain")
+            let numbers = [std.log.Field.Int("count", 3), .Int("large", std.i64.MAX), .Uint("larger", std.u64.MAX), .Float("half", 0.5)]
+            std.Log.warn("with numbers", numbers)
+            std.Log.log(.Error, "shop.payments", "with a target", [.Str("message", "card declined"), .Bool("target", true)])
+            std.sys.Stdio.eprintln("to stderr")
+            let _ = try std.sys.Stdio.write_out("to stdout\n")
+            workers.Response.empty(204)
+        }
+        (_, "/big-numbers") => {
+            let sent = Numbers { small: 5, exact: 9007199254740991, large: 9007199254740993, least: std.i64.MIN, float: 1e18 }
+            let back: Numbers = workers.Js.global("Object")?.call_json("assign", [.Object([]), .json(sent)])?
+            let values = workers.Js.global("Object")?.call("values", [.json(sent)])?
+            workers.Response.text("${back == sent} $values")
+        }
+        (_, "/text") => {
+            let url = workers.Js.construct("URL", [.Text("https://example.com/")])?
+            url.set("searchParams.note", .Text("\u{FEFF}as it is, with the mark in front"))?
+            workers.Response.text((url.get("searchParams.note")?.as_str() ?? "-").to_owned())
+        }
+        (_, "/place") => .json(workers.cf_properties<Place>()?)
+        (_, "/js") => {
+            let digest = workers.Js.global("crypto.subtle")?.call_bytes("digest", [.Text("SHA-256"), .Bytes(std.bytes.of_str("abc"))])?
+            let url = workers.Js.construct("URL", [.Text("https://example.com/a?b=c")])?
+            let cf = workers.Js.env("MISSING") catch { e => return .text("${std.enc.hex_str(digest)} ${url.get("searchParams.size")?} $e") }
+            workers.Response.text("$cf")
+        }
+        (_, "/references") => {
+            let one = workers.Js.global("crypto")?
+            let same = workers.Js.global("crypto")?
+            let other = workers.Js.global("caches")?
+            one.release()
+            let seen = "${one == same} ${one == other} ${same.get("subtle")? is .Ref(_)}"
+            same.release()
+            let gone = same.get("subtle") catch { e => return .text("$seen $e") }
+            workers.Response.text("$gone")
+        }
+        (_, "/through") => {
+            let json = workers.Js.global("JSON")?
+            let value = json.call("parse", [.Text(req.text()?)])?
+            workers.Response.text(json.call("stringify", [value])?.as_str() ?? "")
+        }
+        _ => .text("not found\n", status: 404)
+    }
+}
+
+/// Calls itself until there is no room left.
+@inline(never)
+fn sink(n: u64) -> u64 {
+    let frame: [u8; 4096] = [1; 4096]
+    frame[n % 4096].to_u64() + sink(n + 1)
+}
+
+fn shop(req: workers.Request) -> workers.Response fails { ShopError } {
+    if req.query("state") == .Some("sold-out") { fail .SoldOut } else { fail .Db }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req =>
+            if req.path() == "/shop" { return (try shop(req)).into_answer() }
+            (try handle(req)).into_answer()
+        }
+    }
+}

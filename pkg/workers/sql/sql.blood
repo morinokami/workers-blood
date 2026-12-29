@@ -1,0 +1,174 @@
+/// `sql.Db` for Cloudflare D1, and for the SQLite database of a Durable Object.
+namespace workers.sql
+
+/// The D1 database that the Worker's configuration binds to `binding`, as in
+/// `env: { DB: bindings.d1({ id: "<its ID>" }) }`.
+///
+///     provide { workers.Live, workers.sql.D1("DB") } {
+///         workers.on_fetch { req => try handle(req) }
+///     }
+///
+/// Either everything in a `sql.batch()` happens or nothing, and the same goes for a `sql.exec_script`. D1 has no other
+/// transactions: `sql.tx` fails with `Usage`. So does `sql.migrate`: use `cf d1 migrations apply <its ID>` instead.
+pub layer D1(binding: str): sql.Db needs { workers.Js, std.Log } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if tx is .In(_) { fail .Transaction }
+        run_one(.D1(binding.clone()), kind, s, params)?
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        if tx is .In(_) { fail .Transaction }
+        run_all(.D1(binding.clone()), ops)?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } { run_script(.D1(binding.clone()), s)? }
+
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let reason = "D1 has no transactions that stay open: use sql.batch(), which does everything or nothing"
+        fail logged(.Usage, reason, "BEGIN")
+    }
+
+    fn commit(_tx_id: u64) fails { sql.Error } { fail .Transaction }
+    fn rollback(_tx_id: u64) fails { sql.Error } { fail .Transaction }
+}
+
+/// The SQLite database of the Durable Object that handles the event.
+///
+///     workers.define_durable_object("Room") { room =>
+///         provide { workers.sql.Storage } {
+///             room.on_start() { try start() }
+///             room.on_call("messages") { _ => try messages() }
+///         }
+///     }
+///
+/// `sql.tx` and `sql.migrate` work here. While a transaction is open, everything else in the object waits for it. When
+/// that takes 30 seconds, everything is undone, and the handler fails. So don't wait for other servers in one.
+pub layer Storage: sql.Db needs { workers.Js, std.Log } {
+    let open: std.cell.Cell<Option<Open>> = std.cell.Cell.new<Option<Open>>(.None)
+    let begun: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+
+    fn dialect() -> sql.Dialect { .Sqlite }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        check_scope(tx, open.get(), s)?
+        run_one(.Storage, kind, s, params)?
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        check_scope(tx, open.get(), "a batch")?
+        run_all(.Storage, ops)?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        check_scope(.Auto, open.get(), s)?
+        run_script(.Storage, s)?
+    }
+
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        check_scope(.Auto, open.get(), "BEGIN")?
+        begin_one()?
+        begun.set(begun.get() + 1)
+        open.set(.Some(Open { id: begun.get(), depth: 1 }))
+        begun.get()
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } { close(open, tx_id, true)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { close(open, tx_id, false)? }
+
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        let depth = depth_of(tx_id, open.get())?
+        match op {
+            .Save => {
+                begin_one()?
+                open.set(.Some(Open { id: tx_id, depth: depth + 1 }))
+            }
+            .Release => {
+                end_one(true)?
+                open.set(.Some(Open { id: tx_id, depth: depth - 1 }))
+            }
+            // In SQL, a savepoint is still there after a rollback to it, until it is released.
+            .Rollback => {
+                end_one(false)?
+                begin_one()?
+            }
+        }
+    }
+}
+
+/// The transaction that is open: its number, and how many there are in each other, together with its savepoints.
+@derive(Copy)
+priv struct Open { id: u64, depth: u64 }
+
+priv fn depth_of(tx_id: u64, open: Option<Open>) -> u64 fails { sql.Error } {
+    if open is .Some(Open { id, depth }) && id == tx_id { depth } else { fail .Transaction }
+}
+
+/// While a transaction is open, there is no way around it.
+priv fn check_scope(tx: sql.TxScope, open: Option<Open>, statement: str) needs { std.Log } fails { sql.Error } {
+    if tx is .In(id) {
+        let _ = depth_of(id, open)?
+    } else if open is .Some(_) {
+        let reason = "a transaction is open: use its tx, or provide sql.InTx(tx.id()) to functions that need sql.Db"
+        fail logged(.Busy, reason, statement)
+    }
+}
+
+priv fn close(open: std.cell.Cell<Option<Open>>, tx_id: u64, commits: bool) needs { workers.Js, std.Log } fails { sql.Error } {
+    let depth = depth_of(tx_id, open.get())?
+    open.set(.None)
+    for _ in 0..depth { end_one(commits)? }
+}
+
+priv fn begin_one() needs { workers.Js, std.Log } fails { sql.Error } {
+    let _ = workers.internal.host("storage.begin", [.Ref(workers.internal.event())]) catch { e => fail failed(e, "BEGIN") }
+}
+
+priv fn end_one(commits: bool) needs { workers.Js, std.Log } fails { sql.Error } {
+    let args: [workers.Js.Value; 2] = [.Ref(workers.internal.event()), .bool(commits)]
+    let _ = workers.internal.host("storage.end", args) catch { e => fail failed(e, if commits { "COMMIT" } else { "ROLLBACK" }) }
+}
+
+/// Where statements go.
+priv enum Database { D1(str), Storage }
+
+priv fn run_one(db: Database, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { workers.Js, std.Log } fails { sql.Error } {
+    let outs = try { send(db, [statement(kind, s, params)?])? } catch { e => fail failed(in_original(e, s, params), s) }
+    outs.pop() ?? fail .Internal
+}
+
+/// Runs `ops`, all of them or none.
+priv fn run_all(db: Database, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { workers.Js, std.Log } fails { sql.Error } {
+    if ops.is_empty() { return [] }
+    try { send(db, [statement(op.kind, op.sql, op.params)? for op in ops])? } catch {
+        e => fail failed(e, std.text.join([op.sql.clone() for op in ops], ";\n"))
+    }
+}
+
+priv fn run_script(db: Database, script: str) needs { workers.Js, std.Log } fails { sql.Error } {
+    let _ = run_all(db, [sql.BatchOp { kind: .Exec, sql: s.clone(), params: [] } for s in statements(script)])?
+}
+
+priv fn send(db: Database, move statements: Vec<workers.Js.Value>) -> Vec<sql.BatchOut> needs { workers.Js } fails { workers.Error } {
+    let (name, target) = match db {
+        .D1(binding) => ("sql.d1", workers.Js.env(binding)?)
+        .Storage => ("sql.storage", workers.internal.event())
+    }
+    defer target.release()
+    let outcomes = workers.internal.host(name, [.Ref(target), .List(statements)])?
+    [batch_out(outcome) for outcome in outcomes.as_list() ?? []]
+}
+
+/// What `e` is as a `sql.Error`.
+priv fn failed(e: workers.Error, statement: str) -> sql.Error needs { std.Log } {
+    logged(meaning(e), reason(e), statement)
+}
+
+/// `error`, after the reason for it went to the log, because a `sql.Error` has no room for it.
+priv fn logged(error: sql.Error, reason: str, statement: str) -> sql.Error needs { std.Log } {
+    // A program may count on a constraint to refuse something.
+    let expected = error is .UniqueViolation | .ForeignKeyViolation | .Constraint
+    std.Log.log(if expected { .Debug } else { .Error }, "workers.sql", reason, [.Str("sql", statement)])
+    error
+}

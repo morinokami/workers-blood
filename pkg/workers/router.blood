@@ -1,0 +1,154 @@
+namespace workers
+
+/// The routes of a Worker, for one request. `workers.router` starts one.
+pub struct Router {
+    priv method: Method
+    /// The path, split at its slashes and then decoded. What comes before the first slash is in it too.
+    priv segments: Vec<str>
+    priv answer: Option<Response> = .None
+    /// The methods of the routes that match the path.
+    priv allowed: Vec<str> = []
+}
+
+/// The parts of the path that the pattern of a route has a name for.
+@derive(Eq, Show)
+pub struct Router.Path { priv params: Vec<(str, str)> }
+
+/// Finds the code that answers a request, by its method and its path. The first route that matches answers, and the
+/// ones after it do nothing:
+///
+///     fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+///         let r = workers.router(req)
+///         r.get("/") { _ => .text("hello\n") }
+///         r.get("/notes/:id") { path => show(path.get("id"))? }?
+///         r.get("/files/*path") { path => send_file(path.get("path"))? }?
+///         r.any("/admin/*") { _ => admin(req)? }?
+///         r.finish()
+///     }
+///
+/// A route fails with what its handler fails with. So a handler that can fail takes two `?`, one inside for what it
+/// calls and one after the route. A handler that can't fail takes none.
+///
+/// A pattern is plain text. It is compared with the path from one slash to the next, after each of these segments was
+/// percent-decoded by itself:
+///
+/// - `:id` matches one segment that isn't empty. A slash that came encoded is part of the segment.
+/// - `*path` at the end matches everything that is left, if there is something: `/files/a/b`, but not `/files/`.
+/// - `*` without a name also matches when nothing is left: `/admin/users`, `/admin/` and `/admin`.
+/// - Anything else only matches itself. `/notes/` and `/Notes` are other paths than `/notes`. A `{` is a mistake and
+///   stops the program, because Blood's package `http` writes `{id}` for `:id`.
+///
+/// Routes that have something in common can move to a function with a router of its own, like `admin` here. Its
+/// patterns are whole paths too, such as `/admin/users`. That is also the place for a check that only these routes
+/// need: between two routes, it would run for requests that already have their answer.
+pub fn router(req: Request) -> Router {
+    let path = req.path().to_owned()
+    Router { method: req.method.clone(), segments: [decoded(segment) for segment in std.text.split(path, "/")] }
+}
+
+/// Answers GET requests, and HEAD requests too. Those get the same status and headers, and no body.
+pub fn Router.get(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    if r.take([.Get, .Head], pattern) is .Some(path) { r.answer = .Some(handler(path)?) }
+}
+
+pub fn Router.post(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    r.on(.Post, pattern, handler)?
+}
+
+pub fn Router.put(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    r.on(.Put, pattern, handler)?
+}
+
+pub fn Router.patch(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    r.on(.Patch, pattern, handler)?
+}
+
+pub fn Router.delete(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    r.on(.Delete, pattern, handler)?
+}
+
+/// Answers requests with `method`, which is for the ones that have no function here: `.Options`, or `.Other("PURGE")`.
+pub fn Router.on(mut r: Router, method: Method, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    if r.take([method.clone()], pattern) is .Some(path) { r.answer = .Some(handler(path)?) }
+}
+
+/// Answers requests with any method.
+pub fn Router.any(mut r: Router, pattern: str, handler: Router.Path -> Response fails E) fails { E } {
+    if r.match_path(pattern) is .Some(path) { r.answer = .Some(handler(path)?) }
+}
+
+/// The answer of the route that matched. When there was none, that is status 404, or 405 with an `Allow` header if the
+/// path has routes for other methods.
+pub fn Router.finish(move r: Router) -> Response {
+    if r.answer is .Some(answer) { return answer }
+    if r.allowed.is_empty() { return Response.text("not found\n", status: 404) }
+    Response.text("method not allowed\n", status: 405).with_header("allow", std.text.join(r.allowed, ", "))
+}
+
+/// What `:name` or `*name` stands for, decoded. A name that the pattern doesn't have is a mistake in the program, and
+/// stops it.
+///
+/// The client chose this text. It is never empty, but anything else can be in it: `../` when the path had `..%2F`, for
+/// example.
+pub fn Router.Path.get(p: Router.Path, name: str) -> str requires p.contains(name) {
+    for param in p.params {
+        if param.0 == name { return param.1.clone() }
+    }
+    ""
+}
+
+pub fn Router.Path.contains(p: Router.Path, name: str) -> bool {
+    for param in p.params {
+        if param.0 == name { return true }
+    }
+    false
+}
+
+/// The path for a route that takes `methods`, when the request is for it.
+priv fn Router.take(mut r: Router, methods: [Method], pattern: str) -> Option<Router.Path> {
+    let path = r.match_path(pattern)
+    if path is .None || methods.any({ method => method == r.method }) { return path }
+    for method in methods {
+        let name = method.name().to_owned()
+        if !r.allowed.contains(name) { r.allowed.push(name) }
+    }
+    .None
+}
+
+/// The path, when it matches `pattern` and no route has answered yet.
+priv fn Router.match_path(r: Router, pattern: str) -> Option<Router.Path> {
+    if r.answer is .Some(_) { return .None }
+    // No path would match a pattern without this slash, and nobody would hear why.
+    assert pattern.starts_with("/")
+    // A name is `:id` here, and not `{id}` as in Blood's package `http`. That would only match itself.
+    assert !pattern.contains("{")
+    let params: Vec<(str, str)> = []
+    let parts = std.text.split_views(pattern, "/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.starts_with("*") {
+            // It would match whatever comes after it, and not only what the pattern says.
+            assert i + 1 == parts.len()
+            if part == "*" { return .Some(Router.Path { params }) }
+            let rest = std.text.join(r.segments[i..].to_vec(), "/")
+            if rest.is_empty() { return .None }
+            params.push((copy_of(part[1..]), rest))
+            return .Some(Router.Path { params })
+        }
+        if i == r.segments.len() { return .None }
+        if part.starts_with(":") {
+            if r.segments[i].is_empty() { return .None }
+            params.push((copy_of(part[1..]), r.segments[i].clone()))
+        } else if part != r.segments[i] {
+            return .None
+        }
+    }
+    if parts.len() == r.segments.len() { .Some(Router.Path { params }) } else { .None }
+}
+
+/// Text without its percent-encoding, the way browsers read it: a stray `%` stays as it is.
+priv fn decoded(text: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, text)
+    out
+}

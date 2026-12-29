@@ -1,0 +1,7 @@
+Package {
+    name: "router_example"
+    entry: "router_example.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

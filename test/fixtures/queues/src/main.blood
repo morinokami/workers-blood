@@ -1,0 +1,89 @@
+/// A Worker that sends messages to itself, for `test/workerd/queues.test.js`.
+namespace queues_fixture
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const SELF: workers.Fetcher = workers.service_binding("SELF")
+
+@derive(std.Json, Eq, Show)
+struct Order { id: str, total: i64 }
+
+/// The arguments are the name of the binding, a list of texts, and how many seconds they have to wait.
+fn send(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
+    let queue = workers.queue(call.arg<str>(0)?)
+    let texts: Vec<str> = call.arg(1)?
+    let seconds: Option<i64> = call.arg(2)?
+    queue.send_batch(
+        [.Text(text.clone()) for text in texts],
+        delay: if seconds is .Some(n) { .Some(std.time.seconds(n)) } else { .None },
+    )?
+}
+
+/// The argument is the name of the binding.
+fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
+    let queue = workers.queue(call.arg<str>(0)?)
+    let raw: Vec<u8> = [0x68, 0xff]
+    let nothing: Option<str> = .None
+    queue.send("héllo")?
+    queue.send_json(Order { id: "a", total: 9_007_199_254_740_993 })?
+    queue.send_bytes(raw)?
+    queue.send_batch([.Text(""), .json(Order { id: "b", total: 1 }), .Bytes([0x68, 0x69]), .json(nothing)])?
+}
+
+/// Does what the message says.
+fn work(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
+    let todo = message.text()
+    for step in todo.split(", ") {
+        match step {
+            "ack" => message.ack()
+            "retry" => message.retry(delay: .Some(std.time.millis(1500)))
+            "fail" => fail workers.Error { message: "as told" }
+            "fail once" => if message.attempts == 1 { fail workers.Error { message: "once" } }
+            "trap" => assert message.id == ""
+            "ask" => { let _ = SELF.fetch(.get("https://queues/"), timeout: .Some(std.time.seconds(5)))? }
+            _ => {}
+        }
+    }
+}
+
+/// The name of the queue says how to go about its messages. Only `jobs` is one from the configuration.
+fn consume(batch: workers.Queue.Batch) needs { workers.Live } fails { workers.Error } {
+    std.Log.info("got ${[message.id.clone() for message in batch.messages]}")
+    match batch.queue {
+        "jobs" => batch.each { message => try {
+            work(message)?
+            NOTES.put("got ${message.text()}", "$message")?
+        } }
+        "each" => batch.each { message => try work(message) }
+        "orders" => batch.each { message => try {
+            let order: Order = message.json()?
+            NOTES.put("got order ${message.id}", "$order")?
+        } }
+        "one after another" => for message in batch.messages { work(message)? }
+        "all" => {
+            work(batch.messages[0])?
+            if batch.messages[1].text() == "ok" { batch.ack_all() }
+            batch.retry_all(delay: .Some(std.time.seconds(5)))
+            work(batch.messages[2])?
+        }
+        "the first again" => {
+            let first = workers.Queue.Message { id: "1", body: .Text("trap") }
+            workers.Queue.Batch { queue: "", messages: [first] }.each { message => try work(message) }
+        }
+        "traps after each" => {
+            workers.Queue.Batch { queue: "", messages: [batch.messages[0].clone()] }.each { message => try work(message) }
+            assert batch.queue == ""
+        }
+        "someone else's" => workers.Queue.Message { id: "nobody", body: .Text("") }.ack()
+        _ => NOTES.put("got something", "${[message.body.clone() for message in batch.messages]}")?
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_queue { batch => try consume(batch) }
+        workers.on_fetch { _ => workers.Response.text("here") }
+        workers.on_command("send") { call => try send(call) }
+        workers.on_command("sendEveryKind") { call => try send_every_kind(call) }
+        workers.on_command("ackNothing") { _ => workers.Queue.Message { id: "1", body: .Text("") }.ack() }
+    }
+}

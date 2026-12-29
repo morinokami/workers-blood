@@ -1,0 +1,104 @@
+namespace workers.cache_tests
+
+const PAGES: workers.Cache = workers.cache("pages")
+
+fn page(text: str) -> workers.Response { workers.Response.text(text).with_header("cache-control", "max-age=60") }
+
+fn request(method: workers.Method) -> workers.Request { workers.Request.new(method, "https://x/a") }
+
+// A request can be a part of something else, and what comes back can still be returned.
+
+fn cache_of(req: workers.Request) -> workers.Cache { workers.cache(req.path()) }
+
+fn first_stored(requests: [workers.Request]) -> Option<workers.Response> needs { workers.Caches } fails { workers.Error } {
+    workers.cache(requests[0].path()).get(requests[0])?
+}
+
+fn answer_first(requests: [workers.Request]) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
+    workers.cache(requests[0].path()).respond(requests[0]) { page(requests[0].path()) }?
+}
+
+test "keeps text that belongs to a request" {
+    provide { workers.Memory } {
+        let requests = [request(.Get)]
+        assert cache_of(requests[0]) == workers.cache("/a")
+        assert answer_first(requests)? == page("/a")
+        assert first_stored(requests)? == .Some(page("/a"))
+    }
+}
+
+test "keeps a response for each URL, in each cache" {
+    provide { workers.Memory } {
+        let req = request(.Get)
+        assert PAGES.get(req)? is .None
+        PAGES.put(req, page("one"))?
+        assert PAGES.get(req)? == .Some(page("one"))
+        PAGES.put(req, page("two"))?
+        assert PAGES.get(req)? == .Some(page("two"))
+        assert PAGES.get(.get("https://x/a?b"))? is .None
+        assert workers.cache().get(req)? is .None
+        assert !workers.cache().delete(req)?
+        assert PAGES.delete(req)?
+        assert !PAGES.delete(req)?
+        assert PAGES.get(req)? is .None
+    }
+}
+
+test "stores only what answers a GET as a whole" {
+    provide { workers.Memory } {
+        PAGES.put(request(.Get), page("one"))?
+        assert PAGES.get(request(.Head))? is .None
+        assert !PAGES.delete(request(.Head))?
+        let refused = [
+            (request(.Post), page("")),
+            (request(.Get), page("").with_status(206)),
+            (request(.Get), page("").with_header("vary", "*")),
+        ]
+        let complaints: Vec<str> = []
+        for (req, response) in refused { if (try PAGES.put(req, response)) is .Err(e) { complaints.push("$e") } }
+        assert complaints == [
+            "TypeError: Cannot cache response to non-GET request.",
+            "TypeError: Cannot cache response to a range request (206 Partial Content).",
+            "TypeError: Cannot cache response with 'Vary: *' header.",
+        ]
+        assert PAGES.get(request(.Get))? == .Some(page("one"))
+    }
+}
+
+test "makes a page once" {
+    provide { workers.Memory } {
+        let made = 0i64
+        for _ in 0..2 {
+            let response = PAGES.respond(request(.Get)) {
+                made += 1
+                page("page $made")
+            }?
+            assert response == page("page 1")
+        }
+        assert made == 1
+    }
+}
+
+test "leaves everything but a GET to the handler" {
+    provide { workers.Memory } {
+        PAGES.put(request(.Get), page("stored"))?
+        for method in [workers.Method.Head, .Post, .Delete] {
+            assert PAGES.respond(request(method)) { page("made") }? == page("made")
+        }
+        assert PAGES.get(request(.Get))? == .Some(page("stored"))
+    }
+}
+
+test "stores neither a failure nor what answers only one client" {
+    provide { workers.Memory } {
+        let failure = workers.Error { status: 503, message: "come back later" }
+        assert (try PAGES.respond(request(.Get)) { fail failure.clone() }) == .Err(failure)
+        for status in [206u16, 304, 412, 416] {
+            assert PAGES.respond(request(.Get)) { page("").with_status(status) }?.status == status
+        }
+        assert PAGES.respond(request(.Get)) { page("one").with_header("vary", "*") }?.body == .Text("one")
+        // The client has this one already, and nobody has its body any more.
+        assert (try PAGES.respond(request(.Get)) { workers.Response { body: .Sent } }) is .Err(_)
+        assert PAGES.get(request(.Get))? is .None
+    }
+}

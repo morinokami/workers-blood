@@ -1,0 +1,48 @@
+/// SQL on D1 and in a Durable Object, for `test/workerd/sql.test.js`.
+namespace sql_fixture
+
+const BANKS: workers.DurableObject.Namespace = workers.durable_objects("BANKS")
+const WITHOUT_SQL: workers.DurableObject.Namespace = workers.durable_objects("WITHOUT_SQL")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let name = req.query("name") ?? ""
+    match req.path() {
+        "/d1" => provide { workers.sql.D1(req.query("binding") ?? "DB") } { in_database(req)? }
+        "/no-object" => provide { workers.sql.Storage } { in_database(req)? }
+        "/without-sql" => WITHOUT_SQL.get_by_name(name).fetch(req)?
+        _ => BANKS.get_by_name(name).fetch(req)?
+    }
+}
+
+fn in_database(req: workers.Request) -> workers.Response needs { sql.Db, workers.Live } fails { workers.Error } {
+    let text = try {
+        match req.query("do") ?? "" {
+            "money" => money()?
+            "move" | "trap" => move_slowly(req)?
+            "trap-in-sql" | "trap-around-sql" => { trap_in_two(req.query("do") == .Some("trap-in-sql"))?; "fine" }
+            "forget" => forget()?
+            name => { check(name)?; "fine" }
+        }
+    } catch { e => fail failed(e) }
+    workers.Response.text(text)
+}
+
+fn failed(e: sql.Error) -> workers.Error { workers.Error { message: "the database failed: $e" } }
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+
+        workers.define_durable_object("Bank") { bank =>
+            provide { workers.sql.Storage } {
+                bank.on_start() { try migrate() }
+                bank.on_command("transfer") { call => try transfer_as_asked(call) }
+                bank.on_fetch { req => try in_database(req) }
+            }
+        }
+
+        workers.define_durable_object("WithoutSql") { object =>
+            provide { workers.sql.Storage } { object.on_fetch { req => try in_database(req) } }
+        }
+    }
+}

@@ -1,0 +1,61 @@
+{
+  "name": "workers-blood",
+  "version": "0.1.0",
+  "description": "Write Cloudflare Workers in Blood",
+  "keywords": [
+    "blood",
+    "cloudflare",
+    "cloudflare-workers",
+    "wasm",
+    "webassembly",
+    "workers"
+  ],
+  "homepage": "https://github.com/morinokami/workers-blood#readme",
+  "bugs": "https://github.com/morinokami/workers-blood/issues",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/morinokami/workers-blood.git"
+  },
+  "bin": {
+    "workers-blood": "src/cli/index.js"
+  },
+  "files": [
+    "src",
+    "pkg",
+    "!pkg/**/*_tests.blood",
+    "templates"
+  ],
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "check": "vp check && blood check",
+    "test": "pnpm test:blood && pnpm test:js",
+    "test:blood": "blood test",
+    "test:js": "vp test"
+  },
+  "devDependencies": {
+    "@cloudflare/config": "1.3.1",
+    "@cloudflare/test-server": "0.3.2",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@types/node": "24.19.5",
+    "cf": "1.4.0",
+    "typescript": "7.1.2",
+    "vite-plus": "catalog:",
+    "wrangler": "4.177.0"
+  },
+  "peerDependencies": {
+    "wrangler": "^4.125.0"
+  },
+  "peerDependenciesMeta": {
+    "wrangler": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.31.0"
+}

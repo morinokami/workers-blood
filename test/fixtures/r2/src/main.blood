@@ -1,0 +1,77 @@
+/// The Worker that `test/workerd/r2.test.js` talks to.
+namespace r2_fixture
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let path = req.path()
+    if path.starts_with("/files/") {
+        let key = path[7..]
+        if req.method != .Put { return FILES.respond(req, key)? }
+        FILES.put(key, req.body)?
+        return .empty(201)
+    }
+    if path.starts_with("/uploads/") { return upload(req, path[9..])? }
+    match path {
+        "/contract/stores" => contract.stores()?
+        "/contract/ranges" => contract.ranges()?
+        "/contract/limits" => contract.limits()?
+        "/contract/conditions" => contract.conditions()?
+        "/contract/lists" => contract.lists()?
+        "/contract/uploads" => contract.uploads()?
+        "/contract/responds" => contract.responds()?
+        "/missing" => workers.r2("MISSING").delete("a")?
+        "/passed-on" => return workers.service_binding("SELF").fetch(.get("https://self/files/a.gz"))?
+        "/from-kv" => FILES.put("from-kv", NOTES.get_body("note")? ?? .Empty)?
+        "/tee" => {
+            let (one, other) = req.body.tee()?
+            FILES.put("one", one)?
+            FILES.put("other", other)?
+        }
+        // Answers with a file of another Worker, and keeps a copy of it.
+        "/mirror" => {
+            let file = workers.service_binding("SELF").fetch(.get("https://self/files/file"))?
+            let (one, other) = file.body.tee()?
+            let answer = workers.send(workers.Response { body: one, ..file })?
+            FILES.put("copy", other)?
+            return answer
+        }
+        // Answers with an object, and stores it somewhere else at the same time.
+        "/copy" => {
+            let response = FILES.respond(req, "a.gz")?
+            let (one, other) = response.body.tee()?
+            FILES.put("copy.gz", one, content_encoding: .Some("gzip"))?
+            return workers.Response { body: other, ..response }
+        }
+        "/delete-all" => {
+            let keys = [object.key.clone() for object in FILES.list()?.objects]
+            for i in 0..2000 { keys.push("missing $i") }
+            FILES.delete_many(keys)?
+        }
+        _ => return .empty(404)
+    }
+    workers.Response.text("done")
+}
+
+/// Takes a large file in parts, each in a request of its own.
+fn upload(req: workers.Request, key: str) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let .Some(upload_id) = req.query("uploadId") else {
+        return .text(FILES.create_multipart_upload(key, content_type: .Some("video/mp4"))?.upload_id)
+    }
+    let upload = FILES.resume_multipart_upload(key, upload_id)
+    if req.query("partNumber") is .Some(text) {
+        let part_number = std.text.parse_u64(text) catch {
+            _ => fail workers.Error { status: 400, message: "$text is no number" }
+        }
+        return .json(upload.upload_part(part_number, req.body)?)
+    }
+    let file = upload.complete(req.json<Vec<workers.R2.UploadedPart>>()?)?
+    workers.Response.text("${file.key} has ${file.size} bytes")
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}

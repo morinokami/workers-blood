@@ -1,0 +1,81 @@
+/// The code in `docs/email.md`.
+namespace docs_fixture.email
+
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+
+fn send_invoice(to: str, pdf: Vec<u8>) needs { workers.Email } fails { workers.Error } {
+    let _ = MAIL.send(
+        from: .{ email: "shop@example.com", name: .Some("The shop") },
+        to: [.new(to)],
+        subject: "Your order",
+        text: .Some("It is on its way. You find the invoice attached."),
+        attachments: [.{ filename: "invoice.pdf", type: "application/pdf", content: pdf.clone() }],
+    )?
+}
+
+/// Sends every reader a mail of their own, and returns those who can't be reached any more.
+fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
+    let lost: Vec<str> = []
+    for reader in readers {
+        let sent = try MAIL.send(from: .new("news@example.com"), to: [.new(reader)], subject: "News", html: .Some("$news"))
+        match sent {
+            .Ok(_) => {}
+            // An earlier mail came back, so Cloudflare sends this address no more of them.
+            .Err(workers.Error { name: "E_RECIPIENT_SUPPRESSED", .. }) => lost.push(reader.clone())
+            .Err(e) => fail e
+        }
+    }
+    lost
+}
+
+fn receive(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    match message.to {
+        "office@example.com" => message.forward("ada@example.com")?
+        "help@example.com" => open_ticket(message)?
+        _ => message.reject("there is nobody here")
+    }
+}
+
+/// Hands the whole mail to another server. When this fails, the mail comes again later.
+fn open_ticket(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    let response = workers.fetch(.post("https://tickets.example.com/", message.raw.clone()))?
+    if !response.is_ok() { fail workers.Error { message: "the ticket server answered ${response.status}" } }
+    // Some mail can't be answered, such as an automatic answer. It has arrived all the same.
+    let reply = try message.reply(from: .new(message.to), subject: "We have your mail", text: .Some("You hear from us soon."))
+    if reply is .Err(e) { std.Log.info("no reply", [.Str("why", e.message)]) }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_email { message => try receive(message) }
+    }
+}
+
+/// Opens a ticket for every mail.
+layer Tickets: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        assert request.body == .Text("Subject: Help\r\n\r\nIt is broken.")
+        workers.Response.empty(201)
+    }
+}
+
+test "sends invoices and news" {
+    provide { workers.Memory } {
+        send_invoice("ada@example.com", [1, 2])?
+        assert publish("<h1>News</h1>", ["ada@example.com", "grace@example.com"])?.is_empty()
+        let mails = workers.Email.Memory.sent(MAIL)
+        assert mails[0].attachments[0].filename == "invoice.pdf"
+        assert [mail.to[0].email.clone() for mail in mails[1..]] == ["ada@example.com", "grace@example.com"]
+    }
+}
+
+test "opens a ticket for the help desk" {
+    provide { workers.Memory } {
+        provide { Tickets } {
+            receive(.{ from: "ada@example.com", to: "help@example.com", raw: .Text("Subject: Help\r\n\r\nIt is broken.") })?
+            assert workers.Email.Memory.replied()[0].subject == "We have your mail"
+            receive(.{ from: "ada@example.com", to: "ceo@example.com" })?
+            assert workers.Email.Memory.rejected() == ["there is nobody here"]
+        }
+    }
+}

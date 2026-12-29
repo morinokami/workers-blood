@@ -1,0 +1,201 @@
+namespace workers.requests_tests
+
+test "finds the path and the query of a URL" {
+    let cases = [
+        ("https://example.com/notes/1?page=2&tag=new%20year#top", "/notes/1", "page=2&tag=new%20year")
+        ("https://example.com/a%2Fb", "/a%2Fb", "")
+        ("https://example.com", "/", "")
+        ("https://example.com?q=/x", "/", "q=/x")
+        ("https://example.com#/x?y", "/", "")
+        ("/notes?q=1", "/notes", "q=1")
+        ("/go/https://example.com/?a=b", "/go/https://example.com/", "a=b")
+        ("", "/", "")
+    ]
+    for (url, path, query) in cases {
+        let req = workers.Request.get(url)
+        assert req.path() == path
+        assert req.query_string() == query
+    }
+}
+
+test "decodes query parameters the way browsers do" {
+    let req = workers.Request.get("https://x/?a=1&b=two+words&c=%E3%81%82&a=2&&empty=&bare&=nameless&bad=%zz%")
+    assert req.query("a") == .Some("1")
+    assert req.query("b") == .Some("two words")
+    assert req.query("c") == .Some("あ")
+    assert req.query("empty") == .Some("")
+    assert req.query("bare") == .Some("")
+    assert req.query("bad") == .Some("%zz%")
+    assert req.query("A") == .None
+    assert req.query_pairs().len() == 8
+}
+
+test "looks headers up in any case, and keeps repeated ones apart" {
+    let h = workers.Headers.from_pairs([("Set-Cookie", "a=1"), ("X-One", "1"), ("set-cookie", "b=2")])
+    assert h.get("SET-COOKIE") == .Some("a=1")
+    assert h.get_all("set-cookie") == ["a=1", "b=2"]
+    h.set("x-one", "2")
+    assert h.entries() == [("set-cookie", "a=1"), ("set-cookie", "b=2"), ("x-one", "2")]
+    h.remove("Set-Cookie")
+    assert (h.len(), h.contains("set-cookie"), h.contains("x-one")) == (1, false, true)
+}
+
+test "spells methods the way they came" {
+    for name in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND", "get"] {
+        assert workers.Method.from_name(name).name() == name
+    }
+    assert workers.Method.from_name("get") == .Other("get")
+}
+
+test "makes a request for each method, and reads its body" {
+    provide { workers.Memory } {
+        let requests = [
+            workers.Request.get("/a"), .post("/a", .Text("é")), .put("/a", .Bytes([0xFF])), .patch("/a"), .delete("/a")
+        ]
+        assert ["${request.method} ${request.url}" for request in requests] == ["GET /a", "POST /a", "PUT /a", "PATCH /a", "DELETE /a"]
+        assert [request.text()? for request in requests] == ["", "é", "\u{FFFD}", "", ""]
+        assert [request.bytes()? for request in requests] == [[], [0xC3, 0xA9], [0xFF], [], []]
+    }
+}
+
+@derive(std.Json, Eq, Show)
+struct Point { x: i64, y: i64 }
+
+fn refusal(json: str) -> workers.Error needs { workers.Streams } {
+    match try workers.Request.post("/", .Text(json.clone())).json<Point>() {
+        .Ok(point) => workers.Error { message: "took $point" }
+        .Err(e) => e.clone()
+    }
+}
+
+test "answers 400 to JSON that doesn't fit" {
+    provide { workers.Memory } {
+        assert workers.Request.get("/").with_json(Point { x: 1, y: 2 }).json<Point>()? == Point { x: 1, y: 2 }
+        for json in ["", "{", r#"{"x":1}"#, r#"{"x":1,"y":"2"}"#, "[]", "null"] {
+            let e = refusal(json)
+            assert (e.name, e.status) == ("BadJson", 400)
+            assert e.message.starts_with("the body isn't the expected JSON: ")
+        }
+        assert workers.Body.json<Point>(.Text(r#"{"y":2,"x":1,"z":3}"#))? == Point { x: 1, y: 2 }
+        // Nobody knows whose mistake this is. It can be the answer of another server.
+        match try workers.Body.json<str>(.Bytes([0x22, 0xFF, 0x22])) {
+            .Ok(_) => assert false
+            .Err(e) => assert (e.message, e.status) == ("the body isn't UTF-8", 500)
+        }
+    }
+}
+
+/// Whatever is made of a view is there to stay, for each function that keeps some text.
+fn keeps(req: workers.Request) -> (workers.Request, workers.Response, workers.Fetcher, workers.Method) {
+    let headers = workers.Headers.new()
+    headers.append("x-path", req.path())
+    (
+        workers.Request.get(req.path()).with_header("x-query", req.query_string()),
+        workers.Response.redirect(req.path()).with_added_header(req.query_string(), req.query_string()),
+        workers.durable_objects(req.path()).get_by_name(req.query_string()),
+        workers.Method.from_name(req.path()),
+    )
+}
+
+fn answers(req: workers.Request) -> [workers.Response; 3] {
+    [.text(req.path()), .html(req.path()), .json(req.path().to_owned())]
+}
+
+fn leads(req: workers.Request) -> [workers.Fetcher; 3] {
+    let objects = workers.durable_objects("O")
+    [workers.service_binding(req.path()), objects.get_by_id(req.path()), objects.get_by_name(req.path())]
+}
+
+fn asks(req: workers.Request) -> workers.Request { .get(req.path()) }
+
+fn stores(req: workers.Request) -> workers.Kv.Namespace { workers.kv(req.path()) }
+
+fn passes(req: workers.Request) -> workers.Js.Value { .text(req.path()) }
+
+test "keeps text that belongs to a request" {
+    let (request, response, _, method) = keeps(.get("https://x/a?b"))
+    assert request.url == "/a"
+    assert request.header("x-query") == .Some("b")
+    assert (response.header("location"), response.header("b")) == (.Some("/a"), .Some("b"))
+    assert method == .Other("/a")
+    assert answers(.get("https://x/a"))[0].body == .Text("/a")
+    assert leads(.get("https://x/a"))[0] == .Binding("/a")
+    assert asks(.get("https://x/a")).url == "/a"
+    assert stores(.get("https://x/a")) == workers.kv("/a")
+    assert passes(.get("https://x/a")) == .Text("/a")
+}
+
+test "gives a test the whole response, however it was sent" {
+    provide { workers.Memory } {
+        let streamed = workers.stream(.html("")) { out =>
+            out.write("<p>")?
+            out.write_bytes([0xE3, 0x81])?
+            out.write_bytes([0x82])?
+        }?
+        assert streamed.header("content-type") == .Some("text/html;charset=UTF-8")
+        assert streamed.body == .Text("<p>あ")
+        assert workers.send(.text("early"))?.body == .Text("early")
+        let raw: Vec<u8> = [0, 255]
+        assert workers.stream(.empty(200)) { out => out.write_bytes(raw)? }?.body == .Bytes(raw)
+    }
+}
+
+fn announce(length: u64, bytes: [u8]) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+    workers.stream(.empty(200), length: .Some(length)) { out => out.write_bytes(bytes)? }?
+}
+
+test "notices that a body doesn't have the length that it was to have" {
+    provide { workers.Memory } {
+        for bytes in ["", "12345", "あ"] {
+            let length = "${bytes.len()}"
+            assert announce(bytes.len(), bytes)?.header("content-length") == .Some(length)
+        }
+        for length in [4u64, 6] {
+            let message = "the body was to have $length bytes, but it has 5"
+            assert (try announce(length, "12345")) == .Err(workers.Error { name: "TypeError", message })
+        }
+    }
+}
+
+test "passes the failure on when a stream breaks off" {
+    provide { workers.Memory } {
+        let outcome: Result<workers.Response, workers.Error> = try workers.stream(.text("")) { out =>
+            out.write("one")?
+            fail workers.Error { message: "enough" }
+        }
+        assert outcome == .Err(workers.Error { message: "enough" })
+    }
+}
+
+test "reads bodies whole or in pieces" {
+    provide { workers.Memory } {
+        let text: workers.Body = .Text("héllo")
+        assert (text.text()?, text.bytes()?.len()) == ("héllo", 6)
+        let pieces: Vec<u8> = []
+        text.each_chunk { chunk => pieces.push_bytes(chunk) }?
+        assert std.text.from_utf8_lossy(pieces) == "héllo"
+        let (one, other) = text.tee()?
+        assert one == other
+        assert workers.Body.text(.Bytes([0x68, 0xFF]))? == "h\u{FFFD}"
+        assert (workers.Body.text(.Empty)?, workers.Body.bytes(.Empty)?) == ("", [])
+    }
+}
+
+test "neither reads nor stores a body that went out" {
+    provide { workers.Memory } {
+        let body = workers.Body.Sent
+        let results = [
+            try { let _ = body.text()? },
+            try { let _ = body.bytes()? },
+            try { let _ = body.json<bool>()? },
+            try body.each_chunk { _ => () },
+            try workers.kv("NOTES").put_body("a", body),
+            try { let _ = workers.r2("FILES").put("a", body)? },
+            try { let _ = workers.r2("FILES").create_multipart_upload("a")?.upload_part(1, body)? },
+            try workers.cache().put(.get("https://example.com/"), workers.Response { body }),
+        ]
+        for result in results {
+            assert result == .Err(workers.Error { message: "the body went out already: `body.tee()` makes two of one" })
+        }
+    }
+}

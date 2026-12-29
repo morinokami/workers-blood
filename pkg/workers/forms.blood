@@ -1,0 +1,85 @@
+namespace workers
+
+/// The fields of an HTML form, in order. A name can have several values, as with a `<select multiple>`.
+@derive(Eq, Show)
+pub struct Form { priv fields: Vec<(str, str)> = [] }
+
+pub fn Form.new() -> Form { Form {} }
+
+pub fn Form.from_pairs(pairs: [(str, str)]) -> Form { Form { fields: std.slice.to_vec(pairs) } }
+
+pub fn Form.len(f: Form) -> u64 { f.fields.len() }
+
+pub fn Form.is_empty(f: Form) -> bool { f.fields.is_empty() }
+
+/// Every name and value.
+pub fn Form.entries(f: Form) -> [(str, str)] { f.fields.view_of() }
+
+/// Whether the form has a field `name`. A checkbox that isn't checked has none.
+pub fn Form.contains(f: Form, name: str) -> bool { f.get(name) is .Some(_) }
+
+/// The first value of the field `name`.
+pub fn Form.get(f: Form, name: str) -> Option<str> {
+    for field in f.fields {
+        if field.0 == name { return .Some(field.1.clone()) }
+    }
+    .None
+}
+
+/// Every value of the field `name`.
+pub fn Form.get_all(f: Form, name: str) -> Vec<str> { [field.1.clone() for field in f.fields if field.0 == name] }
+
+/// Adds a field, next to the ones that have the same name.
+pub fn Form.append(mut f: Form, name: str, value: str) { f.fields.push((copy_of(name), copy_of(value))) }
+
+/// The type of a form without files, and of the `URLSearchParams` in JavaScript.
+priv const FORM: str = "application/x-www-form-urlencoded"
+
+/// The form that a page sent with `method="post"`. A request with another type fails with status 415. That is also what
+/// a form with files has, `multipart/form-data`, which JavaScript can read: see `Js.request`.
+pub fn Request.form(r: Request) -> Form needs { Streams } fails { Error } {
+    let type = r.header("content-type") ?? FORM
+    let end = std.text.find_byte_from(type, 0, { b => b == ';' }) ?? type.len()
+    if !std.text.eq_ignore_ascii_case(std.text.trim_view(type[..end]), FORM) {
+        fail Error { status: 415, message: "the form has to come as $FORM, and not as ${type[..end]}" }
+    }
+    Form { fields: form_pairs(r.body.text()?) }
+}
+
+/// Puts `form` in the body, the way a page sends it.
+pub fn Request.with_form(move r: Request, form: Form) -> Request {
+    let text = ""
+    for field in form.fields {
+        if !text.is_empty() { text.push("&") }
+        std.url.push_query(mut text, field.0, field.1)
+    }
+    r.headers.set("content-type", FORM)
+    r.body = .Text(text)
+    r
+}
+
+priv fn form_pairs(text: str) -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    let at: u64 = 0
+    while next_field(text, mut at) is .Some(pair) { pairs.push(pair) }
+    pairs
+}
+
+/// The `key=value` field at `at`, decoded the way browsers do: a stray `%` stays as it is.
+priv fn next_field(text: str, mut at: u64) -> Option<(str, str)> {
+    while at < text.len() {
+        let start = at
+        let end = std.text.find_byte_from(text, start, { b => b == '&' }) ?? text.len()
+        at = end + 1
+        if end == start { continue }
+        let equals = std.text.find_byte_from(text[start..end], 0, { b => b == '=' }) ?? end - start
+        let key = ""
+        std.enc.push_percent_decode_form_lossy(mut key, text[start..start + equals])
+        let value = ""
+        if start + equals < end {
+            std.enc.push_percent_decode_form_lossy(mut value, text[start + equals + 1..end])
+        }
+        return .Some((key, value))
+    }
+    .None
+}

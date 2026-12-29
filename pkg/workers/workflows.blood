@@ -1,0 +1,531 @@
+namespace workers
+
+/// Cloudflare Workflows: functions that can go on for weeks, because Cloudflare keeps what each of their steps
+/// returned. Go through a `Workflow`, a `Workflow.Instance` or a `Workflow.Run` rather than calling these directly.
+///
+/// Parameters, payloads, results and outputs are JSON here.
+pub shareable service Workflows {
+    /// Returns the ID of the instance.
+    fn create(binding: str, params: str, options: Workflow.CreateOptions) -> str fails { Error }
+    fn status(binding: str, id: str) -> Workflow.Instance.Status fails { Error }
+    fn control(binding: str, id: str, action: Workflow.Instance.Action) fails { Error }
+    fn send_event(binding: str, id: str, type: str, payload: str) fails { Error }
+
+    // What an instance does while it runs. `run` is its ID.
+
+    /// Calls `work` until it works out or there are no retries left. A failure of `work` is only its text.
+    fn step(run: str, name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error }
+    fn sleep(run: str, name: str, duration: std.time.Duration) fails { Error }
+    fn sleep_until(run: str, name: str, at: std.time.Timestamp) fails { Error }
+    fn wait_for_event(run: str, name: str, options: Workflow.EventOptions) -> str fails { Error }
+    fn set_output(run: str, output: str) fails { Error }
+}
+
+/// Defines the workflow `name`, which `workers.workflow` finds by this name. The Worker's configuration has to name it
+/// too: `exports: { Signup: exports.workflow({ name: "signups" }) }`.
+///
+///     fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+///         let email: str = run.params()?
+///         run.command("invite") { try invite(email) }?
+///         run.sleep("a week", std.time.seconds(604_800))?
+///         run.command("remind") { try remind(email) }?
+///     }
+///
+///     workers.define_workflow("Signup") { run => try sign_up(run) }
+///
+/// Cloudflare doesn't keep a function in memory for a week. It runs `handler` again from the beginning, and the steps
+/// that are done return their results without being done again. So everything with an effect belongs in a step, and
+/// so does everything that can come out differently the next time, such as the time and random numbers.
+///
+/// A failure of `handler` ends the instance, and so does a trap. When someone pauses, restarts or terminates the
+/// instance, `handler` ends where it waits, without a failure that it could catch.
+pub fn define_workflow<O: Outcome>(name: str, handler: Workflow.Run -> O) needs { Js } {
+    if !is_class("workflow", name) || !is_event("run", name) { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    finish(handler(Workflow.Run { id: r.text(), timestamp: r.timestamp(), payload: r.text() }))
+}
+
+/// An instance of a workflow while it runs.
+@derive(Eq, Show)
+pub struct Workflow.Run {
+    /// The ID of the instance.
+    pub id: str
+    /// When the instance was created.
+    pub timestamp: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// What the instance was created with, as JSON. See `params`.
+    pub payload: str
+}
+
+/// What the instance was created with, decoded from JSON.
+pub fn Workflow.Run.params<T: std.Json>(run: Workflow.Run) -> T fails { Error } {
+    decode_json<T>("what the workflow was started with", run.payload)?
+}
+
+/// How often to try a step, and for how long. The defaults are Cloudflare's own.
+@derive(Copy)
+pub struct Workflow.StepOptions {
+    /// How many more attempts there are after the first one.
+    pub retries: u64 = 5
+    /// How long to wait before the first retry.
+    pub retry_delay: std.time.Duration = std.time.seconds(10)
+    pub backoff: Workflow.Backoff = .Exponential
+    /// How long each attempt can take. Cloudflare recommends at most 30 minutes.
+    pub timeout: std.time.Duration = std.time.seconds(600)
+}
+
+/// How long to wait before the retries after the first one.
+@derive(Copy, Eq, Show)
+pub enum Workflow.Backoff {
+    /// As long as before the first one.
+    Constant
+    /// Twice as long before the second one, three times as long before the third one.
+    Linear
+    /// Twice as long each time.
+    Exponential
+}
+
+/// Does a step of the workflow, and returns the result of `work`, which Cloudflare keeps. Once there is one, `work`
+/// isn't called again, however often the workflow runs. A step without a result is a `command`.
+///
+///     let receipt: Receipt = run.do("charge", retries: 3) { try charge(order) }?
+///
+/// When `work` fails, it is called again after a while. When the last retry fails too, so does the step. Only the text
+/// of that failure gets through, so let `work` return what the workflow has to decide by.
+///
+/// When `work` takes longer than the timeout, whatever it waits for fails with a `TimeoutError`, to make room for the
+/// next attempt. After the last attempt, the step fails with a `WorkflowTimeoutError`.
+///
+/// - Cloudflare knows a step by its name, which can have 256 characters and has to be the same whenever the workflow
+///   runs. When several steps have the same name, their order counts too.
+/// - The result can have 1 MiB as JSON. Put something larger into KV or R2, and return its key.
+/// - An attempt that failed can have done its work all the same, for example when only the answer got lost. So another
+///   one should do no harm.
+/// - Steps come one after the other. Don't do one inside another.
+/// - Work that can't fail has to say so: `run.do("a token") { Result<str, str>.Ok(new_token()) }?`.
+pub fn Workflow.Run.do<T: std.Json, E: std.Show>(
+    run: Workflow.Run, name: str, options: Workflow.StepOptions = .{}, work: () -> Result<T, E>,
+) -> T needs { Workflows } fails { Error } {
+    let result = Workflows.step(run.id, copy_of(name), options, { =>
+        match work() {
+            .Ok(value) => .Ok(std.json.encode(value))
+            .Err(e) => .Err("$e")
+        }
+    })?
+    decode_json<T>("the result of the step $name", result)?
+}
+
+/// `do` for a step without a result: `run.command("invite") { try invite(email) }?`.
+pub fn Workflow.Run.command<O: Outcome>(
+    run: Workflow.Run, name: str, options: Workflow.StepOptions = .{}, work: () -> O,
+) needs { Workflows } fails { Error } {
+    let _ = Workflows.step(run.id, copy_of(name), options, { =>
+        match work().to_outcome() {
+            .Ok(_) => .Ok("null")
+            .Err(e) => .Err("$e")
+        }
+    })?
+}
+
+/// What a step fails with when there is no point in trying it again.
+///
+///     fail workers.Error.non_retryable("the card was declined")
+pub fn Error.non_retryable(message: str) -> Error { Error { name: NON_RETRYABLE, message: copy_of(message) } }
+
+/// `src/runtime/events/workflow.js` looks for this name at the beginning of a failure's text.
+priv const NON_RETRYABLE: str = "NonRetryableError"
+
+/// Waits, for at most five years. A sleep has a name, as a step has.
+pub fn Workflow.Run.sleep(run: Workflow.Run, name: str, duration: std.time.Duration) needs { Workflows } fails { Error } {
+    Workflows.sleep(run.id, name, duration)?
+}
+
+/// Waits until `at`, which has to be in the future when the workflow first gets here. `cf dev` doesn't remember
+/// that it was, and fails when the workflow runs again after that moment.
+pub fn Workflow.Run.sleep_until(run: Workflow.Run, name: str, at: std.time.Timestamp) needs { Workflows } fails { Error } {
+    Workflows.sleep_until(run.id, name, at)?
+}
+
+pub struct Workflow.EventOptions {
+    /// What `Workflow.Instance.send_event` calls the event.
+    pub type: str
+    /// From a second to five years.
+    pub timeout: std.time.Duration = std.time.seconds(86_400)
+}
+
+/// Waits for an event that `Workflow.Instance.send_event` sends, and returns its payload. An event that came earlier
+/// counts too, and every event only once.
+///
+///     let payment: Payment = run.wait_for_event("the payment", type: "paid", timeout: std.time.seconds(3600))?
+///
+/// Fails with a `WorkflowTimeoutError` when no event comes in time. `try run.wait_for_event<Payment>(…)` lets the
+/// workflow go on then.
+pub fn Workflow.Run.wait_for_event<T: std.Json>(
+    run: Workflow.Run, name: str, options: Workflow.EventOptions,
+) -> T needs { Workflows } fails { Error } {
+    decode_json<T>("the event ${options.type}", Workflows.wait_for_event(run.id, copy_of(name), options)?)?
+}
+
+/// Sets what the status of the instance shows as its output when the workflow is complete. Cloudflare can't keep an
+/// integer past 2^53 there. This fails with one, so write it as text.
+pub fn Workflow.Run.set_output<T: std.Json>(run: Workflow.Run, output: T) needs { Workflows } fails { Error } {
+    Workflows.set_output(run.id, std.json.encode(output))?
+}
+
+/// A workflow to start: `const SIGNUPS: workers.Workflow = workers.workflow("Signup")`.
+@derive(Eq, Show)
+pub struct Workflow { priv binding: str }
+
+/// The workflow that this Worker defines as `name`. When another Worker defines it, `name` is a binding of the
+/// configuration, as in
+/// `env: { SIGNUPS: bindings.workflow({ name: "signups", worker: "<its name>", exportName: "Signup" }) }`.
+pub fn workflow(name: str) -> Workflow { Workflow { binding: copy_of(name) } }
+
+pub struct Workflow.CreateOptions {
+    /// At most 100 letters, digits, `-` and `_`. Without one, the instance gets a random ID.
+    ///
+    /// When there is an instance with this ID already, `create` fails with status 409. So with the ID of an order, for
+    /// example, no order is handled twice. Cloudflare forgets an instance some days after its end.
+    pub id: Option<str> = .None
+}
+
+/// Creates an instance, which starts at once. `params` can have 1 MiB as JSON, and are `std.json.Value.Null` for a
+/// workflow that takes nothing.
+///
+///     let instance = SIGNUPS.create("ada@example.com")?
+pub fn Workflow.create<T: std.Json>(
+    w: Workflow, params: T, options: Workflow.CreateOptions = .{},
+) -> Workflow.Instance needs { Workflows } fails { Error } {
+    let id = Workflows.create(w.binding, std.json.encode(params), options)?
+    Workflow.Instance { binding: w.binding.clone(), id }
+}
+
+/// The instance with this ID. When there is none, what you do with it fails with status 404.
+pub fn Workflow.get(w: Workflow, id: str) -> Workflow.Instance {
+    Workflow.Instance { binding: w.binding.clone(), id: copy_of(id) }
+}
+
+/// An instance of a workflow, seen from the outside.
+@derive(Eq, Show)
+pub struct Workflow.Instance { priv binding: str, pub id: str }
+
+/// How far the instance is.
+pub fn Workflow.Instance.status(i: Workflow.Instance) -> Workflow.Instance.Status needs { Workflows } fails { Error } {
+    Workflows.status(i.binding, i.id)?
+}
+
+@derive(Eq, Show)
+pub struct Workflow.Instance.Status {
+    pub state: Workflow.Instance.State
+    /// What `Workflow.Run.set_output` set, as JSON, once the workflow is complete. See `output_json`.
+    pub output: Option<str> = .None
+    /// What the workflow failed with, once it is errored.
+    pub error: Option<Error> = .None
+}
+
+/// The output, decoded from JSON: `instance.status()?.output_json<Receipt>()?`.
+pub fn Workflow.Instance.Status.output_json<T: std.Json>(s: Workflow.Instance.Status) -> Option<T> fails { Error } {
+    if s.output is .Some(json) { .Some(decode_json<T>("the output", json)?) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Workflow.Instance.State {
+    /// Waits for its turn, because too many others run.
+    Queued
+    Running
+    /// Sleeps, or waits for an event or for the next attempt at a step. `cf dev` calls that `Running`.
+    Waiting
+    /// Will be paused as soon as the step that is being done is over.
+    WaitingForPause
+    Paused
+    Complete
+    Errored
+    Terminated
+    /// Undoes its steps, which only a workflow in JavaScript can do. For now, Cloudflare calls that `Running`.
+    RollingBack
+    /// Cloudflare doesn't know, or has a state that this package doesn't know.
+    Unknown
+}
+
+/// Sends the instance an event, for its `Workflow.Run.wait_for_event`. `type` has at most 100 letters, digits, `-` and
+/// `_`, and `payload` can have 1 MiB as JSON. Cloudflare refuses an event for an instance that is over, though
+/// `cf dev` takes it.
+///
+///     ORDERS.get(id).send_event("paid", payment)?
+pub fn Workflow.Instance.send_event<T: std.Json>(
+    i: Workflow.Instance, type: str, payload: T,
+) needs { Workflows } fails { Error } {
+    Workflows.send_event(i.binding, i.id, type, std.json.encode(payload))?
+}
+
+/// Pauses the instance before its next step. A step that is being done comes to its end first.
+pub fn Workflow.Instance.pause(i: Workflow.Instance) needs { Workflows } fails { Error } {
+    Workflows.control(i.binding, i.id, .Pause)?
+}
+
+/// Lets a paused instance go on.
+pub fn Workflow.Instance.resume(i: Workflow.Instance) needs { Workflows } fails { Error } {
+    Workflows.control(i.binding, i.id, .Resume)?
+}
+
+/// Starts the instance once more, whatever its state. All its steps are done again.
+pub fn Workflow.Instance.restart(i: Workflow.Instance) needs { Workflows } fails { Error } {
+    Workflows.control(i.binding, i.id, .Restart)?
+}
+
+/// Ends the instance, even in the middle of a step. Fails when it is over already.
+pub fn Workflow.Instance.terminate(i: Workflow.Instance) needs { Workflows } fails { Error } {
+    Workflows.control(i.binding, i.id, .Terminate)?
+}
+
+/// What `Workflows.control` does with an instance.
+@derive(Copy, Eq, Show)
+pub enum Workflow.Instance.Action {
+    Pause
+    Resume
+    Restart
+    Terminate
+}
+
+/// The workflows of the Worker's configuration, and the instance that the event is about.
+pub layer Workflows.Live: Workflows needs { Js } {
+    fn create(binding: str, params: str, options: Workflow.CreateOptions) -> str fails { Error } {
+        let r = Workflows.ask("create", args().binding(binding).json(params).option_text(options.id))?
+        r.text()
+    }
+
+    fn status(binding: str, id: str) -> Workflow.Instance.Status fails { Error } {
+        let r = Workflows.ask("status", args().binding(binding).text(id))?
+        let state = Workflow.Instance.State.from_name(r.text())
+        let output = r.option_text()
+        let error: Option<Error> = if r.option_text() is .Some(name) { .Some(Error { name, message: r.text() }) } else { .None }
+        Workflow.Instance.Status { state, output, error }
+    }
+
+    fn control(binding: str, id: str, action: Workflow.Instance.Action) fails { Error } {
+        let method = match action {
+            .Pause => "pause"
+            .Resume => "resume"
+            .Restart => "restart"
+            .Terminate => "terminate"
+        }
+        let _ = Workflows.ask("control", args().binding(binding).text(id).text(method))?
+    }
+
+    fn send_event(binding: str, id: str, type: str, payload: str) fails { Error } {
+        let _ = Workflows.ask("sendEvent", args().binding(binding).text(id).text(type).json(payload))?
+    }
+
+    fn step(_run: str, name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error } {
+        let backoff = match options.backoff {
+            .Constant => "constant"
+            .Linear => "linear"
+            .Exponential => "exponential"
+        }
+        let step = EVENT.call_ref("step", [
+            .text(name), .int(options.retries.to_i64()), .number(ms_of(options.retry_delay)), .text(backoff),
+            .Number(ms_of(options.timeout)),
+        ])?
+        defer { step.release() }
+        loop {
+            if bytes_in(Js.send(.Call, step, "next", [], [], .Bytes)?) is .Some(result) { return text_from(result) }
+            match work() {
+                // This fails when a `to_json` that someone wrote by hand gave something else than JSON.
+                .Ok(result) => Workflows.tell(step, "reply", args().json(result)) catch { e =>
+                    Workflows.tell(step, "fail", args().text("$e"))?
+                }
+                .Err(why) => Workflows.tell(step, "fail", args().text(why))?
+            }
+        }
+    }
+
+    fn sleep(_run: str, name: str, duration: std.time.Duration) fails { Error } {
+        Workflows.tell(EVENT, "sleep", args().text(name).number(ms_of(duration)))?
+    }
+
+    fn sleep_until(_run: str, name: str, at: std.time.Timestamp) fails { Error } {
+        Workflows.tell(EVENT, "sleepUntil", args().text(name).timestamp(at))?
+    }
+
+    fn wait_for_event(_run: str, name: str, options: Workflow.EventOptions) -> str fails { Error } {
+        let args: [Js.Value] = [.text(name), .text(options.type), .number(ms_of(options.timeout))]
+        text_from(EVENT.call_bytes("waitForEvent", args)?)
+    }
+
+    fn set_output(_run: str, output: str) fails { Error } { Workflows.tell(EVENT, "setOutput", args().json(output))? }
+}
+
+/// Calls a function of `src/runtime/bindings/workflows.js`.
+priv fn Workflows.ask(function: str, args: workers.internal.Args) -> workers.internal.Reader needs { Js } fails { Error } {
+    call_host("workflows.$function", args) catch { e => fail Error { status: Workflows.status_for(e.message), ..e } }
+}
+
+/// Cloudflare names the reason for some failures in the message, such as `(instance.already_exists)`.
+priv fn Workflows.status_for(message: str) -> u16 {
+    if message.contains("instance.not_found") { return 404 }
+    if message.contains("instance.already_exists") { return 409 }
+    if message.contains("instance.invalid_id") { return 400 }
+    500
+}
+
+/// Calls a method in `src/runtime/events/workflow.js` that returns nothing.
+priv fn Workflows.tell(target: Js.Ref, method: str, args: workers.internal.Args) needs { Js } fails { Error } {
+    let _ = Js.send(.Call, target, method, args.out, [], .Nothing)?
+}
+
+priv fn Workflow.Instance.State.from_name(name: str) -> Workflow.Instance.State {
+    match name {
+        "queued" => .Queued
+        "running" => .Running
+        "waiting" => .Waiting
+        "waitingForPause" => .WaitingForPause
+        "paused" => .Paused
+        "complete" => .Complete
+        "errored" => .Errored
+        "terminated" => .Terminated
+        "rollingBack" => .RollingBack
+        _ => .Unknown
+    }
+}
+
+/// What `Workflows.Memory` was told. `Workflows.Memory.created` reads it.
+pub shareable service Workflows.TestControl {
+    priv fn created(binding: str) -> Vec<Workflow.Run>
+}
+
+priv struct Workflows.Stored {
+    binding: str
+    run: Workflow.Run
+    state: Workflow.Instance.State = .Queued
+    output: Option<str> = .None
+    /// The type and the payload of each event that was sent and not waited for yet.
+    events: Vec<(str, str)> = []
+}
+
+/// Workflows in memory, for tests. An instance stays queued there, until the test hands it to the workflow's function:
+///
+///     test "welcomes whoever confirms" {
+///         provide { workers.Memory } {
+///             let instance = SIGNUPS.create("ada@example.com")?
+///             instance.send_event("confirmed", true)?
+///             sign_up(workers.Workflows.Memory.created(SIGNUPS)[0])?
+///             assert instance.status()?.output_json<str>()? == .Some("welcome")
+///         }
+///     }
+///
+/// A step that fails is tried again at once, a sleep takes no time, and an event has to be there before the function
+/// waits for it. No result is kept: a function that is called once more does all its steps again.
+pub layer Workflows.Memory: Workflows, Workflows.TestControl {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Workflows.Stored>>> = std.sync.Shared.new_mutex<Vec<Workflows.Stored>>([])
+
+    fn create(binding: str, params: str, options: Workflow.CreateOptions) -> str fails { Error } {
+        std.sync.Shared.with_mutex(all, { mut all =>
+            let id = options.id.clone() ?? "instance-${all.len() + 1}"
+            if !Workflows.is_name(id) { fail Error { status: 400, message: "$id can't be the ID of an instance" } }
+            if all.any({ i => i.binding == binding && i.run.id == id }) {
+                fail Error { status: 409, message: "there is an instance with the ID $id already" }
+            }
+            // Cloudflare does that too.
+            let payload = if params == "null" { "{}" } else { params.clone() }
+            all.push(Workflows.Stored { binding: binding.clone(), run: Workflow.Run { id: id.clone(), payload } })
+            id
+        })
+    }
+
+    fn status(binding: str, id: str) -> Workflow.Instance.Status fails { Error } {
+        let at = Workflows.Stored.find(all, binding, id)?
+        std.sync.Shared.with_mutex(all, { mut all =>
+            Workflow.Instance.Status { state: all[at].state, output: all[at].output.clone() }
+        })
+    }
+
+    fn control(binding: str, id: str, action: Workflow.Instance.Action) fails { Error } {
+        let at = Workflows.Stored.find(all, binding, id)?
+        std.sync.Shared.with_mutex(all, { mut all =>
+            all[at].state = match (action, all[at].state) {
+                (.Restart, _) => .Queued
+                (.Terminate, .Terminated) => fail Workflows.already_over(id)
+                (.Terminate, _) | (_, .Terminated) => .Terminated
+                (.Pause, _) => .Paused
+                (.Resume, _) => .Queued
+            }
+        })
+    }
+
+    fn send_event(binding: str, id: str, type: str, payload: str) fails { Error } {
+        if !Workflows.is_name(type) { fail Error { status: 400, message: "$type can't be the type of an event" } }
+        let at = Workflows.Stored.find(all, binding, id)?
+        std.sync.Shared.with_mutex(all, { mut all =>
+            if all[at].state == .Terminated { fail Workflows.already_over(id) }
+            all[at].events.push((type.clone(), payload.clone()))
+        })
+    }
+
+    fn step(_run: str, _name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error } {
+        let retries = options.retries
+        loop {
+            match work() {
+                .Ok(result) => return result
+                .Err(why) => {
+                    let marker = "$NON_RETRYABLE: "
+                    if why.starts_with(marker) { fail Error { message: why[marker.len()..].clone() } }
+                    if retries == 0 { fail Error { message: why } }
+                    retries -= 1
+                }
+            }
+        }
+    }
+
+    fn sleep(_run: str, _name: str, _duration: std.time.Duration) fails { Error } {}
+    fn sleep_until(_run: str, _name: str, _at: std.time.Timestamp) fails { Error } {}
+
+    fn wait_for_event(run: str, _name: str, options: Workflow.EventOptions) -> str fails { Error } {
+        let at = Workflows.Stored.find(all, "", run)?
+        let event = std.sync.Shared.with_mutex(all, { mut all =>
+            let first = all[at].events.find_index({ event => event.0 == options.type }) ?? all[at].events.len()
+            all[at].events.try_remove(first)
+        })
+        if move event is .Some(event) { return event.1 }
+        fail Error { name: "WorkflowTimeoutError", message: "nobody sent an event of the type ${options.type}" }
+    }
+
+    fn set_output(run: str, output: str) fails { Error } {
+        let at = Workflows.Stored.find(all, "", run)?
+        let value = decode_json<std.json.Value>("the output", output)?
+        if has_long_integer(value) {
+            let message = "the output of a workflow can't have an integer past 2^53: write it as text"
+            fail Error { name: "TypeError", message }
+        }
+        // As in a Worker, `null` is no output.
+        let kept: Option<str> = if value is .Null { .None } else { .Some(output.clone()) }
+        std.sync.Shared.with_mutex(all, { mut all => all[at].output = kept.clone() })
+    }
+
+    fn created(binding: str) -> Vec<Workflow.Run> {
+        std.sync.Shared.with_mutex(all, { mut all => [i.run.clone() for i in all if i.binding == binding] })
+    }
+}
+
+/// Where in `all` the instance is. A run knows nothing but its ID, and passes "" for the binding.
+priv fn Workflows.Stored.find(
+    all: std.sync.Shared<std.sync.Mutex<Vec<Workflows.Stored>>>, binding: str, id: str,
+) -> u64 fails { Error } {
+    let found = std.sync.Shared.with_mutex(all, { mut all =>
+        [at for at in 0..all.len() if all[at].run.id == id && (binding == "" || all[at].binding == binding)]
+    })
+    if found.is_empty() { fail Error { status: 404, message: "there is no instance with the ID $id" } }
+    if found.len() > 1 { fail Error { message: "two workflows have an instance with the ID $id, which tests can't tell apart" } }
+    found[0]
+}
+
+priv fn Workflows.already_over(id: str) -> Error { Error { message: "the instance $id is over already" } }
+
+/// Whether Cloudflare takes `name` for the ID of an instance, or for the type of an event.
+priv fn Workflows.is_name(name: str) -> bool {
+    let end = std.text.skip_bytes(name, 0, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' })
+    end == name.len() && end > 0 && end <= 100 && !name.starts_with("-")
+}
+
+/// The instances of `w` that were created, the first one first.
+pub fn Workflows.Memory.created(w: Workflow) -> Vec<Workflow.Run> needs { Workflows.TestControl } {
+    Workflows.TestControl.created(w.binding)
+}

@@ -1,0 +1,169 @@
+/// A Worker with methods, an entrypoint, and Durable Objects, for `test/workerd/classes.test.js`.
+namespace classes_fixture
+
+const ECHOES: workers.DurableObject.Namespace = workers.durable_objects("ECHOES")
+const ADMIN: workers.Fetcher = workers.service_binding("ADMIN")
+const SELF: workers.Fetcher = workers.service_binding("SELF")
+
+@derive(std.Json, Show, Eq)
+struct Point { x: i64, y: i64 }
+
+fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
+    if b < 0 { fail workers.Error { message: "$b is negative" } }
+    a + b
+}
+
+/// The same failure wherever it happens.
+fn sell(tea: str) -> str fails { workers.Error } { fail workers.Error { status: 409, message: "$tea is sold out" } }
+
+@derive(Show)
+enum ShopError { Closed }
+
+impl workers.Status for ShopError {
+    fn status(_e: Self) -> u16 { 503 }
+}
+
+fn open_shop() fails { ShopError } { fail .Closed }
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Platform, workers.Streams } fails { workers.Error } {
+    match req.path() {
+        "/sell" => .text(sell("tea")?)
+        "/sell/service" => {
+            let sold: str = ADMIN.call("sell", [.Text("tea")])?
+            workers.Response.text(sold)
+        }
+        "/sell/object" => {
+            ECHOES.get_by_name("shop").command("sell", [.Text("tea")])?
+            workers.Response.text("sold")
+        }
+        "/open" => {
+            let failure = match try ADMIN.command("open") {
+                .Ok(_) => fail workers.Error { message: "it is open" }
+                .Err(e) => e
+            }
+            workers.Response.text("${failure.name} ${failure.status} ${failure.message}")
+        }
+        "/call" => {
+            let sum: i64 = SELF.call("add", [.int(2), .int(3)])?
+            let moved: Point = ADMIN.call("move", [.json(Point { x: 1, y: 2 }), .int(10)])?
+            ADMIN.command("nothing")?
+            workers.Response.text("$sum $moved")
+        }
+        "/call-fails" => {
+            let sum: i64 = SELF.call("add", [.int(2), .int(-3)])?
+            workers.Response.text("$sum")
+        }
+        "/call-badly" => {
+            let sum: i64 = SELF.call("add", [.Text("two")])?
+            workers.Response.text("$sum")
+        }
+        "/call-missing" => {
+            SELF.command("subtract")?
+            workers.Response.text("called")
+        }
+        "/admin" => ADMIN.fetch(.post("https://admin/some/path?q=1", .Text("hello")))?
+        "/object" => {
+            let object = ECHOES.get_by_name(req.query("name") ?? "ada")
+            let id: str = object.call("whichId")?
+            let again: str = ECHOES.get_by_id(id).call("whichId")?
+            let name: Option<str> = object.call("whichName")?
+            let answer = object.fetch(.get("https://object/"))?
+            workers.Response.text("${id.len()} ${id == again} ${name ?? "-"} ${answer.body.text()?}")
+        }
+        "/own-classes" => {
+            let object = workers.durable_objects("Echo").get_by_name("ada")
+            let id: str = object.call("whichId")?
+            let same: str = ECHOES.get_by_name("ada").call("whichId")?
+            let neighbour: str = object.call("asks", [.Text("grace")])?
+            let moved: Point = workers.service_binding("Admin").call("move", [.json(Point { x: 1, y: 2 }), .int(10)])?
+            workers.Response.text("${id == same} $neighbour $moved")
+        }
+        "/unconfigured" => {
+            let name: Option<str> = workers.durable_objects("Unconfigured").get_by_name("ada").call("whichName")?
+            workers.Response.text(name ?? "-")
+        }
+        "/new-object" => {
+            let id = ECHOES.new_id()?
+            let object = ECHOES.get_by_id(id)
+            let found: str = object.call("whichId")?
+            let name: Option<str> = object.call("whichName")?
+            workers.Response.text("${id == found} ${name ?? "-"}")
+        }
+        "/object-fails" => {
+            let name: str = ECHOES.get_by_name("x").call("breaks")?
+            workers.Response.text(name)
+        }
+        "/object-traps" => {
+            ECHOES.get_by_name("x").command("traps")?
+            workers.Response.text("fine")
+        }
+        "/stream" => ECHOES.get_by_name("ada").fetch(.post("https://object/upper", req.body.clone()))?
+        "/fetch-all" => {
+            let paths = ["a", "missing-host", "b"]
+            let requests = [workers.Request.get(if p == "missing-host" { "nowhere" } else { "https://admin/$p" }) for p in paths]
+            let texts = [match r {
+                .Ok(response) => response.body.text()?
+                .Err(e) => e.name.clone()
+            } for r in ADMIN.fetch_all(requests)]
+            workers.Response.text("$texts")
+        }
+        _ => .empty(404)
+    }
+}
+
+/// What an object asks another one of its class.
+fn ask(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
+    let answer: Option<str> = workers.durable_objects("Echo").get_by_name(name).call("whichName")?
+    answer ?? "-"
+}
+
+fn traps(call: workers.Call) needs { workers.Js } fails { workers.Error } {
+    let items: Vec<u8> = []
+    if items[call.method.len()] == 0 { fail workers.Error { message: "not here" } }
+}
+
+fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
+    if event.cron == "0 0 1 1 *" { fail workers.Error { message: "not on new year's day" } }
+    std.Log.info("tick", [.Str("cron", event.cron), .Str("time", std.time.format_rfc3339(event.scheduled_time))])
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.on_call("add") { call => try { add(call.arg(0)?, call.arg(1)?)? } }
+        workers.on_call("version") { _ => Result<str, workers.Error>.Ok("1.0") }
+        workers.on_scheduled { event => try tick(event) }
+
+        workers.define_entrypoint("Admin") { admin =>
+            admin.on_fetch { req => try { workers.Response.text("${req.method} ${req.path()} ${req.text()?}") } }
+            admin.on_call("move") { call => try { Point { x: call.arg<Point>(0)?.x + call.arg<i64>(1)?, ..call.arg<Point>(0)? } } }
+            admin.on_command("nothing") { _ => () }
+            admin.on_call("sell") { call => try { sell(call.arg(0)?)? } }
+            admin.on_command("open") { _ => try open_shop() }
+        }
+
+        // The configuration has a binding of this name too, and that comes first.
+        workers.define_entrypoint("SELF") { own => own.on_command("nothing") { _ => () } }
+
+        // The configuration doesn't mention this one.
+        workers.define_durable_object("Unconfigured") { it => it.on_call("whichName") { _ => try workers.durable_object_name() } }
+
+        workers.define_durable_object("Echo") { echo =>
+            echo.on_start() { std.Log.info("starts") }
+            echo.on_fetch { req =>
+                if req.path() == "/upper" {
+                    return try workers.stream(.text("")) { out =>
+                        req.body.each_chunk { chunk => out.write(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))? }?
+                    }
+                }
+                try { workers.Response.text("object ${workers.durable_object_name()? ?? "-"}") }
+            }
+            echo.on_call("whichId") { _ => try workers.durable_object_id() }
+            echo.on_call("whichName") { _ => try workers.durable_object_name() }
+            echo.on_call("asks") { call => try { ask(call.arg(0)?)? } }
+            echo.on_call("breaks") { _ => try { if true { fail workers.Error { name: "Broken", message: "it broke" } }; "" } }
+            echo.on_command("traps") { call => try traps(call) }
+            echo.on_command("sell") { call => try { let _ = sell(call.arg(0)?)? } }
+        }
+    }
+}

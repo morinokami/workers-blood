@@ -1,0 +1,7 @@
+Package {
+    name: "kv_example"
+    entry: "kv_example.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

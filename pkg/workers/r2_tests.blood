@@ -1,0 +1,153 @@
+namespace workers.r2_tests
+
+// `test/fixtures/r2/src/contract.blood` has the tests that also run on `workers.R2.Live`.
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+
+// A key can be a part of a request, and what comes back can still be returned.
+
+fn bucket(req: workers.Request) -> workers.R2.Bucket { workers.r2(req.path()) }
+
+fn head(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.head(req.path())? }
+
+fn get(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.get(req.path())? }
+
+fn put(req: workers.Request) -> workers.R2.Object needs { workers.R2 } fails { workers.Error } { FILES.put(req.path(), .Empty)? }
+
+fn put_if(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } {
+    FILES.put_if(req.path(), .Empty, etag_matches: .Some("*"))?
+}
+
+fn upload(req: workers.Request) -> workers.R2.MultipartUpload needs { workers.R2 } fails { workers.Error } {
+    FILES.create_multipart_upload(req.path())?
+}
+
+fn resume(req: workers.Request) -> workers.R2.MultipartUpload { FILES.resume_multipart_upload(req.path(), req.path()) }
+
+fn respond(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    FILES.respond(req, req.path())?
+}
+
+test "takes the path of a request for a key" {
+    provide { workers.Memory } {
+        let req = workers.Request.get("https://x/a")
+        assert bucket(req) == workers.r2("/a")
+        let stored = put(req)?
+        assert head(req)? == .Some(stored)
+        assert put_if(req)? is .Some(object) && object.key == "/a"
+        assert get(req)? is .Some(object) && object.key == "/a"
+        assert respond(req)?.status == 200
+        assert upload(req)?.key == "/a"
+        assert resume(req) == FILES.resume_multipart_upload("/a", "/a")
+    }
+}
+
+/// The status with which an object of ten bytes, uploaded at 08:49:37, answers a request that has this header.
+fn status(name: str, value: str) -> u16 needs { workers.R2, workers.Streams } fails { workers.Error } {
+    FILES.respond(workers.Request.get("https://x").with_header(name, value), "digits")?.status
+}
+
+test "reads dates, ranges and ETags the way HTTP writes them" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(784_111_777))
+        provide { workers.R2.Memory, workers.Streams.Memory } {
+            FILES.put("digits", .Text("0123456789"))?
+            let response = FILES.respond(.get("https://x"), "digits")?
+            assert response.header("last-modified") == .Some("Sun, 06 Nov 1994 08:49:37 GMT")
+
+            let dates = [
+                "Sun, 06 Nov 1994 08:49:37 GMT", "Thu, 29 Feb 2024 23:59:59 GMT", "Mon, 30 Sep 2024 00:00:00 GMT"
+                "Tue, 01 Oct 2024 00:00:00 GMT"
+            ]
+            for date in dates { assert status("if-modified-since", date)? == 304 }
+            assert status("if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT")? == 200
+            let no_dates = [
+                "", "Mon, 06 Nov 2094 08:49:37 GMT", "Sat, 06 anF 2094 08:49:37 GMT", "Sat, 06 Nov 2094 08:49:37 UTC"
+                "Sat, 6 Nov 2094 08:49:37 GMT", "Thu, 31 Feb 2094 08:49:37 GMT", "Sat, 06 Nov 2094 24:49:37 GMT"
+                "Sat, 06 Nov 9999 08:49:37 GMT", "Sat, 06 Nov 2094 08:49:37.5 GMT", "2094-11-06T08:49:37Z"
+                "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"
+            ]
+            for date in no_dates { assert status("if-modified-since", date)? == 200 }
+
+            for range in ["bytes=0-0", "Bytes=5-", "bytes= 5-9 ", "bytes=0-99999999999999999999999999"] {
+                assert status("range", range)? == 206
+            }
+            for range in ["bytes=-0", "bytes=99999999999999999999999999-"] { assert status("range", range)? == 416 }
+            let no_ranges = [
+                "", "bytes", "bytes=", "bytes=-", "bytes=a-b", "bytes=5-4", "bytes=0-1,3-4", "bytes=+1-2", "bytes=1-+2"
+                "items=0-1", "bytes=1", "bytes=--1", "bytes=0x1-2", "bytes=1-2-3"
+            ]
+            for range in no_ranges { assert status("range", range)? == 200 }
+
+            let hash = "781e5e245d69b566979b86e28d23f2c7"
+            for list in ["\"$hash\"", "W/\"$hash\"", "*", "\"x\",\tW/\"$hash\" ,"] {
+                assert status("if-none-match", list)? == 304
+            }
+            for list in ["", hash, "w/\"$hash\"", "\"x\"", "\"*\""] { assert status("if-none-match", list)? == 200 }
+        }
+    }
+}
+
+test "dates objects by the clock" {
+    provide { std.sys.Clock.Test } {
+        provide { workers.R2.Memory, workers.Streams.Memory } {
+            FILES.put("old", .Empty)?
+            std.sys.Clock.Test.advance(std.time.seconds(60))
+            FILES.put("new", .Empty)?
+            let start = std.time.Timestamp { ns: 0 }
+            assert [object.uploaded == start for object in FILES.list()?.objects] == [false, true]
+            assert FILES.put_if("old", .Empty, uploaded_after: .Some(start))? == .None
+            assert FILES.put_if("new", .Empty, uploaded_after: .Some(start))? is .Some(_)
+        }
+    }
+}
+
+test "deletes any number of objects" {
+    provide { workers.Memory } {
+        let keys = ["$i" for i in 0..2500]
+        for key in keys { FILES.put(key, .Empty)? }
+        assert FILES.list()?.cursor is .Some(_)
+        FILES.delete_many(keys)?
+        assert FILES.list()?.objects.len() == 0
+    }
+}
+
+test "the parts of an upload look like JavaScript's in JSON" {
+    let part = workers.R2.UploadedPart { part_number: 1, etag: "e" }
+    assert std.json.encode(part) == r#"{"partNumber":1,"etag":"e"}"#
+    assert std.json.decode<workers.R2.UploadedPart>(r#"{"etag":"e","partNumber":1}"#)? == part
+}
+
+/// A bucket that knows about its objects, and fails to read them.
+layer Broken: workers.R2 {
+    fn head(_binding: str, key: str) -> Option<workers.R2.Object> fails { workers.Error } {
+        let uploaded = std.time.Timestamp { ns: 0 }
+        .Some(workers.R2.Object { key: key.clone(), size: 10, etag: "e", version: "v", uploaded })
+    }
+    fn get(_binding: str, _key: str, _options: workers.R2.GetOptions) -> Option<workers.R2.Object> fails { workers.Error } { fail broken() }
+    fn put(
+        _binding: str, _key: str, _value: workers.Body, _metadata: workers.R2.Metadata, _options: workers.R2.PutOptions
+    ) -> Option<workers.R2.Object> fails { workers.Error } { fail broken() }
+    fn delete(_binding: str, _keys: [str]) fails { workers.Error } { fail broken() }
+    fn list(_binding: str, _options: workers.R2.ListOptions) -> workers.R2.Page fails { workers.Error } { fail broken() }
+    fn create_multipart_upload(_binding: str, _key: str, _metadata: workers.R2.Metadata) -> str fails { workers.Error } { fail broken() }
+    fn upload_part(
+        _binding: str, _key: str, _upload_id: str, _part_number: u64, _value: workers.Body
+    ) -> workers.R2.UploadedPart fails { workers.Error } { fail broken() }
+    fn complete_multipart_upload(
+        _binding: str, _key: str, _upload_id: str, _parts: [workers.R2.UploadedPart]
+    ) -> workers.R2.Object fails { workers.Error } { fail broken() }
+    fn abort_multipart_upload(_binding: str, _key: str, _upload_id: str) fails { workers.Error } { fail broken() }
+}
+
+fn broken() -> workers.Error {
+    workers.Error { message: "get: We encountered an internal error. Please try again. (10001)" }
+}
+
+test "tells an object that can't be read from one that doesn't have the range" {
+    provide { Broken, workers.Streams.Memory } {
+        assert (try FILES.respond(.get("https://x"), "digits")) == .Err(broken())
+        assert (try status("range", "bytes=0-4")) == .Err(broken())
+        assert status("range", "bytes=10-")? == 416
+    }
+}

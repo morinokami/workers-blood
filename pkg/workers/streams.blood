@@ -1,0 +1,199 @@
+namespace workers
+
+/// A body that JavaScript holds, for the event that is being handled.
+@derive(Copy, Eq, Show)
+pub struct Stream { priv source: Js.Ref }
+
+/// The stream behind an object of JavaScript: a `ReadableStream`, or something with a `body`, such as a `Response`.
+/// `.Stream(.from_js(ref))` is a body. Whatever uses it up also lets go of `ref`.
+pub fn Stream.from_js(ref: Js.Ref) -> Stream { Stream { source: ref } }
+
+/// The `ReadableStream`, for a function of JavaScript that takes one. From then on, only this reference leads to the
+/// body.
+pub fn Stream.into_js(move s: Stream) -> Js.Ref needs { Js } fails { Error } {
+    ref_from_host("stream.of", args().stream(s))? ?? fail Error { name: "TypeError", message: "there is no body" }
+}
+
+/// Bodies on the move: reading the ones that arrive, and answering a client before the handler returns.
+pub shareable service Streams {
+    /// Everything that is left of a body.
+    fn read(stream: Stream) -> Vec<u8> fails { Error }
+    /// The next piece of a body, or `.None` at its end.
+    fn next(stream: Stream) -> Option<Vec<u8>> fails { Error }
+    /// Two bodies like `stream`, which nobody can read any more. What only one of them has read so far waits in
+    /// memory for the other.
+    fn tee(stream: Stream) -> (Stream, Stream) fails { Error }
+    /// Gives up on the rest of a body.
+    fn cancel(stream: Stream)
+    /// Sends the response to the request that is being handled. What it returns stands for the response.
+    fn send(move response: Response) -> Response fails { Error }
+    /// Starts the response with the status and the headers of `head`.
+    fn open(head: Response) -> Writer fails { Error }
+    /// Adds to the body, and waits until the client can take more. Fails when the client is gone, even with no bytes.
+    fn write(mut w: Writer, bytes: [u8]) fails { Error }
+    /// Ends the body. What it returns stands for the response.
+    fn close(w: Writer) -> Response fails { Error }
+    /// Breaks the response off, so that the client can tell that it isn't whole.
+    fn abort(w: Writer)
+}
+
+/// Two of the same body, for one that has to go to two places, such as a client and a cache. What only one of them has
+/// read so far waits in memory. So give the client its own with `workers.send`, before you store the other.
+///
+/// A `clone()` of a body that JavaScript holds leads to the same one, unlike in JavaScript.
+pub fn Body.tee(b: Body) -> (Body, Body) needs { Streams } fails { Error } {
+    if b is .Stream(stream) {
+        let (one, other) = Streams.tee(stream)?
+        return (.Stream(one), .Stream(other))
+    }
+    (b.clone(), b.clone())
+}
+
+/// The body of a response that is being written.
+pub struct Writer { priv sink: Js.Ref, priv written: Response }
+
+/// Sends the client some text, and waits until it can take more. This fails when the client is gone, even with an empty
+/// text. So a handler that has nothing to say for a long time can find out.
+pub fn Writer.write(mut w: Writer, text: str) needs { Streams } fails { Error } {
+    Streams.write(mut w, text)?
+}
+
+pub fn Writer.write_bytes(mut w: Writer, bytes: [u8]) needs { Streams } fails { Error } {
+    Streams.write(mut w, bytes)?
+}
+
+/// Answers the client now, and lets the handler go on, which is what `ctx.waitUntil` is for in JavaScript. Cloudflare
+/// gives it 30 more seconds. The handler returns what this returns.
+///
+///     let answer = workers.send(.text("saved"))?
+///     refresh_cache()?
+///     answer
+pub fn send(move response: Response) -> Response needs { Streams } fails { Error } {
+    Streams.send(move response)?
+}
+
+@derive(Copy)
+pub struct StreamOptions {
+    /// How many bytes the body will have, when that is known. The client then gets a `content-length`, and can say how
+    /// much is still to come. The response breaks off when there are more or fewer in the end.
+    pub length: Option<u64> = .None
+}
+
+/// Answers with a body that `produce` writes piece by piece, while the client reads it. Only the status and the headers
+/// of `head` count, so the beginning has to be written too. The handler returns what this returns.
+///
+///     workers.stream(.text("")) { out =>
+///         for i in 0..3 { out.write("line $i\n")? }
+///     }?
+pub fn stream(
+    head: Response, options: StreamOptions = .{}, produce: (mut Writer) -> () fails E,
+) -> Response needs { Streams } fails { Error, E } {
+    let response = head.clone()
+    // A response that is changed on its way has the length of another body.
+    response.headers.remove("content-length")
+    if options.length is .Some(length) { response.headers.set("content-length", "$length") }
+    let writer = Streams.open(response)?
+    errdefer Streams.abort(writer)
+    produce(mut writer)?
+    Streams.close(writer)?
+}
+
+/// Streams of the Worker's isolate.
+pub layer Streams.Live: Streams needs { Js } {
+    fn read(stream: Stream) -> Vec<u8> fails { Error } { bytes_from_host("stream.read", args().stream(stream))? ?? [] }
+
+    fn next(stream: Stream) -> Option<Vec<u8>> fails { Error } {
+        let chunk = bytes_from_host("stream.next", args().ref(stream.source))?
+        if chunk is .None { Js.release(stream.source) }
+        chunk
+    }
+
+    fn tee(stream: Stream) -> (Stream, Stream) fails { Error } {
+        let r = call_host("stream.tee", args().stream(stream))?
+        (Stream { source: r.ref() }, Stream { source: r.ref() })
+    }
+
+    fn cancel(stream: Stream) { tell_host("stream.cancel", args().stream(stream)) ?? () }
+
+    fn send(move response: Response) -> Response fails { Error } {
+        let args = args().int(response.status.to_i64()).headers(response.headers).body(response.body)
+        let _ = Js.send(.Call, EVENT, "respond", args.out, payload_of(response.body), .Nothing)?
+        response.body = .Sent
+        response
+    }
+
+    fn open(head: Response) -> Writer fails { Error } {
+        let args = args().int(head.status.to_i64()).headers(head.headers)
+        let sink = match Js.send(.Call, EVENT, "stream", args.out, [], .Ref)? {
+            .Ref(ref) => ref
+            .Bytes(_) | .Nothing => fail Error { message: "the response has no stream" }
+        }
+        Writer { sink, written: Response { status: head.status, headers: head.headers.clone(), body: .Sent } }
+    }
+
+    fn write(mut w: Writer, bytes: [u8]) fails { Error } {
+        if bytes.is_empty() {
+            // An empty chunk would end some streams.
+            let _ = Js.send(.Call, EVENT, "expectClient", [], [], .Nothing)?
+            return
+        }
+        let _ = Js.send(.Call, w.sink, "write", args().payload().out, bytes, .Nothing)?
+    }
+
+    fn close(w: Writer) -> Response fails { Error } {
+        let _ = Js.send(.Call, w.sink, "close", [], [], .Nothing)?
+        w.written.clone()
+    }
+
+    fn abort(w: Writer) {
+        let _ = Js.send(.Call, w.sink, "abort", args().text("the handler failed").out, [], .Nothing) ?? return
+    }
+}
+
+/// Bodies in memory, for tests: what `workers.send` and `workers.stream` return is the whole response. A body that a
+/// test makes can be read again and again, but in a Worker the one of a request or a response can be read once.
+pub layer Streams.Memory: Streams {
+    fn read(_stream: Stream) -> Vec<u8> fails { Error } { fail outside_js() }
+    fn next(_stream: Stream) -> Option<Vec<u8>> fails { Error } { fail outside_js() }
+    fn tee(_stream: Stream) -> (Stream, Stream) fails { Error } { fail outside_js() }
+    fn cancel(_stream: Stream) {}
+    fn send(move response: Response) -> Response fails { Error } { response }
+
+    fn open(head: Response) -> Writer fails { Error } {
+        Writer { sink: EVENT, written: Response { body: .Text(""), ..head.clone() } }
+    }
+
+    fn write(mut w: Writer, bytes: [u8]) fails { Error } {
+        let whole = match w.written.body {
+            .Text(text) => std.bytes.of_str(text)
+            .Bytes(so_far) => so_far.clone()
+            .Empty | .Stream(_) | .Sent => []
+        }
+        whole.push_bytes(bytes)
+        w.written.body = match try std.text.from_utf8_slice(whole) {
+            .Ok(text) => .Text(text)
+            .Err(_) => .Bytes(whole)
+        }
+    }
+
+    fn close(w: Writer) -> Response fails { Error } {
+        let written = payload_of(w.written.body).len()
+        if w.written.header("content-length") is .Some(length) && length != "$written" {
+            fail Error { name: "TypeError", message: "the body was to have $length bytes, but it has $written" }
+        }
+        w.written.clone()
+    }
+
+    fn abort(_w: Writer) {}
+}
+
+priv fn outside_js() -> Error { Error { message: "a stream is only there inside a Worker" } }
+
+/// The bytes that go with `workers.internal.Args.body`.
+priv fn payload_of(b: Body) -> [u8] {
+    match b {
+        .Text(text) => text
+        .Bytes(bytes) => bytes.view_of()
+        .Empty | .Stream(_) | .Sent => ""
+    }
+}

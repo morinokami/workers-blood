@@ -1,0 +1,46 @@
+/// One route for each thing that `test/workerd/routing.test.js` looks at.
+namespace routing_fixture
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let r = workers.router(req)
+    r.get("/one/:text") { path => .text(path.get("text")) }
+    r.post("/one/:text") { _ => .text("posted") }
+    r.on(.Other("PURGE"), "/one/:text") { _ => .text("purged") }
+    r.get("/rest/*text") { path => .text(path.get("text")) }
+    r.get("/secret") { _ => .text("secret") }
+    r.get("/café au lait") { _ => .text("plain text") }
+
+    r.any("/admin/*") { _ => admin(req)? }?
+    r.get("/lines") { _ =>
+        let answer = workers.stream(.text("")) { out => for i in 0..3 { out.write("line $i\n")? } }?
+        std.Log.info("${req.method} is done")
+        answer
+    }?
+
+    r.get("/cookies") { _ => .text("${req.cookies()}") }
+    r.post("/cookies") { _ =>
+        let value = req.text()?
+        workers.Response.text("").with_cookie("first", value).with_cookie("second", "2", http_only: false)
+    }?
+
+    r.get("/wrong-name/:name") { path => .text(path.get("nane")) }
+    r.get("/wrong-star/*rest/edit") { _ => .text("never") }
+    r.get("/wrong-cookie") { _ => workers.Response.text("never").with_cookie("a=1; b", "2") }
+    // This one stops every request that gets here.
+    if req.path() == "/wrong-braces" { r.get("/users/{id}") { _ => .text("never") } }
+    r.finish()
+}
+
+fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
+    if req.header("authorization") is .None { fail workers.Error { status: 401, message: "who are you?" } }
+    let r = workers.router(req)
+    r.get("/admin") { _ => .text("overview") }
+    r.delete("/admin/users/:id") { path => .text("user ${path.get("id")} is gone") }
+    r.finish()
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}

@@ -1,0 +1,50 @@
+/// A file store in Workers R2. Everybody can change its files, so don't leave it on the internet like this.
+///
+///     curl -H 'content-type: image/png' -T photo.png http://localhost:8787/
+///     curl http://localhost:8787/
+///     curl -O http://localhost:8787/photo.png
+///     curl -r 0-99 -i http://localhost:8787/photo.png
+///     curl -X DELETE http://localhost:8787/photo.png
+namespace r2_example
+
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+    let name = ""
+    std.enc.push_percent_decode_lossy(mut name, req.path()[1..])
+    match req.method {
+        .Get if name == "" => .json([file.key.clone() for file in FILES.list()?.objects])
+        .Get | .Head => FILES.respond(req, name)?
+        .Put => {
+            let kind = req.header("content-type") ?? "application/octet-stream"
+            // The file goes from the client to R2 without passing through the memory of this program.
+            FILES.put(name, req.body, content_type: .Some(kind))?
+            workers.Response.text("$name is stored\n", status: 201)
+        }
+        .Delete => {
+            FILES.delete(name)?
+            workers.Response.empty(204)
+        }
+        _ => workers.Response.empty(405).with_header("allow", "GET, HEAD, PUT, DELETE")
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}
+
+test "a file can be stored, listed, read and deleted" {
+    provide { workers.Memory } {
+        let put = workers.Request.put("/my%20notes.txt", .Text("0123456789"))
+        assert handle(put.with_header("content-type", "text/plain"))?.status == 201
+        assert handle(.get("/"))?.body == .Text(r#"["my notes.txt"]"#)
+        let get = handle(.get("/my%20notes.txt"))?
+        assert (get.body.text()?, get.header("content-type")) == ("0123456789", .Some("text/plain"))
+        let part = handle(workers.Request.get("/my%20notes.txt").with_header("range", "bytes=7-"))?
+        assert (part.body.text()?, part.header("content-range")) == ("789", .Some("bytes 7-9/10"))
+        assert handle(.delete("/my%20notes.txt"))?.status == 204
+        assert handle(.get("/my%20notes.txt"))?.status == 404
+    }
+}

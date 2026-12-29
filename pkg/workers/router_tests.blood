@@ -1,0 +1,179 @@
+namespace workers.router_tests
+
+/// What `x` stands for in `pattern` when a client asks for `path`.
+fn find(pattern: str, path: str) -> Option<str> {
+    let r = workers.router(.get("https://example.com$path"))
+    r.get(pattern) { path => .text(path.get("x")) }
+    let answer = r.finish()
+    match answer.body {
+        .Text(text) if answer.status == 200 => .Some(text)
+        _ => .None
+    }
+}
+
+fn matches(pattern: str, path: str) -> bool {
+    let r = workers.router(.get("https://example.com$path"))
+    r.get(pattern) { _ => .empty(204) }
+    r.finish().status == 204
+}
+
+test "a route matches the whole path" {
+    assert matches("/", "/")
+    assert matches("/", "")
+    assert matches("/", "?page=2")
+    assert matches("/notes", "/notes?page=2#top")
+    assert !matches("/notes", "/")
+    assert !matches("/", "/notes")
+    assert !matches("/notes", "/notes/1")
+    assert !matches("/notes/1", "/notes")
+    assert !matches("/notes", "/note")
+}
+
+test "slashes, case and dots count" {
+    assert matches("/notes/", "/notes/")
+    assert !matches("/notes/", "/notes")
+    assert !matches("/notes", "/notes/")
+    assert !matches("/notes", "//notes")
+    assert !matches("/notes", "/Notes")
+    assert !matches("/a/b", "/a//b")
+    assert !matches("/notes", "/./notes")
+    assert !matches("/notes", "/a/../notes")
+}
+
+test "a pattern is plain text" {
+    assert matches("/café au lait", "/caf%C3%A9%20au%20lait")
+    assert matches("/a+b", "/a+b")
+    assert matches("/100%", "/100%")
+    assert matches("/100%", "/100%25")
+    assert !matches("/caf%C3%A9", "/caf%C3%A9")
+    assert !matches("/a/b", "/a%2Fb")
+}
+
+test "a name stands for one segment" {
+    assert find("/notes/:x", "/notes/1") == .Some("1")
+    assert find("/notes/:x/edit", "/notes/1/edit") == .Some("1")
+    assert find("/:x", "/caf%C3%A9%20au%20lait") == .Some("café au lait")
+    assert find("/:x", "/a%2Fb") == .Some("a/b")
+    assert find("/:x", "/a%252Fb") == .Some("a%2Fb")
+    assert find("/:x", "/..%2F..") == .Some("../..")
+    assert find("/:x", "/a+b%2Bc") == .Some("a+b+c")
+    assert find("/:x", "/100%") == .Some("100%")
+    assert find("/:x", "/%FF") == .Some("\u{FFFD}")
+    assert find("/:x", "/:x") == .Some(":x")
+    assert find("/notes/:x", "/notes/") == .None
+    assert find("/notes/:x", "/notes") == .None
+    assert find("/notes/:x", "/notes/1/") == .None
+    assert find("/:x/notes", "//notes") == .None
+}
+
+test "a star stands for the rest" {
+    assert find("/files/*x", "/files/a/b") == .Some("a/b")
+    assert find("/files/*x", "/files/a%2Fb/c%20d/") == .Some("a/b/c d/")
+    assert find("/files/*x", "/files//a") == .Some("/a")
+    assert find("/files/*x", "/files//") == .Some("/")
+    assert find("/files/*x", "/files/") == .None
+    assert find("/files/*x", "/files") == .None
+    assert find("/files/*x", "/filesystem") == .None
+    assert find("/*x", "/a/b") == .Some("a/b")
+    assert find("/*x", "/") == .None
+}
+
+test "a star without a name also stands for nothing" {
+    for path in ["/admin/users/1", "/admin/", "/admin"] { assert matches("/admin/*", path) }
+    assert !matches("/admin/*", "/administration")
+    assert !matches("/admin/*", "/")
+    for path in ["/a/b", "/", ""] { assert matches("/*", path) }
+}
+
+test "a route can have several names" {
+    let r = workers.router(.get("/users/ada/notes/2026/12"))
+    r.get("/users/:user/notes/*date") { path => .text("${path.get("user")} ${path.get("date")}") }
+    assert r.finish().body == .Text("ada 2026/12")
+}
+
+test "an answer can be made from a part of the path" {
+    let r = workers.router(.get("/green-tea"))
+    r.get("/:name") { path => .text(std.text.replace(path.get("name"), "-", " ")) }
+    assert r.finish().body == .Text("green tea")
+}
+
+fn echo(req: workers.Request) -> workers.Response {
+    let r = workers.router(req)
+    r.get(req.path()) { _ => .text(req.query_string()) }
+    r.finish()
+}
+
+test "a pattern and an answer can be parts of a request" {
+    assert echo(.get("/a?b")).body == .Text("b")
+}
+
+test "the first route that matches answers" {
+    let r = workers.router(.get("/notes/new"))
+    let ran: Vec<str> = []
+    r.post("/notes/new") { _ => ran.push("post"); .empty(204) }
+    r.get("/notes") { _ => ran.push("list"); .empty(204) }
+    r.get("/notes/new") { _ => ran.push("new"); .empty(201) }
+    r.get("/notes/:id") { _ => ran.push("show"); .empty(204) }
+    r.any("/*") { _ => ran.push("any"); .empty(204) }
+    assert r.finish().status == 201
+    assert ran == ["new"]
+}
+
+/// What a Worker with routes for every kind of method answers.
+fn answer(method: workers.Method) -> workers.Response {
+    let r = workers.router(.new(method, "/x"))
+    r.get("/x") { _ => .text("get") }
+    r.post("/x") { _ => .text("post") }
+    r.put("/x") { _ => .text("put") }
+    r.patch("/x") { _ => .text("patch") }
+    r.delete("/x") { _ => .text("delete") }
+    r.on(.Options, "/x") { _ => .text("options") }
+    r.on(.Other("PURGE"), "/x") { _ => .text("purge") }
+    r.get("/:any") { _ => .text("late") }
+    r.finish()
+}
+
+test "a route is for its method" {
+    assert answer(.Get).body == .Text("get")
+    assert answer(.Head).body == .Text("get")
+    assert answer(.Post).body == .Text("post")
+    assert answer(.Put).body == .Text("put")
+    assert answer(.Patch).body == .Text("patch")
+    assert answer(.Delete).body == .Text("delete")
+    assert answer(.Options).body == .Text("options")
+    assert answer(.Other("PURGE")).body == .Text("purge")
+    let refused = answer(.Other("purge"))
+    assert refused.status == 405
+    assert refused.header("allow") == .Some("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, PURGE")
+}
+
+test "only a path that no route has is not found" {
+    let r = workers.router(.delete("/other"))
+    r.get("/x") { _ => .text("get") }
+    assert r.finish() == .text("not found\n", status: 404)
+}
+
+fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
+    if req.header("authorization") is .None { fail workers.Error { status: 401, message: "who are you?" } }
+    let r = workers.router(req)
+    r.get("/admin") { _ => .text("overview") }
+    r.get("/admin/users/:id") { path => .text(path.get("id")) }
+    r.finish()
+}
+
+fn handle(req: workers.Request) -> workers.Response fails { workers.Error } {
+    let r = workers.router(req)
+    r.any("/admin/*") { _ => admin(req)? }?
+    r.get("/") { _ => .text("home") }
+    r.finish()
+}
+
+test "routes can share a check in a function of their own" {
+    assert handle(.get("/"))?.body == .Text("home")
+    assert (try handle(.get("/admin"))) == .Err(workers.Error { status: 401, message: "who are you?" })
+    assert handle(workers.Request.get("/admin").with_header("authorization", "ada"))?.body == .Text("overview")
+    assert handle(workers.Request.get("/admin/users/7").with_header("authorization", "ada"))?.body == .Text("7")
+    assert handle(workers.Request.get("/admin/x").with_header("authorization", "ada"))?.status == 404
+    let post = workers.Request.post("/admin").with_header("authorization", "ada")
+    assert handle(post)?.header("allow") == .Some("GET, HEAD")
+}

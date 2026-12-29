@@ -1,0 +1,176 @@
+namespace workers
+
+/// Requests to other places: the internet, other Workers, Durable Objects and static assets, and calls of
+/// the methods that Workers and Durable Objects have. Go through `workers.fetch` or a `Fetcher` rather than
+/// calling these directly.
+///
+/// A test can answer in their place. A layer only needs the operations that the test gets to:
+///
+///     layer FakeApi: workers.Fetch {
+///         fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+///             workers.Response.text("you asked for ${request.url}")
+///         }
+///     }
+pub shareable service Fetch {
+    fn fetch(to: Fetcher, request: Request, options: FetchOptions) -> Response fails { Error } {
+        fail Error { message: "no layer of this test answers a request to ${request.url}" }
+    }
+
+    /// Sends all the requests at once. The answers are in the same order.
+    fn fetch_all(to: Fetcher, requests: [Request], options: FetchOptions) -> Vec<Result<Response, Error>> {
+        [try Fetch.fetch(to, request, options) for request in requests]
+    }
+
+    /// Calls a method over Workers RPC. The result is JSON.
+    fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
+        fail Error { message: "no layer of this test answers a call of $method" }
+    }
+}
+
+/// Who gets a request or a call.
+@derive(Eq, Show)
+pub enum Fetcher {
+    /// Whoever the URL says.
+    Internet
+    /// What a service binding, a binding for static assets or the like has the name of.
+    Binding(str)
+    /// The Durable Object called `name`, in the namespace that `binding` has the name of.
+    NamedObject { binding: str, name: str, options: DurableObject.GetOptions = .{} }
+    /// The Durable Object with an ID from `DurableObject.Namespace.new_id`.
+    Object { binding: str, id: str, options: DurableObject.GetOptions = .{} }
+    /// An object in JavaScript that can do the same, such as a Worker that a dispatch namespace has:
+    /// `.Ref(workers.Js.env("DISPATCHER")?.call_ref("get", [.text(customer)])?)`.
+    Ref(Js.Ref)
+}
+
+pub struct FetchOptions {
+    /// Without this, the client gets the redirects of its own request, and those of any other request are followed.
+    pub redirect: Option<Redirect> = .None
+    /// How long the response may take, and its body for as long as the handler runs. After that, the request or reading
+    /// the body fails with a `TimeoutError`. The bodies that `fetch_all` returns have as long again, from then on. A
+    /// WebSocket has no limit once it is open.
+    pub timeout: Option<std.time.Duration> = .None
+    /// Settings of Cloudflare's network, which JavaScript has in a property called `cf`: `.json(settings)`, or
+    /// `.Object([("cacheTtl", .int(300))])`.
+    pub cf: Js.Value = .Undefined
+}
+
+/// What to do when a response sends the request somewhere else.
+@derive(Copy, Eq, Show)
+pub enum Redirect {
+    Follow
+    /// Returns the response as it is.
+    Manual
+    /// Fails when there is one.
+    Error
+}
+
+/// Sends a request to wherever its URL says.
+///
+///     let response = workers.fetch(.get("https://api.example.com/rates"), timeout: .Some(std.time.seconds(5)))?
+///     let rates: Rates = response.body.json()?
+pub fn fetch(request: Request, options: FetchOptions = .{}) -> Response needs { Fetch } fails { Error } {
+    Fetch.fetch(.Internet, request, options)?
+}
+
+/// Sends several requests at once, and waits for all of the responses, which come in the same order.
+/// Cloudflare opens at most six connections at a time, and lets the others wait.
+pub fn fetch_all(requests: [Request], options: FetchOptions = .{}) -> Vec<Result<Response, Error>> needs { Fetch } {
+    Fetch.fetch_all(.Internet, requests, options)
+}
+
+/// What the Worker's configuration binds to `binding`: another Worker with `bindings.worker({ worker: "<its name>" })`,
+/// or this Worker's static assets with `bindings.assets()`. An entrypoint of this Worker needs no binding: its name
+/// leads to it.
+pub fn service_binding(binding: str) -> Fetcher { .Binding(copy_of(binding)) }
+
+/// Sends a request. Only the path of its URL matters to most Workers, but the URL has to have a host.
+pub fn Fetcher.fetch(f: Fetcher, request: Request, options: FetchOptions = .{}) -> Response needs { Fetch } fails { Error } {
+    Fetch.fetch(f, request, options)?
+}
+
+pub fn Fetcher.fetch_all(f: Fetcher, requests: [Request], options: FetchOptions = .{}) -> Vec<Result<Response, Error>> needs { Fetch } {
+    Fetch.fetch_all(f, requests, options)
+}
+
+/// Calls a method, and decodes the JSON that JavaScript makes of what it returns.
+///
+///     let total: i64 = CART.get_by_name(user).call("add", [.text(item), .int(2)])?
+pub fn Fetcher.call<T: std.Json>(f: Fetcher, method: str, args: [Js.Value] = []) -> T needs { Fetch } fails { Error } {
+    decode_json<T>("what $method returned", Fetch.call(f, copy_of(method), args)?)?
+}
+
+/// Calls a method that returns nothing, or nothing of interest.
+pub fn Fetcher.command(f: Fetcher, method: str, args: [Js.Value] = []) needs { Fetch } fails { Error } {
+    let _ = Fetch.call(f, copy_of(method), args)?
+}
+
+/// Cloudflare's network, and the bindings of the Worker's configuration.
+pub layer Fetch.Live: Fetch needs { Js } {
+    fn fetch(to: Fetcher, request: Request, options: FetchOptions) -> Response fails { Error } {
+        let args = args().ref(EVENT).fetcher(to).fetch_options(options).request_head(request).body(request.body)
+        let r = call_host("fetch.send", args, payload_of(request.body))?
+        r.response()
+    }
+
+    fn fetch_all(to: Fetcher, requests: [Request], options: FetchOptions) -> Vec<Result<Response, Error>> {
+        let args = args().ref(EVENT).fetcher(to).fetch_options(options)
+        for request in requests { args = args.list(5).request_head(request).inline_body(request.body) }
+        let r = call_host("fetch.sendAll", args) catch { e => return [.Err(e.clone()) for _ in requests] }
+        [if r.bool() { .Ok(r.response()) } else { .Err(r.error()) } for _ in requests]
+    }
+
+    fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
+        let sent = args().fetcher(to).text(method).values(values)
+        if bytes_from_host("fetch.call", sent)? is .Some(json) { text_from(json) } else { "null" }
+    }
+}
+
+/// Nobody to ask, for tests: every request and every call fails.
+pub layer Fetch.Denied: Fetch {}
+
+/// For `fetcherOf` in `src/runtime/bindings/fetch.js`.
+pub fn workers.internal.Args.fetcher(move a: workers.internal.Args, to: Fetcher) -> workers.internal.Args {
+    match to {
+        .Internet => a.ref(GLOBAL)
+        .Ref(ref) => a.ref(ref)
+        .Binding(name) => a.binding(name)
+        .NamedObject { binding, name, options } => {
+            a.list(4).binding(binding).text("name").text(name).option_text(options.location_hint)
+        }
+        .Object { binding, id, options } => {
+            a.list(4).binding(binding).text("id").text(id).option_text(options.location_hint)
+        }
+    }
+}
+
+priv fn workers.internal.Args.fetch_options(move a: workers.internal.Args, options: FetchOptions) -> workers.internal.Args {
+    let first = a.option_ms(options.timeout).value(options.cf)
+    match options.redirect {
+        .None => first.undefined()
+        .Some(.Follow) => first.text("follow")
+        .Some(.Manual) => first.text("manual")
+        .Some(.Error) => first.text("error")
+    }
+}
+
+/// All of a request but its body, whose payload travels next to the arguments.
+priv fn workers.internal.Args.request_head(move a: workers.internal.Args, request: Request) -> workers.internal.Args {
+    a.bool(request.is_incoming).text(request.method.name()).text(request.url).headers(request.headers)
+}
+
+/// A body with its payload.
+priv fn workers.internal.Args.inline_body(move a: workers.internal.Args, body: Body) -> workers.internal.Args {
+    match body {
+        .Text(_) | .Bytes(_) => a.bytes(payload_of(body))
+        .Empty | .Sent | .Stream(_) => a.body(body)
+    }
+}
+
+/// A response, as `describeResponse` in `src/runtime/http.js` puts it.
+pub fn workers.internal.Reader.response(mut r: workers.internal.Reader) -> Response {
+    let status = r.int().to_u16()
+    let headers = headers_of(r.pairs())
+    let body: Body = if r.option_ref() is .Some(source) { .Stream(.from_js(source)) } else { .Empty }
+    Response { status, headers, body }
+}

@@ -1,0 +1,120 @@
+namespace workers.kv_tests
+
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
+
+@derive(std.Json, Eq, Show)
+struct Note { title: str, done: bool = false }
+
+// A key can be a part of a request, and what comes back can still be returned.
+
+fn text(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } { NOTES.get(req.path())? ?? "" }
+
+fn note(req: workers.Request) -> Option<Note> needs { workers.Kv } fails { workers.Error } { NOTES.get_json(req.path())? }
+
+fn body(req: workers.Request) -> Option<workers.Body> needs { workers.Kv } fails { workers.Error } { NOTES.get_body(req.path())? }
+
+fn entry(req: workers.Request) -> Option<workers.Kv.Entry> needs { workers.Kv } fails { workers.Error } { NOTES.get_with_metadata(req.path())? }
+
+test "takes the path of a request for a key" {
+    provide { workers.Memory } {
+        NOTES.put("/a", r#"{"title":"milk"}"#, metadata: .int(1))?
+        let req = workers.Request.get("https://x/a")
+        assert text(req)? == r#"{"title":"milk"}"#
+        assert note(req)? == .Some(Note { title: "milk" })
+        assert body(req)? == .Some(.Bytes(std.bytes.of_str(text(req)?)))
+        assert entry(req)? == .Some(workers.Kv.Entry { value: std.bytes.of_str(text(req)?), metadata: .Some("1") })
+    }
+}
+
+test "stores text, bytes and JSON" {
+    provide { workers.Memory } {
+        assert NOTES.get("a")? == .None
+        NOTES.put("a", "one")?
+        assert NOTES.get("a")? == .Some("one")
+        assert OTHER.get("a")? == .None
+        let raw: Vec<u8> = [0, 255]
+        NOTES.put("a", raw)?
+        assert NOTES.get_bytes("a")? == .Some(raw)
+        assert NOTES.get("a")? == .Some("\u{0}\u{FFFD}")
+        NOTES.put_json("n", Note { title: "milk" })?
+        assert NOTES.get("n")? == .Some(r#"{"title":"milk","done":false}"#)
+        assert NOTES.get_json<Note>("n")? == .Some(Note { title: "milk" })
+        assert NOTES.get_json<Note>("missing")? == .None
+        NOTES.put_body("b", .Text("body"))?
+        assert NOTES.get_body("b")? == .Some(.Bytes(std.bytes.of_str("body")))
+        NOTES.delete("a")?
+        NOTES.delete("a")?
+        assert NOTES.get("a")? == .None
+    }
+}
+
+test "says which value isn't the expected JSON" {
+    provide { workers.Memory } {
+        NOTES.put("n", "{}")?
+        match try NOTES.get_json<Note>("n") {
+            .Ok(_) => assert false
+            .Err(e) => {
+                assert "$e" == "BadJson: the value of n isn't the expected JSON: field `title`: expected str, found Token.Missing at byte 0"
+                assert e.status == 500
+            }
+        }
+    }
+}
+
+test "lists keys by prefix, a page at a time" {
+    provide { workers.Memory } {
+        for i in 0..5 { NOTES.put("n/$i", "", metadata: .int(i.to_i64()))? }
+        NOTES.put("other", "")?
+        OTHER.put("n/9", "")?
+        let page = NOTES.list(prefix: "n/", limit: .Some(3))?
+        assert [key.name.clone() for key in page.keys] == ["n/0", "n/1", "n/2"]
+        assert page.keys[1].metadata == .Some("1")
+        let rest = NOTES.list(prefix: "n/", limit: .Some(3), cursor: page.cursor)?
+        assert [key.name.clone() for key in rest.keys] == ["n/3", "n/4"]
+        assert rest.cursor == .None
+        assert NOTES.list()?.keys.len() == 6
+        assert NOTES.get_with_metadata("n/4")? == .Some(workers.Kv.Entry { value: [], metadata: .Some("4") })
+    }
+}
+
+test "decodes metadata" {
+    provide { workers.Memory } {
+        NOTES.put("a", "", metadata: .text("the \"first\""))?
+        NOTES.put("b", "")?
+        let keys = NOTES.list()?.keys
+        assert [key.metadata_json<str>()? for key in keys] == [.Some("the \"first\""), .None]
+        let entry = NOTES.get_with_metadata("a")? ?? fail workers.Error { message: "gone" }
+        assert entry.metadata_json<str>()? == .Some("the \"first\"")
+        assert (try entry.metadata_json<i64>()) is .Err(e) && e.message.starts_with("the metadata isn't the expected JSON")
+    }
+}
+
+test "reads the value next to the metadata as text and as JSON" {
+    provide { workers.Memory } {
+        NOTES.put_json("a", Note { title: "milk" })?
+        let entry = NOTES.get_with_metadata("a")? ?? fail workers.Error { message: "gone" }
+        assert entry.text() == r#"{"title":"milk","done":false}"#
+        assert entry.json<Note>()? == Note { title: "milk" }
+        assert (try entry.json<i64>()) is .Err(e) && e.message.starts_with("the value isn't the expected JSON")
+    }
+}
+
+// `test/fixtures/kv` has the tests of what KV refuses, and runs them on KV too.
+
+test "forgets a key when its time is over" {
+    provide { std.sys.Clock.Test } {
+        provide { workers.Kv.Memory } {
+            NOTES.put("a", "one", ttl: .Some(std.time.seconds(60)))?
+            NOTES.put("b", "two", expires_at: .Some(std.time.Timestamp { ns: 90_000_000_000 }))?
+            NOTES.put("c", "three")?
+            std.sys.Clock.Test.advance(std.time.seconds(59))
+            assert NOTES.get("a")? == .Some("one")
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert (NOTES.get("a")?, NOTES.get_with_metadata("a")?, NOTES.get_body("a")?) == (.None, .None, .None)
+            assert [key.name.clone() for key in NOTES.list()?.keys] == ["b", "c"]
+            std.sys.Clock.Test.advance(std.time.seconds(30))
+            assert [key.name.clone() for key in NOTES.list()?.keys] == ["c"]
+        }
+    }
+}

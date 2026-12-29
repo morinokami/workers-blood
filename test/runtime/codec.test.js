@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "vite-plus/test";
+import { asBytes, decodeValues, MAX_DEPTH, Writer } from "../../src/runtime/codec.js";
+
+/** Values and the bytes they cross as, in both directions. `pkg/workers/value_tests.blood` has the same bytes. @type {[unknown, string][]} */
+const VALUES = [
+  [undefined, "00"],
+  [null, "01"],
+  [false, "02"],
+  [true, "03"],
+  [1.5, "04 000000000000f83f"],
+  [-0, "04 0000000000000080"],
+  [2 ** 53 - 1, "04 ffffffffffff3f43"],
+  [1 - 2 ** 53, "04 ffffffffffff3fc3"],
+  [Infinity, "04 000000000000f07f"],
+  [NaN, "04 000000000000f87f"],
+  [2n ** 53n, "05 0000000000002000"],
+  [2n ** 63n - 1n, "05 ffffffffffffff7f"],
+  [-(2n ** 63n), "05 0000000000000080"],
+  ["", "06 00000000"],
+  ["a\0é😀", "06 08000000 6100c3a9f09f9880"],
+  ["\ufeffx", "06 04000000 efbbbf78"],
+  [
+    "a text that isn't short, ü",
+    "06 1b000000 612074657874207468617420 69736e2774 2073686f72742c20 c3bc",
+  ],
+  [new Uint8Array(), "07 00000000"],
+  [new Uint8Array([0, 128, 255]), "07 03000000 0080ff"],
+  [new Date(1500), "08 0000000000709740"],
+  [[], "09 00000000"],
+  [[null, [true]], "09 02000000 01 09 01000000 03"],
+  [{}, "0a 00000000"],
+  [{ a: "b", "": {} }, "0a 02000000 01000000 61 06 01000000 62 00000000 0a 00000000"],
+  [{ ["__proto__"]: null }, "0a 01000000 09000000 5f5f70726f746f5f5f 01"],
+];
+
+/** The bytes of a value that travels on its own, a binding, a value as JSON, an object that stays in JavaScript, and a body. */
+const ONLY_FROM_BLOOD =
+  "0c 0e 02000000 4442 0d 10000000 7b226e223a5b312c6e756c6c2c325d7d 0b 03000000 0f 01000000";
+
+const blood = readFileSync("pkg/workers/value_tests.blood", "utf8");
+
+/** @param {string} hex */
+const bytesOf = (hex) => Uint8Array.from(Buffer.from(hex.replaceAll(" ", ""), "hex"));
+
+/** @param {string} hex */
+const decode = (hex) => {
+  // In wasm memory the values are somewhere in the middle.
+  const memory = Uint8Array.from([255, ...bytesOf(hex), 255]);
+  return decodeValues(memory, 1, memory.length - 1, {
+    ref: (id) => `reference ${id}`,
+    body: (id) => `body ${id}`,
+    binding: (name) => `binding ${name}`,
+    payload: memory.subarray(0, 1),
+  });
+};
+
+/** @param {unknown} value */
+const encode = (value) => {
+  /** @type {object[]} */
+  const refs = [];
+  const writer = new Writer((object) => refs.push(object) + 40);
+  writer.value(value);
+  return { hex: Buffer.from(writer.finish()).toString("hex"), refs };
+};
+
+test("puts values into the same bytes as Blood, and gets them out again", () => {
+  for (const [value, hex] of VALUES) {
+    assert.equal(encode(value).hex, hex.replaceAll(" ", ""));
+    assert.deepEqual(decode(hex), [value]);
+    assert.ok(blood.includes(`"${hex}"`), `value_tests.blood doesn't have ${hex}`);
+  }
+  const all = VALUES.map(([, hex]) => hex).join("");
+  assert.deepEqual(
+    decode(all),
+    VALUES.map(([value]) => value),
+  );
+  assert.deepEqual(decode(""), []);
+});
+
+test("replaces what isn't UTF-8 with the same characters as Blood", () => {
+  const cases = {
+    "06 03000000 61ff62": "a\ufffdb",
+    "06 03000000 e28278": "\ufffdx",
+    "06 03000000 eda080": "\ufffd\ufffd\ufffd",
+    "06 05000000 c0aff09f98": "\ufffd\ufffd\ufffd",
+  };
+  for (const [hex, text] of Object.entries(cases)) {
+    assert.deepEqual(decode(hex), [text]);
+    assert.ok(blood.includes(`"${hex}"`));
+  }
+});
+
+test("knows what only Blood sends", () => {
+  const values = [Uint8Array.of(255), "binding DB", { n: [1, null, 2] }, "reference 3", "body 1"];
+  assert.deepEqual(decode(ONLY_FROM_BLOOD), values);
+  assert.ok(blood.includes(`"${ONLY_FROM_BLOOD}"`));
+});
+
+test("copies what it takes out of the memory of Blood", () => {
+  const memory = bytesOf("07 01000000 05 0c");
+  const payload = memory.subarray(5, 6);
+  const values = decodeValues(memory, 0, memory.length, {
+    ref: String,
+    body: String,
+    binding: String,
+    payload,
+  });
+  memory.fill(9);
+  assert.deepEqual(values, [Uint8Array.of(5), Uint8Array.of(5)]);
+});
+
+test("keeps objects that aren't plain data in JavaScript", () => {
+  const kept = [new Map(), new (class Note {})(), () => {}, /x/, Promise.resolve()];
+  const { hex, refs } = encode(kept);
+  assert.equal(
+    hex,
+    `0905000000${["29", "2a", "2b", "2c", "2d"].map((id) => `0b${id}000000`).join("")}`,
+  );
+  assert.deepEqual(refs, kept);
+  assert.equal(encode(Object.create(null)).hex, "0a00000000");
+});
+
+test("takes the bytes of every kind of buffer, and only the ones in view", () => {
+  const buffer = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8).buffer;
+  assert.deepEqual(asBytes(buffer), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8));
+  assert.deepEqual(asBytes(new DataView(buffer, 2, 3)), Uint8Array.of(3, 4, 5));
+  assert.deepEqual(asBytes(new Uint16Array(buffer, 4, 1)), Uint8Array.of(5, 6));
+  assert.equal(asBytes("text"), undefined);
+  assert.equal(encode(new Uint16Array(buffer, 4, 1)).hex, "07020000000506");
+});
+
+test("replaces what UTF-8 can't express", () => {
+  assert.equal(encode("a\ud800b").hex, encode("a\ufffdb").hex);
+  assert.equal(encode({ "\udc00": 1 }).hex, encode({ "\ufffd": 1 }).hex);
+});
+
+test("grows for what is large", () => {
+  const [text, bytes] = ["é".repeat(100_000), new Uint8Array(300_000).fill(7)];
+  assert.deepEqual(decode(encode([text, bytes, 1, text]).hex), [[text, bytes, 1, text]]);
+});
+
+test("refuses what has no form in Blood", () => {
+  assert.throws(() => encode(2n ** 63n), /9223372036854775808 does not fit in 64 bits/);
+  assert.throws(() => encode([Symbol("x")]), /a symbol cannot be passed to Blood/);
+  /** @type {unknown[]} */
+  const circle = [];
+  circle.push({ circle });
+  assert.throws(() => encode(circle), /nests more than 64 levels deep/);
+
+  /** @param {number} depth */
+  const nested = (depth) => {
+    /** @type {unknown} */
+    let value = "core";
+    for (let i = 0; i < depth; i++) value = i % 2 ? [value] : { value };
+    return value;
+  };
+  assert.deepEqual(decode(encode(nested(MAX_DEPTH)).hex), [nested(MAX_DEPTH)]);
+  assert.throws(() => encode(nested(MAX_DEPTH + 1)), RangeError);
+});
+
+test("notices bytes that aren't values", () => {
+  assert.throws(() => decode("63"), /unknown tag 99/);
+  assert.throws(() => decode("04 0000"), /past its end|bounds/);
+  assert.throws(() => decode("09 02000000 01"), /unknown tag 255|past its end/);
+  assert.throws(() => decode("06 ffffff7f 61"), /past its end/);
+});

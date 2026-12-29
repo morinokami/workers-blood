@@ -1,0 +1,9 @@
+/// The API as a server on this computer, which keeps the notes in memory: `blood run http_app_example.server.main`.
+namespace http_app_example.server
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, workers.Kv.Memory, http_app_example.Notes.InKv, http_app_example.Notes.Http.App } {
+        std.sys.Stdio.eprintln("http://localhost:8080/notes")
+        http.serve(8080)?
+    }
+}

@@ -1,0 +1,56 @@
+/// Counters, one Durable Object for each path. One that nobody counts on for five seconds starts again from zero.
+///
+///     curl -X POST http://localhost:8787/apples
+///     curl -X POST http://localhost:8787/apples
+///     curl http://localhost:8787/apples
+///     sleep 6; curl http://localhost:8787/apples
+namespace durable_objects_example
+
+const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
+
+// What the Worker does.
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+    let counter = COUNTERS.get_by_name(req.path())
+    let count: i64 = match req.method {
+        .Get => counter.call("count")?
+        .Post => counter.call("add", [.int(1)])?
+        _ => return workers.Response.empty(405).with_header("allow", "GET, POST")
+    }
+    workers.Response.text("$count\n")
+}
+
+// What a counter does.
+
+fn count() -> i64 needs { workers.Storage } fails { workers.Error } { workers.Storage.get<i64>("count")? ?? 0 }
+
+/// However many requests come at once, nobody else counts between these lines.
+fn add(n: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    let total = count()? + n
+    workers.Storage.put("count", total)?
+    // This moves the alarm if it is already set.
+    workers.Storage.set_alarm_in(std.time.seconds(5))?
+    total
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_durable_object("Counter") { counter =>
+            counter.on_call("count") { _ => try count() }
+            counter.on_call("add") { call => try { add(call.arg(0)?)? } }
+            counter.on_alarm { _ => try workers.Storage.delete_all() }
+        }
+    }
+}
+
+test "counts, and sets the alarm" {
+    provide { workers.Memory } {
+        assert count()? == 0
+        assert workers.Storage.alarm()? == .None
+        assert add(1)? == 1
+        assert add(2)? == 3
+        assert count()? == 3
+        assert workers.Storage.alarm()? is .Some(_)
+    }
+}

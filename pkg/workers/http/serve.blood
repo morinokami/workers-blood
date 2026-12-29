@@ -1,0 +1,300 @@
+namespace workers.http
+
+/// Answers HTTP requests with the `http.App` that is provided, as `http.serve` does on a server of your own.
+///
+///     pub fn main() {
+///         provide { workers.Live, Notes.InKv, Notes.Http.App } { workers.http.on_fetch() }
+///     }
+///
+/// The body of a request can be as long as the `max_body` of its route, which is 1 MiB if the route doesn't say.
+/// When two routes conflict, every request fails, and the logs say why.
+pub fn on_fetch() needs { http.App, workers.Js, workers.Streams } {
+    workers.on_fetch { req => try answer(req) }
+}
+
+/// What the `http.App` that is provided answers to `req`. This is for Durable Objects, and for a Worker that doesn't
+/// leave every request to the app:
+///
+///     workers.define_durable_object("Shelf") { shelf =>
+///         shelf.on_fetch { req => try workers.http.answer(req) }
+///     }
+pub fn answer(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
+    let router = http.compile_app() catch { e => fail conflict(e) }
+    try {
+        let (request, policy) = accept(router, req)?
+        receive(mut request, req.body, policy)?
+        let answer = http.App.handle(mut request)
+        respond(req, head_of(answer), move answer.body)
+    } catch {
+        Refused { status } => refusal(req, status)
+        _ => ?
+    }
+}
+
+/// Answers HTTP requests with the `http.Exchange` that is provided, as `http.serve_exchange` does on a server of
+/// your own. An exchange can send its response bit by bit, or pass on the one of another server.
+///
+/// `Reply`, `Pull` and `Pipe` work as they do there. When there is nothing to `pull`, the exchange is asked again
+/// after 50 milliseconds. A request fails when its outcome is `Sse`, `Upgrade` or `Abort`. For server-sent events,
+/// return a `Pull` with the head `http.ResponseHead.sse()`.
+pub fn on_fetch_exchange() needs { http.Exchange, workers.Js, workers.Streams, workers.Fetch, std.sys.Clock } {
+    workers.on_fetch { req => try answer_exchange(req) }
+}
+
+/// What the `http.Exchange` that is provided answers to `req`. See `workers.http.answer`.
+pub fn answer_exchange(req: workers.Request) -> workers.Response
+    needs { http.Exchange, workers.Streams, workers.Fetch, std.sys.Clock } fails { workers.Error } {
+    let router = http.compile_exchange() catch { e => fail conflict(e) }
+    try {
+        let (request, policy) = accept(router, req)?
+        let no_connection = http.RequestMeta {}.conn_id
+        let meta = http.RequestMeta.from_request(request, no_connection, 1, std.sys.Clock.now(), policy.body_plan)
+        if http.Exchange.check_head(meta, request) is .Reply(answer) { return reply(meta, req, answer) }
+        receive(mut request, req.body, policy)?
+        let body: http.CompletedBody = if request.body_span.len == 0 { .Empty } else { .Buffered }
+        match http.Exchange.handle(meta, mut request, body) {
+            .Reply(answer) => reply(meta, req, answer)
+            .Pull { head, flight } => stream(meta, req, head) { mut out =>
+                let step = http.Exchange.pull(meta, flight, mut out)
+                if out.is_empty() && step is .More | .Wait { std.sys.Clock.sleep(PAUSE) }
+                step
+            }?
+            .Pipe { upstream, flight } => pipe(meta, req, upstream, flight)?
+            .Sse { .. } => fail workers.Error {
+                message: "nothing keeps an `Sse` outcome open here: return `Pull` with `http.ResponseHead.sse()`"
+            }
+            .Upgrade { .. } => fail workers.Error { message: "a Worker can't hand its connection over" }
+            .Abort => {
+                http.Exchange.on_close(meta, .Closed)
+                fail workers.Error { message: "the exchange aborted the request" }
+            }
+        }
+    } catch {
+        Refused { status } => refusal(req, status)
+        _ => ?
+    }
+}
+
+priv fn conflict(e: http.RouteConflict) -> workers.Error { workers.Error { message: "the routes conflict: $e" } }
+
+/// The request doesn't get to the application.
+@derive(Copy)
+priv struct Refused { status: u16 }
+
+priv fn refusal(req: workers.Request, status: u16) -> workers.Response {
+    let answer = http.Response.status(status)
+    respond(req, head_of(answer), move answer.body)
+}
+
+/// The head of `req` in the form that a native server has it in, with its route.
+priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http.PolicySummary) fails { Refused } {
+    let .Some(method) = method_named(req.method.name()) else { fail Refused { status: 501 } }
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(req.path())
+    let path_len = rx.len().to_u32()
+    if req.query_string() != "" {
+        rx.push_byte('?')
+        rx.push_str(req.query_string())
+    }
+    let target = std.bytes.Span { off: 0, len: rx.len().to_u32() }
+    let fields = req.headers.clone()
+    // Requests from other Workers have none, and a native server lets none through without it.
+    if !fields.contains("host") { fields.append("host", host(req.url)) }
+    for (name, value) in fields.entries() {
+        // The application would take what comes after a line break for another header.
+        if breaks_line(name) || breaks_line(value) { fail Refused { status: 400 } }
+        rx.push_str("$name: $value\r\n")
+    }
+    let headers = std.bytes.Span { off: target.len, len: rx.len().to_u32() - target.len }
+    let length = req.headers.get("content-length")
+    let request = http.Request {
+        head: http.RequestHead {
+            method, target, path_len, minor: 1, headers,
+            header_count: fields.len().to_u32(),
+            content_length: std.text.parse_u64(length ?? "") ?? 0,
+            chunked: length is .None && !(req.body is .Empty),
+            keep_alive: true,
+        }
+        body_span: std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+        rx
+    }
+    let policy = route(router, mut request)?
+    (request, policy)
+}
+
+priv fn breaks_line(text: str) -> bool { std.text.find_byte_from(text, 0, { b => b == '\r' || b == '\n' }) is .Some(_) }
+
+/// The host in `url`, with its port if that is there. `/go/https://example.com` has none.
+priv fn host(url: str) -> str {
+    let scheme = std.text.find_byte_from(url, 0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    if !url[scheme..].starts_with("://") { return "" }
+    let start = scheme + 3
+    let end = std.text.find_byte_from(url, start, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+    url[start..end].clone()
+}
+
+/// The method that `name` spells, if `http` knows it.
+priv fn method_named(name: str) -> Option<http.Method> {
+    for i in 0..std.Variants.count<http.Method>() {
+        if std.Variants.at<http.Method>(i) is .Some(method) && http.method_name(method) == name { return .Some(method) }
+    }
+    .None
+}
+
+/// Notes the route of `req` in it, or why it has none, for the application to answer.
+priv fn route(router: http.Router, mut req: http.Request) -> http.PolicySummary fails { Refused } {
+    let params = [http.ParamSpan { off: 0, len: 0 }; 16]
+    match router.match_target_bytes(req.head.method, req.rx.view_span(req.head.target), mut params) {
+        .Found { index, param_count, policy, .. } => {
+            req.match_status = 200
+            req.route_id = index.to_u32()
+            req.pattern = (router.route_pattern(req.route_id) ?? "").to_owned()
+            req.param_count = param_count
+            for i in 0..param_count.to_u64() {
+                req.params[i] = std.bytes.Span { off: params[i].off, len: params[i].len }
+            }
+            policy
+        }
+        .WrongMethod { allow } => {
+            req.match_status = 405
+            req.allow = allow.to_owned()
+            http.PolicySummary {}
+        }
+        .NotFound => {
+            req.match_status = 404
+            http.PolicySummary {}
+        }
+        .BadTarget | .OptionsStar { .. } => fail Refused { status: 400 }
+    }
+}
+
+/// Adds the body to `req`, unless it is longer than its route allows.
+priv fn receive(mut req: http.Request, body: workers.Body, policy: http.PolicySummary)
+    needs { workers.Streams } fails { workers.Error, Refused } {
+    let left = policy.effective_max_body() ?? http.Config {}.max_body
+    if req.head.content_length > left { fail Refused { status: 413 } }
+    body.each_chunk { chunk =>
+        if chunk.len() > left { fail Refused { status: 413 } }
+        left -= chunk.len()
+        req.rx.push_bytes(chunk)
+    }?
+    req.body_span.len = req.rx.len().to_u32() - req.body_span.off
+}
+
+/// The status and the headers of `answer`. A line that isn't a header is left out.
+priv fn head_of(answer: http.Response) -> http.ResponseHead {
+    let headers = http.ClientHeaders.new()
+    if answer.content_type != "" { headers.append("content-type", answer.content_type) ?? () }
+    let lines = std.text.split(answer.headers, "\r\n")
+    for line in lines[0..lines.len() - 1] {
+        let std.text.Pair { before, after } = std.text.split_once(line, ":") ?? continue
+        if !std.text.eq_ignore_ascii_case(before, "content-type") { headers.append(before, std.text.trim(after)) ?? () }
+    }
+    http.ResponseHead { status: answer.status, headers }
+}
+
+priv fn reply(meta: http.RequestMeta, req: workers.Request, move answer: http.Response) -> workers.Response
+    needs { http.Exchange } {
+    let head = head_of(answer)
+    http.Exchange.on_send(meta, mut head)
+    http.Exchange.on_close(meta, .Closed)
+    respond(req, head, move answer.body)
+}
+
+priv fn respond(req: workers.Request, head: http.ResponseHead, move body: http.Body) -> workers.Response {
+    let response = without_body(head)
+    if !has_body(head.status) { return response }
+    if !(body is .Empty) && !response.headers.contains("content-type") {
+        response.headers.append("content-type", "text/plain; charset=utf-8")
+    }
+    if req.method is .Head {
+        response.headers.append("content-length", "${body.len()}")
+        return response
+    }
+    response.body = match move body {
+        .Empty => .Empty
+        .Text(text) => .Text(text)
+        .Bytes(bytes) => .Bytes(bytes)
+        // The bytes that this leaves out are for `HEAD`.
+        .SizedEmpty(length) => if length == 0 { .Empty } else { return .empty(500) }
+    }
+    response
+}
+
+/// The status and the headers of `head`, except for those that say how the message travels.
+priv fn without_body(head: http.ResponseHead) -> workers.Response {
+    let headers = workers.Headers.new()
+    for header in head.headers.entries() {
+        let name = std.text.ascii_lower_str(header.name)
+        if name is "connection" | "content-length" | "trailer" | "transfer-encoding" | "upgrade" { continue }
+        headers.append(name, std.text.from_utf8_lossy(header.value.view_of()))
+    }
+    workers.Response { status: head.status, headers }
+}
+
+priv fn has_body(status: u16) -> bool { status >= 200 && status != 204 && status != 205 && status != 304 }
+
+/// How long to wait before asking an exchange again that had nothing to send.
+priv const PAUSE: std.time.Duration = std.time.millis(50)
+
+/// Answers with `head` and what `next` writes, until that says it is done.
+priv fn stream(
+    meta: http.RequestMeta, req: workers.Request, move head: http.ResponseHead,
+    next: (mut std.bytes.Bytes) -> http.PullStep,
+) -> workers.Response needs { http.Exchange, workers.Streams } fails { workers.Error } {
+    http.Exchange.on_send(meta, mut head)
+    let response = without_body(head)
+    let reason: http.StreamCloseReason = .Closed
+    defer http.Exchange.on_close(meta, reason)
+    if req.method is .Head || !has_body(head.status) { return response }
+    let started = false
+    workers.stream(response) { out =>
+        started = true
+        reason = .PeerClosed
+        let piece = std.bytes.Bytes.new()
+        loop {
+            let step = next(mut piece)
+            if step is .Abort {
+                reason = .IoError
+                fail workers.Error { message: "the exchange aborted the response" }
+            }
+            out.write_bytes(piece.view_of())?
+            if step is .Done { break }
+            piece.clear()
+        }
+        reason = .Closed
+    } catch {
+        // The client has the head, and sees that the rest doesn't come.
+        e => if started { workers.Response { body: .Sent } } else { fail e }
+    }
+}
+
+/// Answers with the response to `upstream`.
+priv fn pipe(
+    meta: http.RequestMeta, req: workers.Request, upstream: http.ClientRequest, flight: http.FlightId,
+) -> workers.Response needs { http.Exchange, workers.Streams, workers.Fetch } fails { workers.Error } {
+    let response = workers.Fetch.fetch(.Internet, outgoing(upstream), options(upstream)) catch {
+        e => return reply(meta, req, http.Response.status(if e.name == "TimeoutError" { 504 } else { 502 }))
+    }
+    let download = download_of(upstream, response.body)
+    defer cancel(mut download)
+    stream(meta, req, http.ResponseHead { status: response.status, headers: forwarded(response.headers) }) { mut out =>
+        match try next_chunk(mut download, 65_536) {
+            .Ok(chunk) => {
+                let step = http.Exchange.pipe_chunk(meta, flight, chunk.data.view_of(), chunk.done, mut out)
+                if chunk.done && !(step is .Abort) { .Done } else { step }
+            }
+            .Err(_) => .Abort
+        }
+    }?
+}
+
+/// The headers of a response for whoever it is passed on to, without the ones that are about the connection it came
+/// over.
+priv fn forwarded(headers: workers.Headers) -> http.ClientHeaders {
+    let kept = incoming(headers)
+    let named = std.text.split(kept.get("connection") ?? "", ",")
+    for name in named { kept.remove(std.text.trim(name)) }
+    for name in ["keep-alive", "proxy-authenticate", "proxy-authorization", "te"] { kept.remove(name) }
+    kept
+}

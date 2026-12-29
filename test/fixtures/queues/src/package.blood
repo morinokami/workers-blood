@@ -1,0 +1,7 @@
+Package {
+    name: "queues_fixture"
+    entry: "queues_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

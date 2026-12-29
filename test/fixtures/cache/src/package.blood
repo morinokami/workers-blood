@@ -1,0 +1,7 @@
+Package {
+    name: "cache_fixture"
+    entry: "cache_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

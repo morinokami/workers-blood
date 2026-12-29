@@ -1,0 +1,84 @@
+namespace workers
+
+/// The `set-cookie` header for a cookie called `a`.
+fn header(value: str, options: CookieOptions = .{}) -> str {
+    let response = Response.empty(204).with_cookie("a", value, options)
+    response.header("set-cookie") ?? ""
+}
+
+/// A request that brings the cookie of `header(value)` back.
+fn echo(value: str) -> Request {
+    let set = header(value)
+    let pair = std.text.split(set, ";")[0].clone()
+    Request.get("/").with_header("cookie", pair)
+}
+
+test "a cookie is safe unless its options say otherwise" {
+    assert header("1") == "a=1; Path=/; SameSite=Lax; Secure; HttpOnly"
+    let day = std.time.seconds(24 * 60 * 60)
+    let shared = header("1", max_age: .Some(day), path: "/app", domain: .Some("example.com"))
+    assert shared == "a=1; Path=/app; SameSite=Lax; Domain=example.com; Max-Age=86400; Secure; HttpOnly"
+    assert header("1", same_site: .None, http_only: false) == "a=1; Path=/; SameSite=None; Secure"
+    assert header("1", same_site: .Strict, secure: false) == "a=1; Path=/; SameSite=Strict; HttpOnly"
+}
+
+test "only a time of zero deletes a cookie" {
+    assert header("", max_age: .Some(std.time.seconds(0))) == "a=; Path=/; SameSite=Lax; Max-Age=0; Secure; HttpOnly"
+    assert header("", max_age: .Some(std.time.millis(1))) == "a=; Path=/; SameSite=Lax; Max-Age=1; Secure; HttpOnly"
+}
+
+test "a response can have several cookies" {
+    let response = Response.text("").with_cookie("a", "1").with_cookie("b", "2")
+    let cookies = response.headers.get_all("set-cookie")
+    assert [std.text.split(cookie, ";")[0].clone() for cookie in cookies] == ["a=1", "b=2"]
+}
+
+test "any text comes back as it was" {
+    let text = ""
+    for c in 0u32..0x3000 { std.text.push_scalar(mut text, c) }
+    std.text.push_scalar(mut text, 0xFFFF)
+    std.text.push_scalar(mut text, 0x1FA78)
+    std.text.push_scalar(mut text, 0x10FFFF)
+    assert echo(text).cookie("a") == .Some(text)
+    for value in ["", " ", "\"\"", "\"a\"", "a=b", "100%", "%41", "a+b"] {
+        assert echo(value).cookie("a") == .Some(value.clone())
+    }
+}
+
+fn remember(req: Request) -> Response {
+    Response.empty(204).with_cookie(req.query_string(), req.path())
+}
+
+fn recall(req: Request) -> Option<str> { req.cookie(req.query_string()) }
+
+test "a cookie can be a part of a request" {
+    assert remember(.get("/a?last")).header("set-cookie") == .Some("last=%2Fa; Path=/; SameSite=Lax; Secure; HttpOnly")
+    assert recall(Request.get("/?last").with_header("cookie", "last=%2Fa")) == .Some("/a")
+}
+
+test "nothing but the cookie can be in its header" {
+    assert header("1; Domain=x\r\nX: 1") == "a=1%3B%20Domain%3Dx%0D%0AX%3A%201; Path=/; SameSite=Lax; Secure; HttpOnly"
+    let options: CookieOptions = .{}
+    assert is_cookie("__Host-id", options)
+    assert is_cookie("!#$%&'*+-.^_`|~09azAZ", options)
+    for name in ["", "a b", "a=b", "a;b", "a,b", "a\r\nb", "ä", "\"a\""] {
+        assert !is_cookie(name, options)
+    }
+    for path in ["", "app", "/; Domain=evil.com", "/\r\nX-Evil: 1", "/ä"] {
+        assert !is_cookie("a", CookieOptions { path: path.clone() })
+    }
+    for domain in ["example.com; Path=/evil", "example.com\n", "bücher.example"] {
+        assert !is_cookie("a", CookieOptions { domain: .Some(domain.clone()) })
+    }
+    assert !is_cookie("a", CookieOptions { same_site: .None, secure: false })
+}
+
+test "reads the cookies of other servers too" {
+    let header = r#"a=1; b="x%20y z"; c=%20+%zz;d;  e = f=g ; =h; a=2; i=""#
+    let req = Request.get("/").with_header("cookie", header)
+    assert "${req.cookies()}" == r#"[(a, 1), (b, x y z), (c,  +%zz), (e, f=g), (, h), (a, 2), (i, ")]"#
+    assert req.cookie("a") == .Some("1")
+    assert req.cookie("A") == .None
+    assert req.cookie("d") == .None
+    assert Request.get("/").cookies().is_empty()
+}

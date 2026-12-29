@@ -1,0 +1,78 @@
+/// A bank in a Durable Object, whose accounts are in its SQLite database.
+namespace sql_fixture
+
+fn migrate() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        .{
+            version: 1
+            name: "accounts"
+            up: "CREATE TABLE accounts (name TEXT PRIMARY KEY, money INTEGER CHECK (money >= 0))"
+        }
+        .{ version: 2, name: "customers", up: "INSERT INTO accounts VALUES ('ada', 10), ('bob', 0)" }
+    ])?
+}
+
+fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")?
+        let _ = tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")?
+    })?
+}
+
+fn transfer_as_asked(call: workers.Call) needs { sql.Db, workers.Js } fails { workers.Error } {
+    let from: str = call.arg(0)?
+    let to: str = call.arg(1)?
+    let amount: i64 = call.arg(2)?
+    transfer(from, to, amount) catch { e => fail failed(e) }
+}
+
+fn money() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT group_concat(name || money, ' ') FROM (SELECT * FROM accounts ORDER BY name)".scalar<str>()?
+}
+
+fn give(to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE accounts SET money = money + $amount WHERE name = $to".exec()?
+}
+
+/// Takes its time in a transaction, and may trap there.
+fn move_slowly(req: workers.Request) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    give("ada", 1)?
+    sql.tx(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            give("ada", -1)?
+            std.time.sleep(std.time.millis(300))
+            assert req.query("do") != .Some("trap")
+            give("bob", 1)?
+        }
+    })?
+    // Without a client, it ends here.
+    std.time.sleep(std.time.millis(10))
+    give("bob", 1)?
+    money()?
+}
+
+/// Traps in a transaction of `workers.Storage` that is inside one of SQL, or the other way around.
+fn trap_in_two(sql_is_inside: bool) needs { sql.Db, workers.Storage } fails { sql.Error } {
+    if sql_is_inside {
+        let _: Option<()> = try workers.Storage.transaction() { trap_in_sql()? }
+    }
+    sql.tx(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"UPDATE accounts SET money = 0")?
+        let _ = try workers.Storage.transaction() { assert false }
+    })?
+}
+
+fn trap_in_sql() needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> () { assert tx.exec(sql"UPDATE accounts SET money = 0")? == 0 })?
+}
+
+/// Leaves a transaction open, with a savepoint in it.
+fn forget() -> str needs { sql.Db } fails { sql.Error } {
+    let id = sql.Db.begin(.Deferred)?
+    provide { sql.InTx(id) } {
+        give("ada", 1)?
+        sql.Db.run_savepoint(id, .Save, 1)?
+        give("bob", 1)?
+        money()?
+    }
+}

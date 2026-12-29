@@ -1,0 +1,48 @@
+namespace workers
+
+@derive(std.Json, Eq)
+struct Place { country: Option<str> = .None, city: Option<str> = .None }
+
+/// A client in Tokyo, and one secret.
+layer InTokyo: Platform {
+    fn cf_properties() -> str fails { Error } { r#"{"country":"JP","city":"Tokyo"}"# }
+    fn secret(binding: str) -> str fails { Error } { "the secret $binding" }
+}
+
+test "knows little about the client and the object, unless a layer of the test does" {
+    provide { Memory } {
+        assert cf_properties<Place>()? == Place {}
+        assert durable_object_id()?.len() == 64
+        assert durable_object_name()? == .None
+        let rooms = durable_objects("ROOMS")
+        let (one, other) = (rooms.new_id()?, rooms.new_id()?)
+        assert one.len() == 64 && one != other && one != durable_object_id()?
+        assert (try secret("KEY")) == .Err(Error { message: "no layer of this test has the secret KEY" })
+        assert (try hyperdrive("DB").connection_string()) == .Err(Error { message: "no layer of this test has the database DB" })
+        provide { InTokyo } {
+            assert cf_properties<Place>()?.city == .Some("Tokyo")
+            assert secret("KEY")? == "the secret KEY"
+            assert durable_object_name()? == .None
+        }
+    }
+}
+
+test "has log fields that survive as JSON" {
+    assert field_entry(.Int("order", 9_007_199_254_740_991)) == ("order", .Number(9_007_199_254_740_991.0))
+    assert field_entry(.Int("order", -9_007_199_254_740_993)) == ("order", .Text("-9007199254740993"))
+    assert field_entry(.Uint("order", 7)) == ("order", .Number(7.0))
+    assert field_entry(.Uint("order", 18_446_744_073_709_551_615)) == ("order", .Text("18446744073709551615"))
+}
+
+test "has other random bytes for every call, and the same ones in every run" {
+    provide { Memory } {
+        let first = std.sys.Random.bytes(16)?
+        let second = std.sys.Random.bytes(16)?
+        assert first.len() == 16 && second.len() == 16
+        assert first != second
+        provide { TestRandom } {
+            assert std.sys.Random.bytes(16)? == first
+            assert std.sys.Random.bytes(16)? == second
+        }
+    }
+}

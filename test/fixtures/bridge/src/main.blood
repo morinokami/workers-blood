@@ -1,0 +1,110 @@
+/// Bindings that `workers` has no functions for, used through `workers.Js`. `docs/javascript.md` shows this code.
+namespace bridge_fixture
+
+@derive(std.Json)
+struct Verdict { success: bool }
+
+/// Whether `who` may go on, according to the rate limit that the configuration sets.
+fn may_go_on(who: str) -> bool needs { workers.Js } fails { workers.Error } {
+    let limiter = workers.Js.env("LIMITER")?
+    let verdict: Verdict = limiter.call_json("limit", [.Object([("key", .text(who))])])?
+    verdict.success
+}
+
+/// Records a visit in Analytics Engine.
+fn record(path: str, ms: f64) needs { workers.Js } fails { workers.Error } {
+    let point: workers.Js.Value = .Object([
+        ("indexes", .List([.text(path)]))
+        ("doubles", .List([.number(ms)]))
+    ])
+    let _ = workers.Js.env("VISITS")?.call("writeDataPoint", [point])?
+}
+
+@derive(std.Json)
+struct Prompt { prompt: str, max_tokens: i64 = 100 }
+
+@derive(std.Json)
+struct Reply { response: str }
+
+/// Asks a model on Workers AI.
+fn ask(question: str) -> str needs { workers.Js } fails { workers.Error } {
+    let ai = workers.Js.env("AI")?
+    let prompt = Prompt { prompt: question.clone() }
+    let reply: Reply = ai.call_json("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), .json(prompt)])?
+    reply.response
+}
+
+/// Asks several questions at once.
+fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { workers.Error } {
+    let ai = workers.Js.env("AI")?
+    let replies = [
+        ai.start("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), .json(Prompt { prompt: question.clone() })])?
+        for question in questions
+    ]
+    let answers: Vec<str> = []
+    for reply in replies {
+        let r: Reply = reply.wait_json()?
+        answers.push(r.response)
+    }
+    answers
+}
+
+/// Answers with what the model says, word by word.
+fn tell(question: str) -> workers.Response needs { workers.Js } fails { workers.Error } {
+    let ai = workers.Js.env("AI")?
+    let prompt: workers.Js.Value = .Object([("prompt", .text(question)), ("stream", .bool(true))])
+    let words = ai.call_ref("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), prompt])?
+    workers.Response { body: .Stream(.from_js(words)) }.with_header("content-type", "text/event-stream")
+}
+
+/// Compresses a stream while it passes through.
+fn zipped(stream: workers.Stream) -> workers.Stream needs { workers.Js } fails { workers.Error } {
+    let gzip = workers.Js.construct("CompressionStream", [.text("gzip")])?
+    let readable = stream.into_js()?.call_ref("pipeThrough", [.Ref(gzip)])?
+    workers.Stream.from_js(readable)
+}
+
+const CONFIG: workers.Kv.Namespace = workers.kv("CONFIG")
+
+@derive(std.Json)
+struct Settings { title: str = "Untitled" }
+
+/// The settings, which are read from KV once and then stay in JavaScript for the events to come.
+fn settings() -> Settings needs { workers.Js, workers.Kv } fails { workers.Error } {
+    let isolate = workers.Js.global("globalThis")?
+    if isolate.get_json<Option<Settings>>("settings")? is .Some(settings) { return settings }
+    let settings = CONFIG.get_json<Settings>("settings")? ?? .{}
+    isolate.set("settings", .json(settings))?
+    settings
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    match req.path() {
+        "/limited" => {
+            let allowed = may_go_on(req.query("who") ?? "")?
+            workers.Response.text("$allowed")
+        }
+        "/record" => {
+            record(req.path(), 1.5)?
+            workers.Response.empty(204)
+        }
+        "/ask" => .text(ask("What is Blood?")?)
+        "/ask-all" => .json(ask_all(["one", "two", "three"])?)
+        "/tell" => tell("one two three")?
+        "/zipped" => {
+            if req.body is .Stream(stream) {
+                return workers.Response { body: .Stream(zipped(stream)?) }
+            }
+            workers.Response.empty(400)
+        }
+        "/title" => .text(settings()?.title)
+        "/version" => .text("${workers.Js.env("VERSION")?.get("id")?.as_str() is .Some(_)}")
+        _ => workers.service_binding("ASSETS").fetch(req)?
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+    }
+}

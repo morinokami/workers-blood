@@ -1,0 +1,7 @@
+Package {
+    name: "tail_fixture"
+    entry: "tail_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

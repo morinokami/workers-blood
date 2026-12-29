@@ -1,0 +1,19 @@
+namespace app
+
+fn handle(req: workers.Request) -> workers.Response {
+    match req.path() {
+        "/" => .text("Hello from Blood!\n")
+        _ => .text("Not found\n", status: 404)
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => handle(req) }
+    }
+}
+
+test "says hello" {
+    assert handle(.get("/")).body == .Text("Hello from Blood!\n")
+    assert handle(.get("/nothing")).status == 404
+}

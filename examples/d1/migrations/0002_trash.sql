@@ -1,0 +1,5 @@
+CREATE TABLE trash (
+	id INTEGER PRIMARY KEY,
+	text TEXT NOT NULL,
+	written_at TEXT NOT NULL
+);

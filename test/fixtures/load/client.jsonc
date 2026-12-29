@@ -1,0 +1,6 @@
+{
+  "name": "client",
+  "main": "client.js",
+  "compatibility_date": "2026-12-17",
+  "services": [{ "binding": "LOAD", "service": "load" }],
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "kv_fixture"
+    entry: "kv_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

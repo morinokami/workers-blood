@@ -1,0 +1,17 @@
+{
+  "name": "email",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-17",
+  "build": { "command": "node ../../../src/cli/index.js build --release", "watch_dir": "src" },
+  "send_email": [
+    { "name": "MAIL" },
+    {
+      "name": "TEAM",
+      "allowed_sender_addresses": ["shop@example.com"],
+      "allowed_destination_addresses": ["team@example.com"],
+    },
+  ],
+  "addresses": ["*@example.com"],
+  "services": [{ "binding": "MIRROR", "service": "mirror" }],
+  "kv_namespaces": [{ "binding": "KEPT" }],
+}

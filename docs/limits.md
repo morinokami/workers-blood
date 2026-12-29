@@ -1,0 +1,82 @@
+# Limits
+
+What this library can't do, and what may surprise you. Cloudflare has [limits of its own](https://developers.cloudflare.com/workers/platform/limits/).
+
+## State
+
+- **Nothing stays in memory between two events**, not even in a Durable Object. `main` runs anew for each event, and what its layers and variables
+  hold is gone afterwards. Keep state in a binding, or in the [storage of a Durable Object](storage.md). For a cache, there are
+  [JavaScript's global variables](javascript.md#keeping-something-between-events).
+
+## Concurrency
+
+- **A Worker has no threads**, and Blood's structured concurrency doesn't run concurrently in one: with `std.tasks.PoolTasks`, `all` does one thing
+  after the other, `race` doesn't race, `with_timeout` never gives up, and `std.tasks.sleep` doesn't sleep. The build warns when a program uses
+  it. `std.time.sleep` is fine.
+- To wait for several things at once, use `workers.fetch_all`, or `start` them through [`workers.Js`](javascript.md). To limit how long a request takes, set
+  the `timeout` option of `workers.fetch`.
+
+## Standard library
+
+- The clock, random bytes, environment variables, logging and standard output work. So does everything that only computes: JSON, hashes,
+  signatures, compression, regular expressions, templates and so on.
+- There are no files and no processes. A program that uses `std.sys.Fs`, for example, doesn't build. `std.sys.MemFs` works.
+- Sockets are for connecting to a server over TCP, as [TCP, Postgres and Redis](databases.md) describes. A Worker in Blood can't be the server: this library has
+  nothing for Cloudflare's `connect` handler, which is in beta.
+- Some of it is large. Showing an `f64` as text adds about 18 KiB (compressed) to a Worker, `std.url.parse` 47 KiB, and the `regex` package 160 KiB.
+  `std.url.parse_view` is stricter and normalizes nothing, but adds only 6 KiB. `req.path()` and `req.query(…)` don't need `std.url`.
+
+## Numbers
+
+- JavaScript's numbers are exact up to 2^53. In JSON, this library keeps every 64-bit integer exact, in both directions. In JavaScript, one past 2^53 is a `BigInt`.
+- When JavaScript sends such an integer as a number, it may have been rounded already. So it fails to decode as an integer, rather than arrive as another one. An `f64` takes it.
+- In a `workers.Js.Value.Number`, an integer past 2^53 is rounded.
+
+## Memory and size
+
+- A Worker has 128 MB of memory for all the events it handles at once. Every event takes at least 320 KiB, plus what the program allocates.
+- 256 KiB of that are Blood's stack. Large local arrays and deep recursion can fill it. Then the event fails, and the log says `the stack is full (see --stack)`.
+  `--stack 1024` makes it larger, behind `workers-blood build` in `wrangler.config.ts`. V8, which runs the program, has a stack of its own that
+  nobody can make larger. When that one is full, the error is `RangeError: Maximum call stack size exceeded`. In `cf dev` that can happen
+  after a few hundred calls inside each other, depending on the function, and later in a release build.
+- A handler that waits for something that never comes keeps its memory, even when Cloudflare has given it up: a Worker's method half a minute after its caller has
+  left, and a schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Until then, the object can't sleep, and
+  costs money. Set the `timeout` of `workers.fetch`, `workers.connect`, `workers.connect_websocket` and `receive`. Calls of another Worker's methods have none.
+
+## Errors
+
+- A trap in the log names the Blood functions that were running, but no lines. In a release build, a function may have become a part of the one that calls it, up to
+  `main`. `workers-blood build --dev` keeps them apart.
+
+## The compatibility date
+
+- Set `compatibilityDate` in `cloudflare.config.ts` to 2026-12-01 or later, as a new project has it.
+- Before 2026-11-17, a Worker doesn't learn that a client has left, unless it has the flag `enable_request_signal`. Its program goes on, and when it waits for more than
+  30 seconds longer, it can stay in memory. The log has a warning about this.
+- Before 2026-12-01, the log of a trap names only the function that it happened in, and not the ones that called it.
+- Before 2026-04-21, a failure that goes [from one Worker to another](classes.md#methods-that-other-workers-call) loses its status.
+- Before 2025-11-17, a Worker needs a binding for its own Durable Objects, workflows and entrypoints too, unless it has the flag `enable_ctx_exports`.
+
+## Tools
+
+- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.26. That is why `workspace.blood` names this
+  version in a new project. When you have another one, the command in [Get started](../README.md#get-started) installs this one next to it. It also
+  becomes the default for projects that ask for no version, such as those from `blood new`. Projects that ask for a newer one still get that. In those that ask for an
+  older one, Blood says what to do.
+- Cloudflare's own build service, Workers Builds, has neither Blood nor `wasm-ld`. Deploy from your computer, or [from GitHub](deploying.md#from-github).
+- Blood reads no packages through symbolic links. With pnpm, set `nodeLinker: hoisted` in `pnpm-workspace.yaml`.
+- With the workspaces of npm or pnpm, all Workers of a repository [share one `workspace.blood`](deploying.md#several-workers-in-one-repository).
+- When the `package.json` of a Worker lists Vite, Astro or another framework that `cf` knows, `cf` runs that and doesn't build the Worker. Keep such a front end in a folder with a
+  `package.json` of its own, and name what it builds in `wrangler.config.ts`, as in `assetsDirectory: "web/dist"`.
+- The tools were only tested on Linux with an x64 processor, and on macOS with Apple silicon. Nobody has tried them on Linux with an ARM processor yet. Windows isn't supported.
+
+## What was tested
+
+- The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on computers with Linux and macOS. The one with Postgres only runs on Linux.
+- On 2026-12-29, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put the Workers there: those of the
+  tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. All requests came from Workers, inside Cloudflare's network. Nobody
+  opened the public addresses, in a browser or otherwise.
+- Not tried there: R2, receiving mail, schedules, tail Workers, TCP without TLS, StartTLS, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`.
+  Sending mail got as far as Cloudflare's refusal, because the account had no domain.
+- WebSockets to servers on the internet weren't tried anywhere. The tests have a server of their own.
+- All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.

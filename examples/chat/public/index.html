@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Chat</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          1rem/1.5 system-ui,
+          sans-serif;
+      }
+      body {
+        max-width: 40rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      form {
+        display: flex;
+        gap: 0.5rem;
+        align-items: end;
+      }
+      form[hidden] {
+        display: none;
+      }
+      input,
+      button {
+        font: inherit;
+        min-width: 0;
+      }
+      #say input {
+        flex: 1;
+      }
+      ol {
+        list-style: none;
+        padding: 0;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="join">
+      <label>Room <input name="room" value="blood" required /></label>
+      <label>Name <input name="name" required /></label>
+      <button>Join</button>
+    </form>
+    <p id="status" role="status">You are not in a room.</p>
+    <ol id="messages" aria-live="polite"></ol>
+    <form id="say" hidden>
+      <input name="text" aria-label="Message" autocomplete="off" required />
+      <button>Send</button>
+    </form>
+    <script type="module">
+      const [join, status, messages, say] = document.querySelectorAll("[id]");
+      let socket;
+
+      function show(isInRoom) {
+        join.hidden = isInRoom;
+        say.hidden = !isInRoom;
+      }
+
+      join.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const { room, name } = Object.fromEntries(new FormData(join));
+        socket = new WebSocket(
+          `/rooms/${encodeURIComponent(room)}?${new URLSearchParams({ name })}`,
+        );
+        socket.addEventListener("open", () => {
+          show(true);
+          say.elements.text.focus();
+        });
+        socket.addEventListener("close", () => {
+          show(false);
+          status.textContent = "You are not in a room.";
+        });
+        socket.addEventListener("message", ({ data }) => {
+          const news = JSON.parse(data);
+          if (news.type === "here") {
+            status.textContent = `Here now: ${news.names.join(", ")}`;
+          } else {
+            const line = document.createElement("li");
+            line.textContent = `${news.name}: ${news.text}`;
+            messages.append(line);
+          }
+        });
+      });
+
+      say.addEventListener("submit", (event) => {
+        event.preventDefault();
+        socket.send(say.elements.text.value);
+        say.reset();
+      });
+    </script>
+  </body>
+</html>

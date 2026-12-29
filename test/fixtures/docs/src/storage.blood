@@ -1,0 +1,62 @@
+/// The code in `docs/storage.md`, together with `examples/durable-objects`.
+namespace docs_fixture.storage
+
+@derive(std.Json, Eq, Show)
+struct Message { author: str, text: str }
+
+/// Keeps a message under a number of its own.
+fn say(message: Message) needs { workers.Storage } fails { workers.Error } {
+    let number = (workers.Storage.get<u64>("last")? ?? 0) + 1
+    let key = "message/"
+    std.text.push_u64_pad_start(mut key, number, 9, std.text.Char('0'))
+    workers.Storage.put(key, message)?
+    workers.Storage.put("last", number)?
+}
+
+/// The twenty messages that follow the one at `key`, or the first twenty.
+fn messages_after(key: Option<str>) -> Vec<(str, Message)> needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.list(prefix: "message/", start_after: key.clone(), limit: .Some(20))?
+}
+
+/// Puts `n` things on a shelf, and returns how many are there now.
+fn stock(shelf: str, n: i64) -> i64 needs { workers.Storage } fails { workers.Error } {
+    let total = (workers.Storage.get<i64>(shelf)? ?? 0) + n
+    workers.Storage.put(shelf, total)?
+    total
+}
+
+/// Carries `n` things from one shelf to the other, if there are as many.
+fn carry(n: i64, from: str, to: str) needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.transaction() {
+        stock(to, n)?
+        if stock(from, -n)? < 0 { fail workers.Error { message: "there isn't enough on the $from shelf" } }
+    }?
+}
+
+test "carries nothing when there isn't enough" {
+    provide { workers.Memory } {
+        stock("upper", 3)?
+        assert (try carry(5, "upper", "lower")) is .Err(_)
+        assert workers.Storage.list<i64>()? == [("upper", 3)]
+        carry(2, "upper", "lower")?
+        assert workers.Storage.list<i64>()? == [("lower", 2), ("upper", 1)]
+    }
+}
+
+test "lists messages in order, some at a time" {
+    provide { workers.Memory } {
+        for i in 0..45 { say(Message { author: "ada", text: "$i" })? }
+        let texts: Vec<str> = []
+        let last: Option<str> = .None
+        loop {
+            let page = messages_after(last)?
+            if page.is_empty() { break }
+            for (key, message) in page {
+                texts.push(message.text.clone())
+                last = .Some(key.clone())
+            }
+        }
+        assert texts == ["$i" for i in 0..45]
+        assert last == .Some("message/000000045")
+    }
+}

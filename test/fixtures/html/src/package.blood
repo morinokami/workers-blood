@@ -1,0 +1,7 @@
+Package {
+    name: "html_fixture"
+    entry: "html_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

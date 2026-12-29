@@ -1,0 +1,7 @@
+Package {
+    name: "routing_fixture"
+    entry: "routing_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

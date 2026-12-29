@@ -1,0 +1,756 @@
+namespace workers
+
+/// Cloudflare R2: files and other data of any size, by key. What was written can be read at once, from anywhere.
+/// Go through an `R2.Bucket` rather than calling these directly.
+pub shareable service R2 {
+    fn head(binding: str, key: str) -> Option<R2.Object> fails { Error }
+    fn get(binding: str, key: str, options: R2.GetOptions) -> Option<R2.Object> fails { Error }
+    fn put(binding: str, key: str, value: Body, metadata: R2.Metadata, options: R2.PutOptions) -> Option<R2.Object> fails { Error }
+    /// At most 1000 keys.
+    fn delete(binding: str, keys: [str]) fails { Error }
+    fn list(binding: str, options: R2.ListOptions) -> R2.Page fails { Error }
+    /// Returns the ID of the upload.
+    fn create_multipart_upload(binding: str, key: str, metadata: R2.Metadata) -> str fails { Error }
+    fn upload_part(
+        binding: str, key: str, upload_id: str, part_number: u64, value: Body,
+    ) -> R2.UploadedPart fails { Error }
+    /// Takes the parts in the order of their numbers.
+    fn complete_multipart_upload(
+        binding: str, key: str, upload_id: str, parts: [R2.UploadedPart],
+    ) -> R2.Object fails { Error }
+    fn abort_multipart_upload(binding: str, key: str, upload_id: str) fails { Error }
+}
+
+/// An R2 bucket: `const FILES: workers.R2.Bucket = workers.r2("FILES")`.
+@derive(Eq, Show)
+pub struct R2.Bucket { priv binding: str }
+
+/// The bucket that the Worker's configuration binds to `binding`, as in `env: { FILES: bindings.r2() }`.
+pub fn r2(binding: str) -> R2.Bucket { R2.Bucket { binding: copy_of(binding) } }
+
+/// What R2 knows about an object, and the object itself when it comes from `get`.
+@derive(Eq, Show)
+pub struct R2.Object {
+    pub key: str
+    /// The length of the whole object in bytes, also when `body` is only a part of it.
+    pub size: u64
+    /// Changes whenever the bytes do.
+    pub etag: str
+    /// Changes with every upload to the key, even of the same bytes.
+    pub version: str
+    pub uploaded: std.time.Timestamp
+    pub metadata: R2.Metadata = .{}
+    /// The part that `get` was asked for, with the offset and the length that it has in this object.
+    pub range: Option<R2.Range> = .None
+    /// `.Empty` when the object doesn't come from `get`, or when it doesn't meet the condition there. The body of an
+    /// object without any bytes is never `.Empty`.
+    pub body: Body = .Empty
+}
+
+/// The ETag in quotes, the way HTTP headers have it.
+pub fn R2.Object.http_etag(o: R2.Object) -> str { "\"${o.etag}\"" }
+
+/// What to keep with an object, at most 8,192 bytes. `respond` sends everything but `custom` as headers.
+@derive(Eq, Show)
+pub struct R2.Metadata {
+    /// Such as `image/png`.
+    pub content_type: Option<str> = .None
+    pub content_language: Option<str> = .None
+    /// With `attachment; filename="report.pdf"`, browsers save the object instead of showing it.
+    pub content_disposition: Option<str> = .None
+    /// Such as `gzip`, when that is what the bytes are.
+    pub content_encoding: Option<str> = .None
+    /// How long browsers may keep the object, such as `public, max-age=3600`.
+    pub cache_control: Option<str> = .None
+    /// The older way to say that, for the `expires` header.
+    pub cache_expiry: Option<std.time.Timestamp> = .None
+    /// Names and values of your own.
+    pub custom: Vec<(str, str)> = []
+}
+
+/// A part of an object. It stops at the end of the object, however long it should be.
+@derive(Copy, Eq, Show)
+pub enum R2.Range {
+    /// `length` bytes from `offset` on, or all that are left.
+    From { offset: u64, length: Option<u64> = .None }
+    /// The last bytes, this many of them.
+    Suffix(u64)
+}
+
+/// What has to be true of the object that has the key now. An ETag decides alone: next to `etag_matches`,
+/// `uploaded_before` doesn't count, and next to `etag_does_not_match`, `uploaded_after` doesn't.
+@derive(Eq, Show)
+pub struct R2.Condition {
+    /// The `etag` of an object, without quotes, or `*` for any object.
+    pub etag_matches: Option<str> = .None
+    /// The `etag` of an object, without quotes. With `*`, there must be no object yet.
+    pub etag_does_not_match: Option<str> = .None
+    pub uploaded_before: Option<std.time.Timestamp> = .None
+    pub uploaded_after: Option<std.time.Timestamp> = .None
+}
+
+pub struct R2.GetOptions {
+    /// Reads only a part. When the object doesn't have it, `get` fails.
+    pub range: Option<R2.Range> = .None
+    /// When this isn't true, the object comes without its body.
+    pub only_if: R2.Condition = .{}
+}
+
+/// What the operation `R2.put` gets beyond the metadata. `R2.Bucket.put_if` fills it.
+pub struct R2.PutOptions {
+    /// When this isn't true, nothing is stored.
+    pub only_if: R2.Condition = .{}
+}
+
+pub struct R2.ListOptions {
+    pub prefix: str = ""
+    /// With `/`, the list is like the one of a folder: it leaves out the keys that have another `/` after the prefix,
+    /// and has the folders they are in as `prefixes`.
+    pub delimiter: str = ""
+    /// At most 1000, which is also the default. R2 can return fewer, and still have more.
+    pub limit: Option<u64> = .None
+    /// The `cursor` of the page before.
+    pub cursor: Option<str> = .None
+    /// Leaves out the keys up to this one.
+    pub start_after: Option<str> = .None
+    /// Whether the objects come with their metadata. It is empty otherwise.
+    pub metadata: bool = false
+}
+
+/// Some of the objects, in order. There are more objects when there is a cursor.
+@derive(Eq, Show)
+pub struct R2.Page {
+    pub objects: Vec<R2.Object>
+    /// What the keys start with that the delimiter left out, such as `photos/`.
+    pub prefixes: Vec<str> = []
+    pub cursor: Option<str> = .None
+}
+
+/// What R2 knows about an object, without its body.
+pub fn R2.Bucket.head(bucket: R2.Bucket, key: str) -> Option<R2.Object> needs { R2 } fails { Error } {
+    R2.head(bucket.binding, copy_of(key))?
+}
+
+/// An object. Its body stays in JavaScript until `body.text()`, `json`, `bytes` or `each_chunk` reads it. In a
+/// response or another `put`, it goes there without passing through the memory of the Worker's program, so it can
+/// be large.
+pub fn R2.Bucket.get(bucket: R2.Bucket, key: str, options: R2.GetOptions = .{}) -> Option<R2.Object> needs { R2 } fails { Error } {
+    let .Some(object) = R2.get(bucket.binding, copy_of(key), options)? else { return .None }
+    // The range that R2 gives back can be the one it was asked for, such as a suffix.
+    .Some(R2.Object { range: options.range.and_then { move range => range.within(object.size) }, ..object })
+}
+
+/// Stores an object in place of the one that has the key. R2 accepts one write a second to the same key.
+///
+///     FILES.put("logo.png", .Bytes(png), content_type: .Some("image/png"))?
+///     FILES.put("copy.png", logo.body, logo.metadata)?
+///
+/// A body that JavaScript holds, such as the one of a request, goes straight to R2, which has to know its length
+/// beforehand. A request that doesn't say how long it is fails with status 411. `put_if` replaces an object only when
+/// something is true of it, such as that nobody has changed it since.
+pub fn R2.Bucket.put(
+    bucket: R2.Bucket, key: str, value: Body, metadata: R2.Metadata = .{},
+) -> R2.Object needs { R2 } fails { Error } {
+    // Only a condition can keep R2 from storing the object.
+    bucket.put_if(key, value, .{}, metadata)? ?? fail Error { message: "R2 didn't store $key" }
+}
+
+/// Stores an object only if `condition` is true of the one that has the key now. Returns `.None` when it isn't.
+///
+///     let is_mine = FILES.put_if("lock", .Empty, etag_does_not_match: .Some("*"))? is .Some(_)
+pub fn R2.Bucket.put_if(
+    bucket: R2.Bucket, key: str, value: Body, condition: R2.Condition, metadata: R2.Metadata = .{},
+) -> Option<R2.Object> needs { R2 } fails { Error } {
+    if value is .Sent { fail went_out() }
+    R2.put(bucket.binding, copy_of(key), value, metadata, only_if: condition.clone())?
+}
+
+/// Deletes an object. It is no error when there is none.
+pub fn R2.Bucket.delete(bucket: R2.Bucket, key: str) needs { R2 } fails { Error } {
+    let keys: [str; 1] = [key.clone()]
+    R2.delete(bucket.binding, keys)?
+}
+
+/// Deletes any number of objects, 1000 at a time.
+pub fn R2.Bucket.delete_many(bucket: R2.Bucket, keys: [str]) needs { R2 } fails { Error } {
+    let at: u64 = 0
+    while at < keys.len() {
+        let end = std.num.min(at + 1000, keys.len())
+        R2.delete(bucket.binding, keys[at..end])?
+        at = end
+    }
+}
+
+/// The objects whose keys start with `prefix`, in the order of the keys' UTF-8 bytes.
+pub fn R2.Bucket.list(bucket: R2.Bucket, options: R2.ListOptions = .{}) -> R2.Page needs { R2 } fails { Error } {
+    R2.list(bucket.binding, options)?
+}
+
+/// Answers a GET or HEAD request with an object. The response has the object's metadata, an ETag and the time of the
+/// upload as headers, and only the part that the client asks for with a `range` header.
+///
+/// The status is 404 when there is no such object, 304 or 412 when the request has a condition that says so, 416 when
+/// the object doesn't have the range, and 405 when the method is another one. These responses have no body.
+pub fn R2.Bucket.respond(bucket: R2.Bucket, req: Request, key: str) -> Response needs { R2, Streams } fails { Error } {
+    if !(req.method is .Get | .Head) { return Response.empty(405).with_header("allow", "GET, HEAD") }
+    // R2 fails for a key that it can't have, and this one may come from the client.
+    if key == "" || key.len() > 1024 { return .empty(404) }
+    let range: Option<R2.Range> = .None
+    if req.method is .Get && req.header("range") is .Some(text) { range = parse_range(text) }
+    bucket.respond_with(req, copy_of(key), range)?
+}
+
+/// Answers with `range` of the object, or with all of it.
+///
+/// R2 can read conditions and ranges from the `Headers` of a request itself. But then it fails when a client sends an
+/// ETag without quotes, doesn't say which of the conditions isn't met, and knows nothing about `if-range`.
+priv fn R2.Bucket.respond_with(bucket: R2.Bucket, req: Request, key: str, range: Option<R2.Range>) -> Response needs { R2, Streams } fails { Error } {
+    let failure: Option<Error> = .None
+    let found = if req.method is .Head { R2.head(bucket.binding, key)? } else {
+        R2.get(bucket.binding, key, .{ range }) catch {
+            e => {
+                if range is .None { fail e }
+                // This may be because the object doesn't have the range. Its size tells.
+                failure = .Some(e)
+                R2.head(bucket.binding, key)?
+            }
+        }
+    }
+    let .Some(object) = found else { return .empty(404) }
+
+    let metadata = object.metadata
+    let response = Response.empty(200)
+        .with_header("etag", object.http_etag())
+        .with_header("last-modified", http_date(object.uploaded))
+        .with_header("accept-ranges", "bytes")
+        .with_option("cache-control", metadata.cache_control)
+        .with_option("expires", metadata.cache_expiry.map { move at => http_date(at) })
+    if refusal(req, object) is .Some(status) {
+        if object.body is .Stream(stream) { Streams.cancel(stream) }
+        return if status == 304 { response.with_status(304) } else { .empty(status) }
+    }
+
+    let response = response
+        .with_option("content-type", metadata.content_type)
+        .with_option("content-language", metadata.content_language)
+        .with_option("content-disposition", metadata.content_disposition)
+        .with_option("content-encoding", metadata.content_encoding)
+    let .Some(asked) = range else {
+        // A response to HEAD has no body that tells the length.
+        return Response { body: object.body, ..response.with_header("content-length", "${object.size}") }
+    }
+    if req.header("if-range") is .Some(etag) && etag != object.http_etag() {
+        // The client has a part of an object that isn't there any more, and needs all of the new one.
+        if object.body is .Stream(stream) { Streams.cancel(stream) }
+        return bucket.respond_with(req, key, .None)?
+    }
+    let .Some(.From { offset, length: .Some(length) }) = asked.within(object.size) else {
+        return Response.empty(416).with_header("content-range", "bytes */${object.size}")
+    }
+    if failure is .Some(e) { fail e }
+    let part = "bytes $offset-${offset + length - 1}/${object.size}"
+    Response { status: 206, body: object.body, ..response.with_header("content-range", part) }
+}
+
+priv fn Response.with_option(move r: Response, name: str, value: Option<str>) -> Response {
+    if value is .Some(text) { r.with_header(name, text) } else { r }
+}
+
+/// The range with the offset and the length that it has in an object of `size` bytes, or `.None` when there is nothing
+/// of the object in it.
+priv fn R2.Range.within(range: R2.Range, size: u64) -> Option<R2.Range> {
+    let (offset, length) = match range {
+        .From { offset, length } => (offset, length ?? size)
+        .Suffix(length) => (size.saturating_sub(length), length)
+    }
+    if offset >= size || length == 0 { return .None }
+    .Some(.From { offset, length: .Some(std.num.min(length, size - offset)) })
+}
+
+/// The part that a `range` header asks for, when it is one that makes sense. HTTP lets a server ignore the others.
+priv fn parse_range(header: str) -> Option<R2.Range> {
+    let unit: Option<std.text.Pair> = try header.split_once("=")
+    let unit = unit?
+    if !std.text.eq_ignore_ascii_case(unit.before, "bytes") { return .None }
+    let positions: Option<std.text.Pair> = try unit.after.trim_view().split_once("-")
+    let positions = positions?
+    if positions.before == "" { return .Some(.Suffix(parse_position(positions.after)?)) }
+    let offset = parse_position(positions.before)?
+    if positions.after == "" { return .Some(.From { offset }) }
+    let last = parse_position(positions.after)?
+    if last < offset { return .None }
+    .Some(.From { offset, length: .Some(last - offset + 1) })
+}
+
+/// Digits and nothing else.
+priv fn parse_position(text: str) -> Option<u64> {
+    if text == "" || !std.slice.all<u8>(text, { b => std.text.is_ascii_digit(b) }) { return .None }
+    .Some(position(std.text.parse_u64(text) ?? std.u64.MAX))
+}
+
+/// The status to answer with instead of 200, by section 13.2.2 of RFC 9110.
+priv fn refusal(req: Request, object: R2.Object) -> Option<u16> {
+    // In HTTP, time comes in seconds.
+    let uploaded = object.uploaded.ns.div_floor(1_000_000_000)
+    if req.header("if-match") is .Some(tags) {
+        if !lists_etag(tags, object.http_etag(), false) { return .Some(412) }
+    } else if req.header("if-unmodified-since") is .Some(date) {
+        if parse_http_date(date) is .Some(at) && uploaded > at { return .Some(412) }
+    }
+    if req.header("if-none-match") is .Some(tags) {
+        // Cloudflare makes a weak ETag of ours when it compresses the response.
+        if lists_etag(tags, object.http_etag(), true) { return .Some(304) }
+    } else if req.header("if-modified-since") is .Some(date) {
+        if parse_http_date(date) is .Some(at) && uploaded <= at { return .Some(304) }
+    }
+    .None
+}
+
+/// Whether a list of ETags has `etag`, or has everything with a `*`. A weak one is `W/"…"`.
+priv fn lists_etag(list: str, etag: str, weak: bool) -> bool {
+    let tags = list.split(",")
+    tags.any { tag =>
+        let tag = tag.trim_view()
+        tag == etag || tag == "*" || (weak && tag.starts_with("W/") && tag[2..] == etag)
+    }
+}
+
+priv fn http_date(t: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(t), "%a, %d %b %Y %T GMT") }
+
+/// The seconds since 1970 that `Sun, 06 Nov 1994 08:49:37 GMT` stands for. HTTP has two older ways to write a date,
+/// which no client uses any more, and which count as no date here.
+priv fn parse_http_date(text: str) -> Option<i64> {
+    let parts = text.split(" ")
+    if parts.len() != 6 { return .None }
+    let letters = std.text.find("JanFebMarAprMayJunJulAugSepOctNovDec", parts[2]) ?? return .None
+    let month = if letters < 27 { "0${letters / 3 + 1}" } else { "${letters / 3 + 1}" }
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339("${parts[3]}-$month-${parts[1]}T${parts[4]}Z")
+    let at = at?
+    // This finds everything that is wrong with the parts.
+    if http_date(at) == text { .Some(at.ns / 1_000_000_000) } else { .None }
+}
+
+/// An upload in parts, for an object that is too large for one request, or whose length isn't known in time.
+///
+/// Every part has the same size, at least 5 MiB, and only the last one can be smaller. There can be 10,000 of them.
+/// The object is there once the upload is complete. When that doesn't happen within a week, R2 deletes the parts.
+@derive(Eq, Show)
+pub struct R2.MultipartUpload {
+    priv binding: str
+    pub key: str
+    pub upload_id: str
+}
+
+/// A part that R2 has. `complete` needs all of them. As JSON it looks like JavaScript's, for clients that keep the
+/// list: `{"partNumber":1,"etag":"…"}`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct R2.UploadedPart { pub part_number: u64, pub etag: str }
+
+/// Starts an upload in parts.
+///
+///     let upload = FILES.create_multipart_upload("film.mp4", content_type: .Some("video/mp4"))?
+///     let one = upload.upload_part(1, first)?
+///     let two = upload.upload_part(2, second)?
+///     upload.complete([one, two])?
+pub fn R2.Bucket.create_multipart_upload(
+    bucket: R2.Bucket, key: str, metadata: R2.Metadata = .{},
+) -> R2.MultipartUpload needs { R2 } fails { Error } {
+    let copied = copy_of(key)
+    bucket.resume_multipart_upload(copied, R2.create_multipart_upload(bucket.binding, copied, metadata)?)
+}
+
+/// The upload that `create_multipart_upload` started, maybe in another request, by its `key` and its `upload_id`. This
+/// doesn't ask R2 whether there is one.
+pub fn R2.Bucket.resume_multipart_upload(bucket: R2.Bucket, key: str, upload_id: str) -> R2.MultipartUpload {
+    R2.MultipartUpload { binding: bucket.binding.clone(), key: copy_of(key), upload_id: copy_of(upload_id) }
+}
+
+/// Uploads a part, in place of the one that had the number. Numbers start at 1. Parts can come in any order, and from
+/// several requests at once.
+pub fn R2.MultipartUpload.upload_part(
+    upload: R2.MultipartUpload, part_number: u64, value: Body,
+) -> R2.UploadedPart needs { R2 } fails { Error } {
+    if value is .Sent { fail went_out() }
+    R2.upload_part(upload.binding, upload.key, upload.upload_id, part_number, value)?
+}
+
+/// Makes the object from these parts, in the order of their numbers.
+pub fn R2.MultipartUpload.complete(
+    upload: R2.MultipartUpload, parts: [R2.UploadedPart],
+) -> R2.Object needs { R2 } fails { Error } {
+    let sorted = std.slice.to_vec(parts)
+    sorted.sort_by { a, b => a.part_number.cmp(b.part_number) }
+    R2.complete_multipart_upload(upload.binding, upload.key, upload.upload_id, sorted)?
+}
+
+/// Gives up on the upload, and deletes its parts.
+pub fn R2.MultipartUpload.abort(upload: R2.MultipartUpload) needs { R2 } fails { Error } {
+    R2.abort_multipart_upload(upload.binding, upload.key, upload.upload_id)?
+}
+
+/// The buckets of the Worker's configuration.
+pub layer R2.Live: R2 needs { Js } {
+    fn head(binding: str, key: str) -> Option<R2.Object> fails { Error } {
+        read_object(call_host("r2.head", args().binding(binding).text(key))?)
+    }
+
+    fn get(binding: str, key: str, options: R2.GetOptions) -> Option<R2.Object> fails { Error } {
+        let args = args().binding(binding).text(key).range(options.range).condition(options.only_if)
+        read_object(call_host("r2.get", args)?)
+    }
+
+    fn put(binding: str, key: str, value: Body, metadata: R2.Metadata, options: R2.PutOptions) -> Option<R2.Object> fails { Error } {
+        let args = args().binding(binding).text(key).body(value).metadata(metadata).condition(options.only_if)
+        read_object(call_host("r2.put", args, payload_of(value)) catch { e => fail refused_body(e, value) })
+    }
+
+    fn delete(binding: str, keys: [str]) fails { Error } {
+        tell_host("r2.delete", args().binding(binding).texts(keys))?
+    }
+
+    fn list(binding: str, options: R2.ListOptions) -> R2.Page fails { Error } {
+        let args = args().binding(binding).text(options.prefix).text(options.delimiter).option_int(options.limit)
+            .option_text(options.cursor).option_text(options.start_after).bool(options.metadata)
+        let r = call_host("r2.list", args)?
+        let cursor = r.option_text()
+        let prefixes = [r.text() for _ in 0..r.int()]
+        R2.Page { objects: [r.object() for _ in 0..r.int()], prefixes, cursor }
+    }
+
+    fn create_multipart_upload(binding: str, key: str, metadata: R2.Metadata) -> str fails { Error } {
+        let args = args().binding(binding).text(key).metadata(metadata)
+        text_from(bytes_from_host("r2.createMultipartUpload", args)? ?? [])
+    }
+
+    fn upload_part(
+        binding: str, key: str, upload_id: str, part_number: u64, value: Body,
+    ) -> R2.UploadedPart fails { Error } {
+        let args = args().binding(binding).text(key).text(upload_id).int(part_number.to_i64()).body(value)
+        let etag = bytes_from_host("r2.uploadPart", args, payload_of(value)) catch { e => fail refused_body(e, value) }
+        R2.UploadedPart { part_number, etag: text_from(etag ?? []) }
+    }
+
+    fn complete_multipart_upload(
+        binding: str, key: str, upload_id: str, parts: [R2.UploadedPart],
+    ) -> R2.Object fails { Error } {
+        let list: Vec<Js.Value> = [
+            .Object([("partNumber", .int(part.part_number.to_i64())), ("etag", .Text(part.etag.clone()))])
+            for part in parts
+        ]
+        let args = args().binding(binding).text(key).text(upload_id).value(.List(list))
+        let r = call_host("r2.completeMultipartUpload", args)?
+        r.object()
+    }
+
+    fn abort_multipart_upload(binding: str, key: str, upload_id: str) fails { Error } {
+        tell_host("r2.abortMultipartUpload", args().binding(binding).text(key).text(upload_id))?
+    }
+}
+
+// `src/runtime/bindings/r2.js` takes and returns all of these in the same order.
+
+priv fn workers.internal.Args.range(move a: workers.internal.Args, range: Option<R2.Range>) -> workers.internal.Args {
+    match range {
+        .None => a.undefined()
+        .Some(.From { offset, length }) => {
+            a.list(2).int(position(offset).to_i64()).option_int(length.map { move length => position(length) })
+        }
+        .Some(.Suffix(length)) => a.list(3).undefined().undefined().int(position(length).to_i64())
+    }
+}
+
+/// JavaScript doesn't have every number above 2^53, and no object is that large.
+priv fn position(n: u64) -> u64 { std.num.min(n, 1 << 52) }
+
+/// Cloudflare doesn't say how R2 takes an empty condition, so it gets none at all.
+priv fn workers.internal.Args.condition(move a: workers.internal.Args, c: R2.Condition) -> workers.internal.Args {
+    if c == .{} { return a.undefined() }
+    a.list(4).option_text(c.etag_matches).option_text(c.etag_does_not_match)
+        .option_timestamp(c.uploaded_before).option_timestamp(c.uploaded_after)
+}
+
+priv fn workers.internal.Args.metadata(move a: workers.internal.Args, m: R2.Metadata) -> workers.internal.Args {
+    a.list(7).option_text(m.content_type).option_text(m.content_language).option_text(m.content_disposition)
+        .option_text(m.content_encoding).option_text(m.cache_control).option_timestamp(m.cache_expiry)
+        .value(.Object([(name.clone(), .Text(value.clone())) for (name, value) in m.custom]))
+}
+
+priv fn workers.internal.Reader.object(mut r: workers.internal.Reader) -> R2.Object {
+    R2.Object {
+        key: r.text(), size: r.int(), etag: r.text(), version: r.text(), uploaded: r.timestamp()
+        metadata: R2.Metadata {
+            content_type: r.option_text(), content_language: r.option_text(), content_disposition: r.option_text()
+            content_encoding: r.option_text(), cache_control: r.option_text(), cache_expiry: r.option_timestamp()
+            custom: r.pairs()
+        }
+        body: if r.option_ref() is .Some(source) { .Stream(.from_js(source)) } else { .Empty }
+    }
+}
+
+priv fn read_object(move r: workers.internal.Reader) -> Option<R2.Object> {
+    if r.is_null() { .None } else { .Some(r.object()) }
+}
+
+/// R2 doesn't take a body of unknown length. If it is the one of the request, only the client can do something about
+/// that.
+priv fn refused_body(e: Error, value: Body) -> Error {
+    if !e.message.contains("must have a known length") { return e.clone() }
+    if value == .Stream(Stream { source: EVENT }) {
+        return Error { status: 411, message: "the request has to say how long it is, in a content-length header" }
+    }
+    Error { message: "R2 has to know the length of a body beforehand: read it into memory, or upload it in parts" }
+}
+
+/// An object in memory, and its bytes, which `object.body` doesn't have.
+priv struct R2.Stored { object: R2.Object, bytes: Vec<u8> }
+
+priv struct R2.Pending { metadata: R2.Metadata, parts: Map<u64, Vec<u8>> = Map.new() }
+
+priv struct R2.Contents {
+    /// By binding and key.
+    objects: Map<(str, str), R2.Stored> = Map.new()
+    /// The uploads that go on, by binding, key and ID.
+    uploads: Map<(str, str, str), R2.Pending> = Map.new()
+    /// The uploads that are over.
+    finished: Set<(str, str, str)> = Set.new()
+    /// How many versions and IDs there were, for the next one to be different.
+    count: u64 = 0
+}
+
+/// R2 in memory, for tests. It fails where R2 does: for keys and metadata that are too long, for a range that an object
+/// doesn't have, for a limit above 1000, and for uploads whose parts are too small, unequal or missing.
+pub layer R2.Memory: R2 needs { std.sys.Clock } {
+    let contents: std.sync.Shared<std.sync.Mutex<R2.Contents>> = std.sync.Shared.new_mutex<R2.Contents>(R2.Contents {})
+
+    fn head(binding: str, key: str) -> Option<R2.Object> fails { Error } {
+        check_object("head", key)?
+        std.sync.Shared.with_mutex(contents, { mut c => c.object(binding, key) })
+    }
+
+    fn get(binding: str, key: str, options: R2.GetOptions) -> Option<R2.Object> fails { Error } {
+        check_object("get", key)?
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            let .Some(stored) = c.objects.get_view((binding.clone(), key.clone())) else { return .None }
+            let object = stored.object.clone()
+            if !options.only_if.holds(c.object(binding, key))? { return .Some(object) }
+            let bytes = stored.bytes.view_of()
+            if options.range is .Some(range) {
+                let .Some(.From { offset, length: .Some(length) }) = range.within(object.size) else {
+                    fail r2_error("get", "The requested range is not satisfiable", 10039)
+                }
+                bytes = bytes[offset..offset + length]
+            }
+            object.body = .Bytes(std.slice.to_vec(bytes))
+            .Some(object)
+        })
+    }
+
+    fn put(binding: str, key: str, value: Body, metadata: R2.Metadata, options: R2.PutOptions) -> Option<R2.Object> fails { Error } {
+        check_object("put", key, metadata)?
+        let bytes = bytes_in_memory(value)?
+        let uploaded = std.sys.Clock.wall()
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            if !options.only_if.holds(c.object(binding, key))? { return .None }
+            .Some(c.store(binding, key, md5_hex(bytes), bytes, metadata, uploaded))
+        })
+    }
+
+    fn delete(binding: str, keys: [str]) fails { Error } {
+        // `delete_many` sees to that.
+        assert keys.len() <= 1000
+        for key in keys { check_object("delete", key)? }
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            for key in keys { let _ = c.objects.remove((binding.clone(), key.clone())) }
+        })
+    }
+
+    fn list(binding: str, options: R2.ListOptions) -> R2.Page fails { Error } {
+        let limit = options.limit ?? 1000
+        if limit == 0 || limit > 1000 {
+            fail r2_error("list", "MaxKeys params must be positive integer <= 1000.", 10022)
+        }
+        let cursor = options.cursor.clone() ?? ""
+        let start_after = options.start_after.clone() ?? ""
+        let objects: Vec<R2.Object> = []
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            c.objects.for_each { at, stored =>
+                if at.0 == binding && at.1.starts_with(options.prefix) && at.1 > cursor && at.1 > start_after {
+                    let object = stored.object.clone()
+                    if !options.metadata { object.metadata = .{} }
+                    objects.push(object)
+                }
+            }
+        })
+        objects.sort_by { a, b => a.key.cmp(b.key) }
+        let page = R2.Page { objects: [] }
+        let folder = ""
+        let last = ""
+        for object in objects {
+            if folder == "" || !object.key.starts_with(folder) {
+                if page.objects.len() + page.prefixes.len() == limit { return R2.Page { cursor: .Some(last), ..page } }
+                folder = folder_of(object.key, options)
+                if folder == "" { page.objects.push(object.clone()) } else { page.prefixes.push(folder.clone()) }
+            }
+            last = object.key.clone()
+        }
+        page
+    }
+
+    fn create_multipart_upload(binding: str, key: str, metadata: R2.Metadata) -> str fails { Error } {
+        check_object("createMultipartUpload", key, metadata)?
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            c.count += 1
+            let id = "upload-${c.count}"
+            c.uploads.insert((binding.clone(), key.clone(), id.clone()), R2.Pending { metadata: metadata.clone() })
+            id
+        })
+    }
+
+    fn upload_part(
+        binding: str, key: str, upload_id: str, part_number: u64, value: Body,
+    ) -> R2.UploadedPart fails { Error } {
+        let bytes = bytes_in_memory(value)?
+        if part_number == 0 || part_number > 10_000 {
+            let message = "Part number must be between 1 and 10000 (inclusive). Actual value was: $part_number"
+            fail Error { name: "TypeError", message }
+        }
+        let etag = md5_hex(bytes)
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            let at = (binding.clone(), key.clone(), upload_id.clone())
+            let found = c.uploads.modify(at) { mut upload => upload.parts.insert(part_number, bytes.clone()) }
+            if !found { fail no_such_upload("uploadPart") }
+        })
+        R2.UploadedPart { part_number, etag }
+    }
+
+    fn complete_multipart_upload(
+        binding: str, key: str, upload_id: str, parts: [R2.UploadedPart],
+    ) -> R2.Object fails { Error } {
+        let uploaded = std.sys.Clock.wall()
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            let at = (binding.clone(), key.clone(), upload_id.clone())
+            let .Some(upload) = c.uploads.get_view(at) else { fail no_such_upload("completeMultipartUpload") }
+            let (bytes, etag) = joined(upload, parts)?
+            let metadata = upload.metadata.clone()
+            c.finish(at)
+            c.store(binding, key, etag, bytes, metadata, uploaded)
+        })
+    }
+
+    fn abort_multipart_upload(binding: str, key: str, upload_id: str) fails { Error } {
+        std.sync.Shared.with_mutex(contents, { mut c =>
+            let at = (binding.clone(), key.clone(), upload_id.clone())
+            if !c.uploads.contains(at) && !c.finished.contains(at) { fail internal_error("abortMultipartUpload") }
+            c.finish(at)
+        })
+    }
+}
+
+/// Fails for the keys and the metadata that R2 can't have.
+priv fn check_object(action: str, key: str, metadata: R2.Metadata = .{}) fails { Error } {
+    if key.len() > 1024 { fail r2_error(action, "The specified object name is not valid.", 10020) }
+    let length: u64 = 0
+    for (name, value) in metadata.custom { length += name.len() + value.len() }
+    if length > 8192 { fail r2_error(action, "Your metadata headers exceed the maximum allowed metadata size.", 10012) }
+}
+
+priv fn R2.Contents.finish(mut c: R2.Contents, at: (str, str, str)) {
+    let _ = c.uploads.remove(at)
+    let _ = c.finished.insert(at.clone())
+}
+
+/// What R2 knows about an object, without its bytes.
+priv fn R2.Contents.object(c: R2.Contents, binding: str, key: str) -> Option<R2.Object> {
+    let .Some(stored) = c.objects.get_view((binding.clone(), key.clone())) else { return .None }
+    .Some(stored.object.clone())
+}
+
+priv fn R2.Contents.store(
+    mut c: R2.Contents, binding: str, key: str, etag: str, move bytes: Vec<u8>, metadata: R2.Metadata,
+    uploaded: std.time.Timestamp
+) -> R2.Object {
+    c.count += 1
+    let object = R2.Object {
+        key: key.clone(), size: bytes.len(), etag: etag.clone(), version: "version-${c.count}", uploaded
+        metadata: metadata.clone()
+    }
+    c.objects.insert((binding.clone(), key.clone()), R2.Stored { object: object.clone(), bytes })
+    object
+}
+
+/// Whether the condition is true of an object, or of a key that has none.
+priv fn R2.Condition.holds(c: R2.Condition, object: Option<R2.Object>) -> bool fails { Error } {
+    for condition in [c.etag_matches.clone(), c.etag_does_not_match.clone()] {
+        if condition is .Some(etag) && etag.starts_with("\"") {
+            fail Error { name: "TypeError", message: "Conditional ETag should not be wrapped in quotes ($etag)." }
+        }
+    }
+    let .Some(found) = object else { return c.etag_matches is .None && c.uploaded_after is .None }
+    let first = match (c.etag_matches, c.uploaded_before) {
+        (.Some(etag), _) => etag == "*" || etag == found.etag
+        (_, .Some(at)) => found.uploaded.ns < at.ns
+        _ => true
+    }
+    let second = match (c.etag_does_not_match, c.uploaded_after) {
+        (.Some(etag), _) => etag != "*" && etag != found.etag
+        (_, .Some(at)) => found.uploaded.ns > at.ns
+        _ => true
+    }
+    first && second
+}
+
+/// The start of a key up to the delimiter after the prefix, or nothing when it has none.
+priv fn folder_of(key: str, options: R2.ListOptions) -> str {
+    if options.delimiter == "" { return "" }
+    let at = key.find_from(options.delimiter, options.prefix.len()) ?? return ""
+    key[..at + options.delimiter.len()].clone()
+}
+
+/// The bytes and the ETag of the object that the parts make.
+priv fn joined(upload: R2.Pending, parts: [R2.UploadedPart]) -> (Vec<u8>, str) fails { Error } {
+    let action = "completeMultipartUpload"
+    let found: Vec<Vec<u8>> = []
+    let number: u64 = 0
+    for part in parts {
+        if part.part_number == number { fail internal_error(action) }
+        number = part.part_number
+        let unknown = r2_error(action, "One or more of the specified parts could not be found.", 10025)
+        let .Some(bytes) = upload.parts.get_cloned(number) else { fail unknown }
+        if part.etag != md5_hex(bytes) { fail unknown }
+        found.push(bytes)
+    }
+    let whole: Vec<u8> = []
+    let digests: Vec<u8> = []
+    for i in 0..found.len() {
+        let (size, is_last) = (found[i].len(), i == found.len() - 1)
+        if size < 5 * 1024 * 1024 && !is_last {
+            fail r2_error(action, "Your proposed upload is smaller than the minimum allowed object size.", 10011)
+        }
+        if size > found[0].len() || (size < found[0].len() && !is_last) {
+            fail r2_error(action, "There was a problem with the multipart upload.", 10048)
+        }
+        whole.push_bytes(found[i])
+        digests.push_bytes(std.crypto.md5(found[i]))
+    }
+    (whole, "${md5_hex(digests)}-${parts.len()}")
+}
+
+priv fn md5_hex(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.md5(bytes)) }
+
+priv fn bytes_in_memory(value: Body) -> Vec<u8> fails { Error } {
+    if value is .Stream(_) { fail outside_js() }
+    std.slice.to_vec(payload_of(value))
+}
+
+/// An error in R2's own words. The number in it is the only way to tell it from others.
+priv fn r2_error(action: str, message: str, code: u64) -> Error { Error { message: "$action: $message ($code)" } }
+
+/// This is what R2 says to a part that is there twice, and to giving up on an upload that never was.
+priv fn internal_error(action: str) -> Error {
+    r2_error(action, "We encountered an internal error. Please try again.", 10001)
+}
+
+priv fn no_such_upload(action: str) -> Error {
+    r2_error(action, "The specified multipart upload does not exist.", 10024)
+}

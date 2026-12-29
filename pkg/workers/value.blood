@@ -1,0 +1,349 @@
+namespace workers
+
+// The form in which values cross between Blood and JavaScript: one tag byte, then the value.
+// `src/runtime/codec.js` holds the other half. A change here needs a new number in the module name
+// in `host.c`.
+
+priv const TAG_UNDEFINED: u8 = 0
+priv const TAG_NULL: u8 = 1
+priv const TAG_FALSE: u8 = 2
+priv const TAG_TRUE: u8 = 3
+priv const TAG_NUMBER: u8 = 4
+priv const TAG_BIGINT: u8 = 5
+priv const TAG_TEXT: u8 = 6
+priv const TAG_BYTES: u8 = 7
+priv const TAG_DATE: u8 = 8
+priv const TAG_LIST: u8 = 9
+priv const TAG_OBJECT: u8 = 10
+priv const TAG_REF: u8 = 11
+priv const TAG_PAYLOAD: u8 = 12
+priv const TAG_JSON: u8 = 13
+priv const TAG_BINDING: u8 = 14
+priv const TAG_BODY: u8 = 15
+
+/// The integers up to this one, 2^53 - 1, are exact as JavaScript numbers.
+priv const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991
+
+/// A JavaScript value. Plain data is copied. Anything else, such as a `ReadableStream`, stays in
+/// JavaScript, and Blood holds a `Js.Ref` to it.
+@derive(Eq, Show)
+pub enum Js.Value {
+    Undefined
+    Null
+    Bool(bool)
+    Number(f64)
+    BigInt(i64)
+    Text(str)
+    Bytes(Vec<u8>)
+    /// Milliseconds since the Unix epoch.
+    Date(f64)
+    List(Vec<Js.Value>)
+    Object(Vec<(str, Js.Value)>)
+    Ref(Js.Ref)
+    /// JSON text that JavaScript gets the value of. Nothing comes back from there in this form.
+    Json(str)
+}
+
+pub fn Js.Value.text(text: str) -> Js.Value { .Text(copy_of(text)) }
+
+pub fn Js.Value.bool(b: bool) -> Js.Value { .Bool(b) }
+
+pub fn Js.Value.number(n: f64) -> Js.Value { .Number(n) }
+
+/// The object, list or other value that `value` is as JSON: `.json(order)`. Integers that a JavaScript number
+/// could round become BigInts, and those come back as integers.
+pub fn Js.Value.json<T: std.Json>(value: T) -> Js.Value { .Json(std.json.encode(value)) }
+
+/// A number, or a BigInt when `n` is so large that a number could round it.
+pub fn Js.Value.int(n: i64) -> Js.Value {
+    if is_safe_integer(n) { .Number(n.to_f64()) } else { .BigInt(n) }
+}
+
+pub fn Js.Value.timestamp(t: std.time.Timestamp) -> Js.Value { .Date(timestamp_to_ms(t)) }
+
+/// Whether `v` is `null` or `undefined`.
+pub fn Js.Value.is_nullish(v: Js.Value) -> bool { v is .Undefined | .Null }
+
+pub fn Js.Value.as_bool(v: Js.Value) -> Option<bool> {
+    if v is .Bool(b) { .Some(b) } else { .None }
+}
+
+pub fn Js.Value.as_f64(v: Js.Value) -> Option<f64> {
+    if v is .Number(n) { .Some(n) } else { .None }
+}
+
+/// The value as an integer, when it is one: `3`, but not `3.5` or `"3"`.
+pub fn Js.Value.as_i64(v: Js.Value) -> Option<i64> {
+    match v {
+        .BigInt(n) => .Some(n)
+        .Number(n) => {
+            let whole = n.to_i64()
+            if whole.to_f64() == n && whole != std.i64.MAX { .Some(whole) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+pub fn Js.Value.as_str(v: Js.Value) -> Option<view str> {
+    if v is .Text(s) { .Some(s) } else { .None }
+}
+
+pub fn Js.Value.as_bytes(v: Js.Value) -> Option<[u8]> {
+    if v is .Bytes(b) { .Some(b.view_of()) } else { .None }
+}
+
+pub fn Js.Value.as_ref(v: Js.Value) -> Option<Js.Ref> {
+    if v is .Ref(r) { .Some(r) } else { .None }
+}
+
+pub fn Js.Value.as_list(v: Js.Value) -> Option<[Js.Value]> {
+    if v is .List(items) { .Some(items.view_of()) } else { .None }
+}
+
+/// The entry `key` of an object.
+pub fn Js.Value.get(v: Js.Value, key: str) -> Option<view Js.Value> {
+    if v is .Object(entries) {
+        for i in 0..entries.len() {
+            if entries[i].0 == key { return .Some(entries[i].1) }
+        }
+    }
+    .None
+}
+
+/// Reads the value at `at` and moves `at` past it. The runtime wrote these bytes, so a mistake in
+/// them is a bug there, and traps.
+priv fn decode_value(bytes: [u8], mut at: u64) -> Js.Value {
+    let tag = bytes[at]
+    at += 1
+    match tag {
+        TAG_UNDEFINED => .Undefined
+        TAG_NULL => .Null
+        TAG_FALSE => .Bool(false)
+        TAG_TRUE => .Bool(true)
+        TAG_NUMBER => .Number(decode_f64(bytes, mut at))
+        TAG_BIGINT => .BigInt(decode_u64(bytes, mut at).to_i64())
+        TAG_TEXT => .Text(decode_text(bytes, mut at))
+        TAG_BYTES => {
+            let len = decode_u32(bytes, mut at).to_u64()
+            at += len
+            .Bytes(std.slice.to_vec(bytes[at - len..at]))
+        }
+        TAG_DATE => .Date(decode_f64(bytes, mut at))
+        TAG_LIST => {
+            let count = decode_u32(bytes, mut at).to_u64()
+            .List([decode_value(bytes, mut at) for _ in 0..count])
+        }
+        TAG_OBJECT => {
+            let count = decode_u32(bytes, mut at).to_u64()
+            let entries = Vec.with_capacity<(str, Js.Value)>(count)
+            for _ in 0..count {
+                let key = decode_text(bytes, mut at)
+                entries.push((key, decode_value(bytes, mut at)))
+            }
+            .Object(entries)
+        }
+        _ => {
+            assert tag == TAG_REF
+            .Ref(Js.Ref { id: decode_u32(bytes, mut at) })
+        }
+    }
+}
+
+/// Reads the values of a list that a function in `src/runtime/host.js` returned, one after another.
+/// Each side knows what the other one sends, so a value of another kind is a bug, and traps. Like
+/// `workers.internal.Args`, this is only for this package.
+pub struct workers.internal.Reader {
+    priv bytes: Vec<u8>
+    priv at: u64
+}
+
+/// Reads a list from its first value on. No bytes at all stand for null.
+pub fn workers.internal.reader(move bytes: Vec<u8>) -> workers.internal.Reader {
+    assert bytes.is_empty() || bytes[0] == TAG_LIST
+    workers.internal.Reader { bytes, at: 5 }
+}
+
+priv fn reader_of(move bytes: Vec<u8>) -> workers.internal.Reader { workers.internal.reader(bytes) }
+
+pub fn workers.internal.Reader.is_null(r: workers.internal.Reader) -> bool { r.bytes.is_empty() }
+
+/// Whether a value comes next, rather than `null` or `undefined`, which this skips.
+priv fn workers.internal.Reader.has_value(mut r: workers.internal.Reader) -> bool {
+    if r.bytes[r.at] > TAG_NULL { return true }
+    r.at += 1
+    false
+}
+
+priv fn workers.internal.Reader.expect(mut r: workers.internal.Reader, tag: u8) {
+    assert r.bytes[r.at] == tag
+    r.at += 1
+}
+
+pub fn workers.internal.Reader.text(mut r: workers.internal.Reader) -> str {
+    r.expect(TAG_TEXT)
+    decode_text(r.bytes, mut r.at)
+}
+
+pub fn workers.internal.Reader.number(mut r: workers.internal.Reader) -> f64 {
+    r.expect(TAG_NUMBER)
+    decode_f64(r.bytes, mut r.at)
+}
+
+pub fn workers.internal.Reader.int(mut r: workers.internal.Reader) -> u64 { r.number().to_u64() }
+
+pub fn workers.internal.Reader.bool(mut r: workers.internal.Reader) -> bool {
+    let tag = r.bytes[r.at]
+    assert tag == TAG_TRUE || tag == TAG_FALSE
+    r.at += 1
+    tag == TAG_TRUE
+}
+
+/// A `Date`, or milliseconds since the Unix epoch.
+pub fn workers.internal.Reader.timestamp(mut r: workers.internal.Reader) -> std.time.Timestamp {
+    assert r.bytes[r.at] == TAG_DATE || r.bytes[r.at] == TAG_NUMBER
+    r.at += 1
+    timestamp_from_ms(decode_f64(r.bytes, mut r.at))
+}
+
+pub fn workers.internal.Reader.vec(mut r: workers.internal.Reader) -> Vec<u8> {
+    r.expect(TAG_BYTES)
+    let len = decode_u32(r.bytes, mut r.at).to_u64()
+    r.at += len
+    std.slice.to_vec(r.bytes[r.at - len..r.at])
+}
+
+pub fn workers.internal.Reader.ref(mut r: workers.internal.Reader) -> Js.Ref {
+    r.expect(TAG_REF)
+    ref_of(decode_u32(r.bytes, mut r.at))
+}
+
+pub fn workers.internal.Reader.value(mut r: workers.internal.Reader) -> Js.Value { decode_value(r.bytes, mut r.at) }
+
+pub fn workers.internal.Reader.option_text(mut r: workers.internal.Reader) -> Option<str> {
+    if r.has_value() { .Some(r.text()) } else { .None }
+}
+
+pub fn workers.internal.Reader.option_ref(mut r: workers.internal.Reader) -> Option<Js.Ref> {
+    if r.has_value() { .Some(r.ref()) } else { .None }
+}
+
+pub fn workers.internal.Reader.option_int(mut r: workers.internal.Reader) -> Option<u64> {
+    if r.has_value() { .Some(r.int()) } else { .None }
+}
+
+pub fn workers.internal.Reader.option_timestamp(mut r: workers.internal.Reader) -> Option<std.time.Timestamp> {
+    if r.has_value() { .Some(r.timestamp()) } else { .None }
+}
+
+/// How many pairs there are, and then a name, its value, the next name, and so on.
+pub fn workers.internal.Reader.pairs(mut r: workers.internal.Reader) -> Vec<(str, str)> {
+    let count = r.int()
+    let pairs = Vec.with_capacity<(str, str)>(count)
+    for _ in 0..count {
+        let name = r.text()
+        pairs.push((name, r.text()))
+    }
+    pairs
+}
+
+/// An error in the four values that `describeError` in `src/runtime/error.js` gives.
+pub fn workers.internal.Reader.error(mut r: workers.internal.Reader) -> Error {
+    Error { name: r.text(), message: r.text(), retryable: r.bool(), status: r.int().to_u16() }
+}
+
+// Whole milliseconds first: a double can't hold the nanoseconds since 1970.
+priv fn timestamp_from_ms(ms: f64) -> std.time.Timestamp { std.time.Timestamp { ns: ms.to_i64() * 1_000_000 } }
+
+priv fn timestamp_to_ms(t: std.time.Timestamp) -> f64 { (t.ns / 1_000_000).to_f64() }
+
+/// `bytes` as text, with U+FFFD for what isn't UTF-8.
+priv fn text_from(move bytes: Vec<u8>) -> str { std.bytes.Bytes.from_vec(bytes).into_str_lossy() }
+
+/// A copy of `text`, for what outlives the call. When a caller passes a view, such as the path of a request, the
+/// compiler takes `text.clone()` for a part of the request, and so it does with whatever a service makes of `text`.
+/// Then the caller couldn't return it.
+priv fn copy_of(text: str) -> str { "$text" }
+
+priv fn decode_u32(bytes: [u8], mut at: u64) -> u32 {
+    at += 4
+    std.bytes.load_u32_le(bytes, at - 4)
+}
+
+priv fn decode_u64(bytes: [u8], mut at: u64) -> u64 {
+    at += 8
+    std.bytes.load_u64_le(bytes, at - 8)
+}
+
+priv fn decode_f64(bytes: [u8], mut at: u64) -> f64 { std.f64.from_bits(decode_u64(bytes, mut at)) }
+
+priv fn decode_text(bytes: [u8], mut at: u64) -> str {
+    let len = decode_u32(bytes, mut at).to_u64()
+    at += len
+    std.text.from_utf8_lossy(bytes[at - len..at])
+}
+
+priv fn encode_text(mut out: std.bytes.Bytes, tag: u8, text: str) {
+    out.push_byte(tag)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}
+
+priv fn encode_f64(mut out: std.bytes.Bytes, tag: u8, n: f64) {
+    out.push_byte(tag)
+    out.push_u64_le(n.to_bits())
+}
+
+priv fn is_safe_integer(n: i64) -> bool { n <= MAX_SAFE_INTEGER && n >= -MAX_SAFE_INTEGER }
+
+/// `Js.Value.int` without the value in between.
+priv fn encode_i64(mut out: std.bytes.Bytes, n: i64) {
+    if is_safe_integer(n) {
+        encode_f64(mut out, TAG_NUMBER, n.to_f64())
+    } else {
+        out.push_byte(TAG_BIGINT)
+        out.push_u64_le(n.to_u64())
+    }
+}
+
+priv fn encode_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_byte(TAG_BYTES)
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+priv fn encode_ref(mut out: std.bytes.Bytes, tag: u8, ref: Js.Ref) {
+    out.push_byte(tag)
+    out.push_u32_le(ref.id)
+}
+
+priv fn encode_value(mut out: std.bytes.Bytes, value: Js.Value) {
+    match value {
+        .Undefined => out.push_byte(TAG_UNDEFINED)
+        .Null => out.push_byte(TAG_NULL)
+        .Bool(b) => out.push_byte(if b { TAG_TRUE } else { TAG_FALSE })
+        .Number(n) => encode_f64(mut out, TAG_NUMBER, n)
+        .BigInt(n) => {
+            out.push_byte(TAG_BIGINT)
+            out.push_u64_le(n.to_u64())
+        }
+        .Text(text) => encode_text(mut out, TAG_TEXT, text)
+        .Bytes(bytes) => encode_bytes(mut out, bytes)
+        .Date(ms) => encode_f64(mut out, TAG_DATE, ms)
+        .List(items) => {
+            out.push_byte(TAG_LIST)
+            out.push_u32_le(items.len().to_u32())
+            for item in items { encode_value(mut out, item) }
+        }
+        .Object(entries) => {
+            out.push_byte(TAG_OBJECT)
+            out.push_u32_le(entries.len().to_u32())
+            for i in 0..entries.len() {
+                out.push_u32_le(entries[i].0.len().to_u32())
+                out.push_str(entries[i].0)
+                encode_value(mut out, entries[i].1)
+            }
+        }
+        .Ref(ref) => encode_ref(mut out, TAG_REF, ref)
+        .Json(text) => encode_text(mut out, TAG_JSON, text)
+    }
+}

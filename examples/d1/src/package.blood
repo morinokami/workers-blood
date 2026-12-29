@@ -1,0 +1,12 @@
+Package {
+    name: "d1_example"
+    entry: "d1_example.main"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+        Dep { name: "workers.sql", caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

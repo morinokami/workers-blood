@@ -1,0 +1,570 @@
+// One wasm instance and the imports Blood calls through it.
+//
+// Blood code that waits on a promise is suspended with its stack in place (JSPI), and part of that
+// stack lives in linear memory. A second call into the same instance would run on top of the first
+// one's frames, and could read or overwrite them. So an instance serves one event at a time, and
+// `Pool` hands each event an instance of its own.
+
+import { asBytes, decodeText, decodeValues, encodeText, Writer } from "./codec.js";
+import { describeError } from "./error.js";
+import { host } from "./host.js";
+import { json } from "./json.js";
+import { explainTrap } from "./trap.js";
+
+/** The module name of every import. The number goes up when the imports or the encoding change. */
+export const IMPORT_MODULE = "workers-blood/1";
+
+// Fixed entries of the reference table. `pkg/workers/js.blood` names the same numbers.
+const REF_EVENT = 1;
+const REF_ENV = 2;
+const REF_CTX = 3;
+const REF_GLOBAL = 4;
+const REF_HOST = 5;
+const REF_FIRST_FREE = 6;
+
+// What to do with the target: `Js.Op` in `pkg/workers/js.blood`.
+const OP_CALL = 0;
+const OP_GET = 1;
+const OP_SET = 2;
+const OP_NEW = 3;
+const OP_START = 4;
+const OP_WAIT = 5;
+
+// How the result crosses back: `Js.Want` in `pkg/workers/js.blood`.
+const WANT_NOTHING = 0;
+const WANT_REF = 1;
+const WANT_BYTES = 2;
+const WANT_JSON = 3;
+const WANT_VALUE = 4;
+
+/** The result is null or undefined. */
+const NULLISH = -1;
+/** The result is a promise, which `wait` waits for. */
+const PENDING = -2;
+/** The call threw. The error's encoded length is `FAILED - result`. */
+const FAILED = -3;
+
+/** How many idle instances wait for the next event. Any number run at once when they have to. */
+const MAX_IDLE_INSTANCES = 16;
+/** An instance whose memory grew past this isn't kept, so that idle ones never take up more than half of the 128 MB. */
+const MAX_IDLE_MEMORY = 4 * 1024 * 1024;
+
+export class Instance {
+  /** @type {WebAssembly.Exports} */
+  #exports;
+  /** @type {Uint8Array} */
+  #memory = new Uint8Array(0);
+  /** Blood's `main`, as a function that returns a promise. @type {((...args: unknown[]) => Promise<unknown>) | undefined} */
+  #main;
+
+  /** What Blood refers to by number during the current event. @type {Map<number, unknown>} */
+  #refs = new Map();
+  /** The number of each of these, and how often Blood got it. @type {Map<unknown, { id: number, uses: number }>} */
+  #numbers = new Map();
+  #nextRef = REF_FIRST_FREE;
+  /** The result Blood is about to collect with `take`. @type {Uint8Array | undefined} */
+  #result;
+  /** The promise Blood is about to `wait` for. @type {{ promise: PromiseLike<unknown>, want: number } | undefined} */
+  #pending;
+  /** Throws at the point where Blood waits. @type {((reason: unknown) => void) | undefined} */
+  #interrupt;
+  /** @type {{ reason: unknown } | undefined} */
+  #cancelled;
+  /** What the next wait fails with. @type {Error | undefined} */
+  #interruption;
+  /** Whether `main` only runs to tell what it handles. */
+  #describing;
+
+  /**
+   * @param {WebAssembly.Module} module
+   * @param {boolean} [describing]
+   */
+  constructor(module, describing = false) {
+    this.#describing = describing;
+    const instance = new WebAssembly.Instance(module, {
+      [IMPORT_MODULE]: {
+        call: this.#call.bind(this),
+        // Only these two suspend. A suspending import costs a turn of the event loop even when it
+        // has its answer at hand, and cannot be called from a synchronous callback.
+        wait: this.#suspending(() => this.#wait()),
+        sleep: this.#suspending((/** @type {number} */ ms) => this.#sleep(ms)),
+        take: this.#take.bind(this),
+        release: this.#release.bind(this),
+        now: Date.now,
+        random: this.#random.bind(this),
+      },
+    });
+    this.#exports = instance.exports;
+    /** @type {undefined | (() => void)} */ (this.#exports.__wasm_call_ctors)?.();
+  }
+
+  /** Whether the next event can have this instance, now that `run` is over and didn't reject. */
+  get isReusable() {
+    return !this.#cancelled && this.#bytes().length <= MAX_IDLE_MEMORY;
+  }
+
+  /**
+   * Runs `main` for one event. When this rejects, the instance is spent: its stack and its heap are as
+   * the trap or the interrupt left them.
+   * @param {import("./event.js").Event} event
+   */
+  async run(event) {
+    if (!WebAssembly.promising) {
+      throw new Error(
+        "workers-blood needs JavaScript Promise Integration, which this runtime doesn't have: " +
+          "update the npm package wrangler",
+      );
+    }
+    // Blood's `main` takes the arguments of C's, of which a Worker has none.
+    const main = (this.#main ??= WebAssembly.promising(
+      /** @type {Function} */ (this.#exports.main),
+    ));
+    this.#begin(event);
+    try {
+      await main(0, 0, 0);
+    } catch (error) {
+      throw explainTrap(this.#exports, error);
+    } finally {
+      this.#refs = new Map();
+      this.#numbers = new Map();
+      this.#result = undefined;
+      this.#pending = undefined;
+      // It would keep what the last wait brought.
+      this.#interrupt = undefined;
+      this.#interruption = undefined;
+    }
+  }
+
+  /**
+   * Runs `main` without an event, so that it calls `is` and `isClass` for everything it handles.
+   * @param {WebAssembly.Module} module
+   * @param {{ is: Function, isClass: Function, env?: undefined, ctx?: undefined }} listener
+   */
+  static describe(module, listener) {
+    const instance = new Instance(module, true);
+    instance.#begin(listener);
+    try {
+      /** @type {Function} */ (instance.#exports.main)(0, 0, 0);
+    } catch (error) {
+      throw explainTrap(instance.#exports, error);
+    }
+  }
+
+  /**
+   * Makes an import that suspends Blood until its promise settles. Describing takes no such thing, and
+   * works without JSPI.
+   * @param {(...args: any[]) => Promise<unknown>} fn
+   */
+  #suspending(fn) {
+    if (this.#describing || !WebAssembly.Suspending) return () => {};
+    return new WebAssembly.Suspending(fn);
+  }
+
+  /** @param {{ env?: unknown, ctx?: unknown }} event */
+  #begin(event) {
+    this.#nextRef = REF_FIRST_FREE;
+    this.#refs = new Map(
+      /** @type {[number, unknown][]} */ ([
+        [REF_EVENT, event],
+        [REF_ENV, event.env],
+        [REF_CTX, event.ctx],
+        [REF_GLOBAL, globalThis],
+        [REF_HOST, host],
+      ]),
+    );
+  }
+
+  /**
+   * Ends the event where it waits, now or the next time it does. Blood gets no say: code after the
+   * wait could mistake the interruption for an answer, and write something wrong because of it.
+   * @param {unknown} reason
+   */
+  cancel(reason) {
+    this.#cancelled = { reason };
+    this.#interrupt?.(reason);
+  }
+
+  /**
+   * Has the call that Blood waits for fail with `error`, or the next one it waits for. Unlike `cancel`, this lets
+   * Blood deal with it and go on.
+   * @param {Error} [error] without one, a call that hasn't failed yet no longer will
+   */
+  interrupt(error) {
+    this.#interruption = error;
+    if (error) this.#interrupt?.(error);
+  }
+
+  #bytes() {
+    const { buffer } = /** @type {WebAssembly.Memory} */ (this.#exports.memory);
+    // Growing the memory detaches the old buffer.
+    if (this.#memory.buffer !== buffer) this.#memory = new Uint8Array(buffer);
+    return this.#memory;
+  }
+
+  /**
+   * The number of `value`. It is always the same one, so that Blood can compare two references.
+   * @param {unknown} value
+   */
+  #ref(value) {
+    let number = this.#numbers.get(value);
+    if (!number) {
+      number = { id: this.#nextRef++, uses: 0 };
+      this.#numbers.set(value, number);
+      this.#refs.set(number.id, value);
+    }
+    number.uses++;
+    return number.id;
+  }
+
+  /**
+   * @param {number} id
+   * @returns {any}
+   */
+  #deref(id) {
+    const value = this.#refs.get(id);
+    if (value === undefined) {
+      throw new TypeError(
+        `reference ${id} is gone: it was released, or it is a body that was used before. ` +
+          "A body can be used once: `body.tee()` makes two of it, and `clone()` doesn't",
+      );
+    }
+    return value;
+  }
+
+  /** @param {number} id */
+  #release(id) {
+    const value = this.#refs.get(id);
+    const number = this.#numbers.get(value);
+    // The fixed entries have no number here, and stay.
+    if (number?.id !== id || --number.uses > 0) return;
+    this.#numbers.delete(value);
+    this.#refs.delete(id);
+  }
+
+  /**
+   * A body that is about to be used up. Nobody can read it again, and an event can go on for hours after that.
+   * @param {number} id
+   */
+  #handOver(id) {
+    const body = this.#deref(id);
+    this.#release(id);
+    return body;
+  }
+
+  /**
+   * Copies the last result to `to`.
+   * @param {number} to
+   * @param {number} length
+   */
+  #take(to, length) {
+    const result = this.#result;
+    if (result?.length !== length >>> 0)
+      throw new Error("workers-blood: there is no such result to take");
+    this.#result = undefined;
+    this.#bytes().set(result, to >>> 0);
+  }
+
+  /**
+   * Does `op` to a referenced object and reports the result, or `PENDING` when it is a promise.
+   * @param {number} op
+   * @param {number} target
+   * @param {number} namePtr
+   * @param {number} nameLen
+   * @param {number} argsPtr
+   * @param {number} argsLen
+   * @param {number} payloadPtr
+   * @param {number} payloadLen
+   * @param {number} want
+   * @returns {number}
+   */
+  #call(op, target, namePtr, nameLen, argsPtr, argsLen, payloadPtr, payloadLen, want) {
+    if (this.#cancelled) throw this.#cancelled.reason;
+    try {
+      if (this.#describing && target !== REF_EVENT) {
+        throw new Error(
+          "this only works while the Worker handles an event, and not while it is being built",
+        );
+      }
+      const bytes = this.#bytes();
+      const name = decodeText(bytes, namePtr >>> 0, nameLen >>> 0);
+      const args = decodeValues(bytes, argsPtr >>> 0, (argsPtr >>> 0) + (argsLen >>> 0), {
+        ref: (id) => this.#deref(id),
+        body: (id) => this.#handOver(id),
+        binding: (name) => bindingOf(this.#refs.get(REF_ENV), this.#refs.get(REF_CTX), name),
+        payload: bytes.subarray(payloadPtr >>> 0, (payloadPtr >>> 0) + (payloadLen >>> 0)),
+      });
+      const result = operate(op, this.#deref(target >>> 0), name, args);
+      if (op === OP_START) {
+        const started = Promise.resolve(result);
+        // Whoever waits for it sees the failure, and nobody has to.
+        started.catch(() => {});
+        return this.#ref(started);
+      }
+      if (isThenable(result)) {
+        this.#pending = { promise: result, want };
+        return PENDING;
+      }
+      return this.#settle(result, want);
+    } catch (error) {
+      return this.#fail(error);
+    }
+  }
+
+  /**
+   * Waits for the promise the last `call` left. JSPI suspends Blood until this settles.
+   * @returns {Promise<number>}
+   */
+  async #wait() {
+    const pending = this.#pending;
+    this.#pending = undefined;
+    if (!pending) throw new Error("workers-blood: there is nothing to wait for");
+    let value;
+    try {
+      value = await this.#interruptible(pending.promise);
+    } catch (error) {
+      if (this.#cancelled) throw this.#cancelled.reason;
+      if (error === this.#interruption) this.#interruption = undefined;
+      return this.#fail(error);
+    }
+    try {
+      return this.#settle(value, pending.want);
+    } catch (error) {
+      return this.#fail(error);
+    }
+  }
+
+  /**
+   * Blood's sleep can't fail, so an interruption only ends it. The next call fails instead.
+   * @param {number} ms
+   */
+  async #sleep(ms) {
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    try {
+      await this.#interruptible(new Promise((resolve) => (timer = setTimeout(resolve, ms))));
+    } catch {
+      // A Durable Object couldn't sleep before it goes off.
+      clearTimeout(timer);
+      if (this.#cancelled) throw this.#cancelled.reason;
+    }
+  }
+
+  /**
+   * `promise`, or a rejection as soon as Blood is cancelled or interrupted.
+   * @template T
+   * @param {PromiseLike<T>} promise
+   * @returns {Promise<T>}
+   */
+  #interruptible(promise) {
+    return new Promise((resolve, reject) => {
+      this.#interrupt = reject;
+      promise.then(resolve, reject);
+      if (this.#cancelled) reject(this.#cancelled.reason);
+      else if (this.#interruption) reject(this.#interruption);
+    });
+  }
+
+  /**
+   * @param {number} to
+   * @param {number} length
+   */
+  #random(to, length) {
+    crypto.getRandomValues(this.#bytes().subarray(to >>> 0, (to >>> 0) + (length >>> 0)));
+  }
+
+  /**
+   * @param {unknown} value
+   * @param {number} want
+   * @returns {number}
+   */
+  #settle(value, want) {
+    if (want === WANT_NOTHING) return 0;
+    if (value === undefined || value === null) return NULLISH;
+    switch (want) {
+      case WANT_REF:
+        return this.#ref(value);
+      case WANT_BYTES: {
+        const bytes = typeof value === "string" ? encodeText(value) : asBytes(value);
+        if (!bytes) throw new TypeError(`expected text or bytes, not ${describe(value)}`);
+        return this.#give(bytes);
+      }
+      case WANT_JSON: {
+        const text = json(value);
+        if (text === undefined) throw new TypeError(`${describe(value)} has no JSON form`);
+        return this.#give(encodeText(text));
+      }
+      case WANT_VALUE: {
+        const writer = new Writer((object) => this.#ref(object));
+        writer.value(value);
+        return this.#give(writer.finish());
+      }
+      default:
+        throw new Error(`workers-blood: unknown result kind ${want}`);
+    }
+  }
+
+  /** @param {Uint8Array} bytes */
+  #give(bytes) {
+    this.#result = bytes;
+    return bytes.length;
+  }
+
+  /**
+   * @param {unknown} error
+   * @returns {number}
+   */
+  #fail(error) {
+    const writer = new Writer(() => 0);
+    for (const value of describeError(error)) writer.value(value);
+    return FAILED - this.#give(writer.finish());
+  }
+}
+
+/**
+ * @param {number} op
+ * @param {any} target
+ * @param {string} name
+ * @param {any[]} args
+ * @returns {unknown}
+ */
+function operate(op, target, name, args) {
+  switch (op) {
+    case OP_CALL:
+    case OP_START: {
+      const { owner, value, key } = follow(target, name);
+      if (typeof value !== "function")
+        throw new TypeError(`${describe(owner)} has no method ${key}`);
+      return Reflect.apply(value, owner, args);
+    }
+    case OP_GET:
+      return follow(target, name).value;
+    case OP_SET: {
+      const { owner, key } = follow(target, name);
+      owner[key] = args[0];
+      return undefined;
+    }
+    case OP_NEW: {
+      const { value } = follow(target, name);
+      if (typeof value !== "function") throw new TypeError(`${name} is not a constructor`);
+      return Reflect.construct(value, args);
+    }
+    case OP_WAIT:
+      return target;
+    default:
+      throw new Error(`workers-blood: unknown operation ${op}`);
+  }
+}
+
+/**
+ * What the Worker's configuration binds to a name, or else the Worker's own class of that name.
+ * @param {any} env
+ * @param {any} ctx
+ * @param {string} name
+ */
+function bindingOf(env, ctx, name) {
+  const binding = env?.[name] ?? namespaceOf(ctx?.exports?.[name]);
+  if (binding === undefined || binding === null) {
+    throw new ReferenceError(
+      ctx && !ctx.exports
+        ? `the Worker's configuration has no binding called ${name}. With a compatibility date before 2025-11-17, ` +
+            "the Worker needs one for its own classes too"
+        : `the Worker's configuration has neither a binding nor an export called ${name}`,
+    );
+  }
+  return binding;
+}
+
+/**
+ * A class of Durable Objects is among the exports even if the configuration doesn't name it. It has no objects then.
+ * @param {any} own
+ */
+function namespaceOf(own) {
+  return typeof own === "function" && !own.idFromName ? undefined : own;
+}
+
+/**
+ * Follows a dotted path, so that `crypto.subtle.digest` takes one call.
+ * @param {any} target
+ * @param {string} path
+ */
+function follow(target, path) {
+  let owner = target;
+  let from = 0;
+  for (let dot = path.indexOf("."); dot !== -1; dot = path.indexOf(".", from)) {
+    const key = path.slice(from, dot);
+    const next = owner[key];
+    if (next === undefined || next === null)
+      throw new TypeError(`${describe(owner)} has no ${key}`);
+    owner = next;
+    from = dot + 1;
+  }
+  const key = path.slice(from);
+  return { owner, key, value: owner[key] };
+}
+
+/**
+ * Whether to wait for `value`. What a call over Workers RPC returns is one of these, and a function too.
+ * @param {any} value
+ * @returns {value is PromiseLike<unknown>}
+ */
+function isThenable(value) {
+  return typeof value?.then === "function";
+}
+
+/** @param {unknown} value */
+function describe(value) {
+  if (value === undefined || value === null) return String(value);
+  if (typeof value !== "object") return `a ${typeof value}`;
+  return `a ${value.constructor?.name || "JavaScript object"}`;
+}
+
+/** Hands out instances so that no two events ever share one. */
+export class Pool {
+  #module;
+  /** @type {Instance[]} */
+  #idle = [];
+
+  /** @param {WebAssembly.Module} module */
+  constructor(module) {
+    this.#module = module;
+  }
+
+  /**
+   * Runs `main` for an event, on an instance nothing else is using.
+   *
+   * No event ever waits for another one's instance: workerd ends a request that waits for a
+   * different request to settle its promise.
+   * @param {import("./event.js").Event} event
+   */
+  run(event) {
+    const done = this.#run(this.#idle.pop() ?? new Instance(this.#module), event);
+    // Cloudflare drops an event when nobody waits for it any more, and then Blood would stay suspended,
+    // and hold on to its instance, for as long as the isolate lives.
+    event.ctx.waitUntil(done.catch(() => {}));
+    return done;
+  }
+
+  /**
+   * @param {Instance} instance
+   * @param {import("./event.js").Event} event
+   */
+  async #run(instance, event) {
+    event.begin();
+    event.interrupt = (error) => instance.interrupt(error);
+    event.cancel = (reason) => instance.cancel(reason);
+    const leave = () => (event.answered ? event.wrapUp() : event.cancel(event.signal?.reason));
+    if (event.signal?.aborted) leave();
+    else event.signal?.addEventListener("abort", leave);
+    try {
+      // When this throws, the instance is left to the garbage collector.
+      await instance.run(event);
+    } finally {
+      // From here on, the instance can have another event.
+      event.interrupt = event.cancel = () => {};
+      event.signal?.removeEventListener("abort", leave);
+      event.end();
+    }
+    if (instance.isReusable && this.#idle.length < MAX_IDLE_INSTANCES) this.#idle.push(instance);
+    if (event.failure) throw event.failure;
+  }
+}

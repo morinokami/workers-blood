@@ -1,0 +1,161 @@
+namespace workers.queues_tests
+
+const ORDERS: workers.Queue = workers.queue("ORDERS")
+const OTHERS: workers.Queue = workers.queue("OTHERS")
+
+@derive(std.Json, Eq, Show)
+struct Order { id: str, total: i64 }
+
+@derive(std.Json, Eq, Show)
+enum Size { Small, Large }
+
+fn message(move body: workers.Queue.Message.Body) -> workers.Queue.Message { workers.Queue.Message { id: "7", body } }
+
+// Text can be a part of a request or of a batch, and what comes back can still be returned.
+
+fn queue_of(req: workers.Request) -> workers.Queue { workers.queue(req.path()) }
+
+fn send_path(req: workers.Request) needs { workers.Queues } fails { workers.Error } {
+    ORDERS.send(req.path())?
+    ORDERS.send_json(req.path().to_owned())?
+    ORDERS.send_bytes(req.path())?
+}
+
+fn first_text(batch: workers.Queue.Batch) -> str { batch.messages[0].text() }
+
+fn first_bytes(batch: workers.Queue.Batch) -> Vec<u8> { batch.messages[0].bytes() }
+
+fn first_json(batch: workers.Queue.Batch) -> str fails { workers.Error } { batch.messages[0].json()? }
+
+test "keeps text that belongs to a request or to a batch" {
+    provide { workers.Memory } {
+        let req = workers.Request.get("https://x/a")
+        assert queue_of(req) == workers.queue("/a")
+        send_path(req)?
+        let messages = workers.Queues.Memory.sent(ORDERS)
+        assert [message.text() for message in messages] == ["/a", "/a", "/a"]
+        let batch = workers.Queue.Batch { queue: "q", messages }
+        assert (first_text(batch), first_bytes(batch).len(), first_json(batch)?) == ("/a", 2, "/a")
+    }
+}
+
+test "remembers what was sent, and to which queue" {
+    provide { workers.Memory } {
+        let raw: Vec<u8> = [0, 255]
+        ORDERS.send("one")?
+        OTHERS.send("two", delay: .Some(std.time.seconds(60)))?
+        ORDERS.send_json(Order { id: "a", total: 3 })?
+        ORDERS.send_bytes(raw)?
+        ORDERS.send_batch([.Text("x"), .json("y")], delay: .Some(std.time.seconds(5)))?
+        ORDERS.send_batch([])?
+        let sent = workers.Queues.Memory.sent(ORDERS)
+        assert [one.body.clone() for one in sent] == [
+            .Text("one"), .Json(r#"{"id":"a","total":3}"#), .Bytes(raw), .Text("x"), .Text("y"),
+        ]
+        assert [one.id.clone() for one in sent] == ["1", "3", "4", "5", "6"]
+        let five = std.time.seconds(5)
+        assert workers.Queues.Memory.delays(ORDERS) == [.None, .None, .None, .Some(five), .Some(five)]
+        assert workers.Queues.Memory.delays(OTHERS) == [.Some(std.time.seconds(60))]
+    }
+}
+
+test "refuses more than 100 messages at once" {
+    provide { workers.Memory } {
+        ORDERS.send_batch([.json(n) for n in 1i64..=100])?
+        let result = try ORDERS.send_batch([.json(n) for n in 1i64..=101])
+        assert result == .Err(workers.Error { message: "a queue takes at most 100 messages at once, not 101" })
+        assert workers.Queues.Memory.sent(ORDERS).len() == 100
+    }
+}
+
+test "reads a message as text, bytes and JSON" {
+    let order = Order { id: "a", total: 9_007_199_254_740_993 }
+    let sent = message(.json(order))
+    assert sent.text() == r#"{"id":"a","total":9007199254740993}"#
+    assert sent.bytes() == std.bytes.of_str(sent.text())
+    assert sent.json<Order>()? == order
+    // JSON that somebody sent as text or as bytes.
+    assert message(.Text(sent.text())).json<Order>()? == order
+    assert message(.Bytes(sent.bytes())).json<Order>()? == order
+    assert message(.Bytes([0xff])).text() == "\u{FFFD}"
+}
+
+test "knows a JSON string from JSON in a text" {
+    // A string that was sent as JSON arrives as text.
+    assert message(.Text("hello")).json<str>()? == "hello"
+    assert message(.Text("5")).json<str>()? == "5"
+    assert message(.Text("5")).json<i64>()? == 5
+    assert message(.Text("Small")).json<Size>()? == .Small
+    assert message(.Text("null")).json<Option<str>>()? == .Some("null")
+    assert message(.Json("null")).json<Option<str>>()? == .None
+    let anything: Vec<std.json.Value> = [message(.Text("5")).json()?, message(.Json("5")).json()?]
+    assert "$anything" == r#"["5", 5]"#
+}
+
+/// What `Queue.Message.json` says about a message that isn't an order.
+fn complaint(move body: workers.Queue.Message.Body) -> str {
+    match try message(body).json<Order>() {
+        .Ok(order) => "$order"
+        .Err(e) => "$e"
+    }
+}
+
+test "says which message isn't the expected JSON" {
+    let what = "BadJson: message 7 isn't the expected JSON"
+    assert complaint(.Text("junk")) == "$what: expected a JSON value, found Token.Other at byte 0"
+    assert complaint(.Json("{}")) == "$what: field `id`: expected str, found Token.Missing at byte 0"
+    assert complaint(.Bytes([0xff])) == "BadJson: message 7 isn't UTF-8"
+}
+
+/// Does what the message says.
+fn work(message: workers.Queue.Message) needs { workers.Queues } fails { workers.Error } {
+    match message.text() {
+        "ack" => message.ack()
+        "retry" => message.retry(delay: .Some(std.time.seconds(9)))
+        "ack and fail" => {
+            message.ack()
+            fail workers.Error { message: "too late" }
+        }
+        "fail" => fail workers.Error { message: "as told" }
+        _ => {}
+    }
+}
+
+test "decides about each message by itself" {
+    provide { workers.Memory } {
+        let bodies = ["ok", "fail", "ack", "retry", "ack and fail", "fine"]
+        let messages = [workers.Queue.Message { id: body.clone(), body: .Text(body.clone()) } for body in bodies]
+        workers.Queue.Batch { queue: "q", messages }.each { message => try work(message) }
+        assert workers.Queues.Memory.acked() == ["ok", "ack", "ack and fail", "fine"]
+        assert workers.Queues.Memory.retried() == [("fail", .None), ("retry", .Some(std.time.seconds(9)))]
+    }
+}
+
+test "counts the first decision about each delivery of a message" {
+    provide { workers.Memory } {
+        for attempts in 1u64..=2 {
+            let message = workers.Queue.Message { id: "7", attempts, body: .Text(if attempts == 1 { "fail" } else { "ok" }) }
+            workers.Queue.Batch { queue: "q", messages: [message.clone()] }.each { message => try work(message) }
+            message.retry(delay: .Some(std.time.seconds(9)))
+            message.ack()
+        }
+        assert workers.Queues.Memory.retried() == [("7", .None)]
+        assert workers.Queues.Memory.acked() == ["7"]
+    }
+}
+
+test "decides about a whole batch" {
+    let batch = workers.Queue.Batch { queue: "q", messages: [.{ id: "a", body: .Text("") }, .{ id: "b", body: .Text("") }] }
+    provide { workers.Memory } {
+        batch.messages[0].retry()
+        batch.ack_all()
+        assert workers.Queues.Memory.acked() == ["b"]
+        assert workers.Queues.Memory.retried() == [("a", .None)]
+    }
+    provide { workers.Memory } {
+        batch.messages[1].ack()
+        batch.retry_all(delay: .Some(std.time.seconds(1)))
+        assert workers.Queues.Memory.acked() == ["b"]
+        assert workers.Queues.Memory.retried() == [("a", .Some(std.time.seconds(1)))]
+    }
+}

@@ -1,0 +1,186 @@
+namespace workers.storage_tests
+
+@derive(std.Json, Eq, Show)
+struct Note { title: str, done: bool = false }
+
+/// What a failing test sees of an error.
+fn text_of<T>(result: Result<T, workers.Error>) -> str {
+    match result {
+        .Ok(_) => "ok"
+        .Err(e) => "$e"
+    }
+}
+
+fn keys(options: workers.Storage.ListOptions = .{}) -> str needs { workers.Storage } fails { workers.Error } {
+    std.text.join([key.clone() for (key, _) in workers.Storage.list_values(options)?], " ")
+}
+
+// A key can be a part of a request, and what comes back can still be returned.
+
+fn note(req: workers.Request) -> Option<Note> needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.get(req.path())?
+}
+
+fn bytes(req: workers.Request) -> Option<Vec<u8>> needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.get_bytes(req.path())?
+}
+
+fn delete(req: workers.Request) -> bool needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.delete(req.path())?
+}
+
+test "takes the path of a request for a key" {
+    provide { workers.Memory } {
+        let req = workers.Request.get("https://x/a")
+        workers.Storage.put(req.path(), Note { title: "milk" })?
+        assert note(req)? == .Some(Note { title: "milk" })
+        workers.Storage.put_bytes(req.path(), "milk")?
+        assert bytes(req)? == .Some(std.bytes.of_str("milk"))
+        assert delete(req)?
+        assert note(req)? == .None
+    }
+}
+
+test "stores values and bytes" {
+    provide { workers.Memory } {
+        assert workers.Storage.get<Note>("n")? == .None
+        workers.Storage.put("n", Note { title: "milk" })?
+        assert workers.Storage.get<Note>("n")? == .Some(Note { title: "milk" })
+        assert workers.Storage.get_value("n")? == .Some(.Json(r#"{"title":"milk","done":false}"#))
+        workers.Storage.put<Option<i64>>("n", .None)?
+        assert workers.Storage.get<Option<i64>>("n")? == .Some(.None)
+        let raw: Vec<u8> = [0, 255]
+        workers.Storage.put_bytes("n", raw)?
+        assert workers.Storage.get_bytes("n")? == .Some(raw)
+        assert workers.Storage.get_bytes("missing")? == .None
+        assert workers.Storage.delete("n")?
+        assert !workers.Storage.delete("n")?
+        assert workers.Storage.get_value("n")? == .None
+    }
+}
+
+test "says which value is of another type" {
+    provide { workers.Memory } {
+        workers.Storage.put("n", "one")?
+        workers.Storage.put_bytes("raw", "abc")?
+        let is_bytes = "TypeError: the value of raw is bytes: read it with get_bytes"
+        assert text_of(try workers.Storage.get<str>("raw")) == is_bytes
+        assert text_of(try workers.Storage.list<str>()) == is_bytes
+        assert text_of(try workers.Storage.get_bytes("n")) == "TypeError: the value of n isn't bytes: read it with get"
+        assert text_of(try workers.Storage.get<i64>("n")).starts_with("BadJson: the value of n isn't the expected JSON")
+    }
+}
+
+test "lists a range of keys in order" {
+    provide { workers.Memory } {
+        for key in ["b/2", "é", "a", "b/10", "z", "b/1", ""] { workers.Storage.put("$key", key)? }
+        assert keys()? == " a b/1 b/10 b/2 z é"
+        assert keys(prefix: "b/")? == "b/1 b/10 b/2"
+        assert keys(start: .Some("b/10"))? == "b/10 b/2 z é"
+        assert keys(start_after: .Some("b/10"))? == "b/2 z é"
+        assert keys(start_after: .Some(""), limit: .Some(1))? == "a"
+        assert keys(end: .Some("b/2"))? == " a b/1 b/10"
+        assert keys(prefix: "b/", start_after: .Some("b/1"), end: .Some("b/2"))? == "b/10"
+        assert keys(start: .Some("b/10"), end: .Some("z"), reverse: true)? == "b/2 b/10"
+        assert keys(reverse: true, limit: .Some(2))? == "é z"
+        assert keys(start: .Some("c"), end: .Some("b"))? == ""
+        assert workers.Storage.list<str>(prefix: "b/", limit: .Some(2))? == [("b/1", "b/1"), ("b/10", "b/10")]
+        assert (try keys(limit: .Some(0))) is .Err(_)
+        assert (try keys(start: .Some("a"), start_after: .Some("a"))) is .Err(_)
+    }
+}
+
+test "keeps one alarm, and deletes everything" {
+    provide { workers.Memory } {
+        assert workers.Storage.alarm()? == .None
+        workers.Storage.set_alarm(std.time.parse_rfc3339("2030-01-01T00:00:00Z")?)?
+        workers.Storage.set_alarm_in(std.time.seconds(60))?
+        assert workers.Storage.alarm()? == .Some(std.time.parse_rfc3339("1970-01-01T00:01:00Z")?)
+        workers.Storage.delete_alarm()?
+        assert workers.Storage.alarm()? == .None
+        workers.Storage.set_alarm_in(std.time.seconds(60))?
+        workers.Storage.put("a", "1")?
+        workers.Storage.delete_all()?
+        assert workers.Storage.alarm()? == .None
+        assert keys()? == ""
+    }
+}
+
+/// Fails after it has written.
+fn move_all(from: str, to: str) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.transaction() {
+        let there = workers.Storage.get<i64>(to)? ?? 0
+        workers.Storage.put(to, there + (workers.Storage.get<i64>(from)? ?? 0))?
+        workers.Storage.set_alarm_in(std.time.seconds(1))?
+        if !workers.Storage.delete(from)? { fail workers.Error { message: "there is no $from" } }
+    }?
+}
+
+test "undoes a transaction that fails" {
+    provide { workers.Memory } {
+        workers.Storage.put<i64>("a", 1)?
+        workers.Storage.put<i64>("b", 2)?
+        assert text_of(try move_all("c", "b")) == "there is no c"
+        assert workers.Storage.list<i64>()? == [("a", 1), ("b", 2)]
+        assert workers.Storage.alarm()? == .None
+        move_all("a", "b")?
+        assert workers.Storage.list<i64>()? == [("b", 3)]
+        assert workers.Storage.alarm()? is .Some(_)
+    }
+}
+
+enum Refusal { TooLittle }
+
+fn spend(amount: i64) needs { workers.Storage } fails { workers.Error, Refusal } {
+    workers.Storage.transaction() {
+        let rest = (workers.Storage.get<i64>("purse")? ?? 0) - amount
+        workers.Storage.put("purse", rest)?
+        if rest < 0 { fail Refusal.TooLittle }
+    }?
+}
+
+test "undoes a transaction that fails with something of the program's own" {
+    provide { workers.Memory } {
+        let how = try { spend(1)?; "spent" } catch { Refusal.TooLittle => "too little", e => "$e" }
+        assert how == "too little"
+        assert keys()? == ""
+    }
+}
+
+test "undoes a transaction inside another one alone" {
+    provide { workers.Memory } {
+        let kept = workers.Storage.transaction() {
+            workers.Storage.put("outer", "1")?
+            let inner = try move_all("missing", "inner")
+            workers.Storage.put("after", "1")?
+            // Only a failure undoes anything.
+            inner
+        }?
+        assert text_of(kept) == "there is no missing"
+        assert keys()? == "after outer"
+        let undone = try workers.Storage.transaction() {
+            workers.Storage.transaction() { workers.Storage.put("inner", "1")? }?
+            assert keys()? == "after inner outer"
+            workers.Storage.delete_all()?
+        }
+        assert text_of(undone) == "Cannot call deleteAll() within a transaction"
+        assert keys()? == "after outer"
+    }
+}
+
+test "ends only a transaction that began" {
+    provide { workers.Memory } {
+        workers.Storage.put("a", "1")?
+        assert text_of(try workers.Storage.commit()) == "there is no transaction to end"
+        workers.Storage.rollback()
+        assert keys()? == "a"
+    }
+}
+
+test "gives a second object its own storage" {
+    provide { workers.Memory } {
+        workers.Storage.put("a", "first")?
+        provide { workers.Storage.Memory } { assert workers.Storage.get<str>("a")? == .None }
+        assert workers.Storage.get<str>("a")? == .Some("first")
+    }
+}

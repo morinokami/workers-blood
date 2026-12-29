@@ -1,0 +1,91 @@
+namespace workers.email_tests
+
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+const TEAM: workers.Email.Binding = workers.email("TEAM")
+
+/// The example of `on_email`, which answers too.
+fn route(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+    if message.to != "help@example.com" { return message.reject("there is nobody here") }
+    message.forward("team@example.com", .from_pairs([("X-From", message.from.clone())]))?
+    message.reply(from: .new(message.to), subject: "Your mail", text: .Some("We got it."))?
+}
+
+fn mail_to(count: u64) -> workers.Email.Outgoing {
+    let to: Vec<workers.Email.Address> = [.new("$i@example.com") for i in 0..count]
+    .{ from: .new("shop@example.com"), to, subject: "News", html: .Some("<p>Hello") }
+}
+
+test "keeps what each binding sent" {
+    provide { workers.Memory } {
+        let first = MAIL.send(mail_to(1))?
+        let second = MAIL.send(
+            from: .{ email: "shop@example.com", name: .Some("The shop") },
+            bcc: [.new("ada@example.com")],
+            subject: "Your order",
+            text: .Some("It is on its way."),
+        )?
+        assert first != second
+        TEAM.send(mail_to(50))?
+        let sent = workers.Email.Memory.sent(MAIL)
+        assert sent.len() == 2
+        assert sent[0] == mail_to(1)
+        assert sent[1].from.name == .Some("The shop")
+        assert sent[1].bcc == [.new("ada@example.com")]
+        assert workers.Email.Memory.sent(TEAM)[0].to.len() == 50
+    }
+}
+
+test "refuses what Cloudflare refuses" {
+    provide { workers.Memory } {
+        assert (try MAIL.send(mail_to(0))) is .Err(workers.Error { name: "TypeError", .. })
+        assert (try MAIL.send(mail_to(51))) is .Err(workers.Error { name: "E_TOO_MANY_RECIPIENTS", .. })
+        let empty = mail_to(1)
+        empty.html = .None
+        assert (try MAIL.send(empty)) is .Err(workers.Error { name: "E_VALIDATION_ERROR", .. })
+        assert workers.Email.Memory.sent(MAIL).is_empty()
+        let message = workers.Email.Incoming { from: "ada@example.com", to: "help@example.com" }
+        let reply = try message.reply(from: .new(message.to), subject: "Nothing")
+        assert reply is .Err(workers.Error { name: "E_VALIDATION_ERROR", .. })
+        assert workers.Email.Memory.replied().is_empty()
+    }
+}
+
+test "tells what became of a mail" {
+    provide { workers.Memory } {
+        route(.{ from: "ada@example.com", to: "help@example.com" })?
+        assert workers.Email.Memory.forwarded() == [("team@example.com", .from_pairs([("x-from", "ada@example.com")]))]
+        assert workers.Email.Memory.replied()[0].text == .Some("We got it.")
+        assert workers.Email.Memory.rejected().is_empty()
+        route(.{ from: "ada@example.com", to: "sales@example.com" })?
+        assert workers.Email.Memory.rejected() == ["there is nobody here"]
+        assert workers.Email.Memory.forwarded().len() == 1
+    }
+}
+
+// These return what a function of the package made of the path, which is a part of the request.
+
+fn binding_of(req: workers.Request) -> workers.Email.Binding { workers.email(req.path()) }
+
+fn address_of(req: workers.Request) -> workers.Email.Address { .new(req.path()) }
+
+fn send_from(req: workers.Request) -> str needs { workers.Live } fails { workers.Error } {
+    workers.email(req.path()).send(from: .new(req.path()), to: [.new(req.path())], subject: "Hi", text: .Some("Hello"))?
+}
+
+fn send_again(mail: workers.Email.Outgoing) -> str needs { workers.Live } fails { workers.Error } { MAIL.send(mail)? }
+
+test "takes parts of a request and of a mail" {
+    provide { workers.Memory } {
+        let req = workers.Request.get("https://example.com/ada")
+        assert binding_of(req) == workers.email("/ada")
+        assert address_of(req) == .new("/ada")
+        assert send_from(req)? == "mail-1"
+        assert workers.Email.Memory.sent(workers.email("/ada"))[0].from == .new("/ada")
+        assert send_again(mail_to(1))? == "mail-2"
+        let message = workers.Email.Incoming { from: "ada@example.com", to: "help@example.com" }
+        message.forward(req.path())?
+        message.reject(req.path())
+        assert workers.Email.Memory.forwarded()[0].0 == "/ada"
+        assert workers.Email.Memory.rejected() == ["/ada"]
+    }
+}

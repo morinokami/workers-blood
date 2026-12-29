@@ -1,0 +1,218 @@
+namespace workers.workflows_tests
+
+const ORDERS: workers.Workflow = workers.workflow("ORDERS")
+const PARCELS: workers.Workflow = workers.workflow("PARCELS")
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+
+@derive(std.Json, Eq, Show)
+struct Order { item: str, price: i64 }
+
+/// The run of the only order.
+fn the_run() -> workers.Workflow.Run needs { workers.Workflows.TestControl } { workers.Workflows.Memory.created(ORDERS)[0].clone() }
+
+test "creates instances, each with an ID of its own" {
+    provide { workers.Memory } {
+        let order = Order { item: "tea", price: 9_007_199_254_740_993 }
+        let first = ORDERS.create(order)?
+        let second = ORDERS.create("no order", id: .Some("a-b_1"))?
+        assert first.id != second.id
+        assert second == ORDERS.get("a-b_1")
+        assert PARCELS.create(order, id: .Some("a-b_1"))?.id == "a-b_1"
+        let runs = workers.Workflows.Memory.created(ORDERS)
+        assert [run.id.clone() for run in runs] == [first.id.clone(), "a-b_1"]
+        assert runs[0].params<Order>()? == order
+        assert runs[1].params<str>()? == "no order"
+        assert ORDERS.get("a-b_1").status()? == workers.Workflow.Instance.Status { state: .Queued }
+        // As on Cloudflare.
+        let nothing: Option<str> = .None
+        let _ = PARCELS.create(nothing)?
+        assert workers.Workflows.Memory.created(PARCELS)[1].payload == "{}"
+    }
+}
+
+test "refuses the IDs that Cloudflare refuses" {
+    provide { workers.Memory } {
+        let _ = ORDERS.create("", id: .Some(std.text.repeat("x", 100)))?
+        for id in ["", "-a", "a b", "ada@example.com", "ü", std.text.repeat("x", 101)] {
+            assert (try ORDERS.create("", id: .Some(id.clone()))) is .Err(workers.Error { status: 400, .. })
+        }
+        let _ = ORDERS.create("", id: .Some("one"))?
+        assert (try ORDERS.create("", id: .Some("one"))) == .Err(workers.Error {
+            status: 409, message: "there is an instance with the ID one already",
+        })
+    }
+}
+
+/// Asks whether the tea is wanted, and notes what comes of it.
+fn sell(run: workers.Workflow.Run) needs { workers.Workflows, workers.Kv } fails { workers.Error } {
+    let order: Order = run.params()?
+    run.command("offer") { try NOTES.put(run.id, "offered") }?
+    run.sleep("a day", std.time.seconds(86_400))?
+    run.sleep_until("the end of time", std.time.Timestamp { ns: 0 })?
+    let answer = run.wait_for_event<str>("an answer", type: "answer") ?? "nothing"
+    let total = run.do("add up") { try add_tax(order, answer) }?
+    run.set_output("$answer, $total")?
+}
+
+fn add_tax(order: Order, answer: str) -> i64 fails { workers.Error } {
+    if answer != "yes" { fail workers.Error { message: "there is nothing to pay after $answer" } }
+    order.price * 2
+}
+
+test "takes an instance through the workflow" {
+    provide { workers.Memory } {
+        let instance = ORDERS.create(Order { item: "tea", price: 21 })?
+        instance.send_event("answer", "yes")?
+        sell(the_run())?
+        assert NOTES.get(instance.id)? == .Some("offered")
+        assert instance.status()?.output == .Some(r#""yes, 42""#)
+        let too_long = try the_run().set_output(std.i64.MAX)
+        assert too_long is .Err(workers.Error { name: "TypeError", message, .. }) && message.ends_with("write it as text")
+        assert instance.status()?.output_json<str>()? == .Some("yes, 42")
+        assert (try instance.status()?.output_json<i64>()) is .Err(e) && e.message.starts_with("the output isn't the expected JSON")
+        // As on Cloudflare.
+        let nothing: Option<str> = .None
+        the_run().set_output(nothing)?
+        assert instance.status()?.output == .None
+    }
+}
+
+test "goes on without an event, and fails with a step" {
+    provide { workers.Memory } {
+        let instance = ORDERS.create(Order { item: "tea", price: 21 })?
+        instance.send_event("question", "why?")?
+        assert (try sell(the_run())) == .Err(workers.Error { message: "there is nothing to pay after nothing" })
+        assert instance.status()?.output == .None
+        assert instance.status()?.output_json<str>()? == .None
+    }
+}
+
+/// Fails until it was called for the `n`th time.
+fn work_at_call(n: i64, mut calls: i64) -> i64 fails { workers.Error } {
+    calls += 1
+    if calls < n { fail workers.Error { name: "Busy", message: "call $calls" } }
+    calls
+}
+
+fn give_up(mut calls: i64) fails { workers.Error } {
+    calls += 1
+    fail workers.Error.non_retryable("call $calls")
+}
+
+test "tries a step again, but not for ever" {
+    provide { workers.Memory } {
+        let run = workers.Workflow.Run { id: "x", payload: "null" }
+        let calls: i64 = 0
+        assert run.do("works", retries: 2) { try work_at_call(3, mut calls) }? == 3
+        calls = 0
+        assert (try run.do("fails") { try work_at_call(9, mut calls) }) == .Err(workers.Error { message: "Busy: call 6" })
+        calls = 0
+        assert (try run.do("fails", retries: 0) { try work_at_call(9, mut calls) }) == .Err(workers.Error { message: "Busy: call 1" })
+        assert (try run.command("has no hope") { try give_up(mut calls) }) == .Err(workers.Error { message: "call 2" })
+    }
+}
+
+test "delivers each event once, by its type and in order" {
+    provide { workers.Memory } {
+        let instance = ORDERS.create("")?
+        for i in 1i64..=2 { instance.send_event("number", i)? }
+        instance.send_event("word", "one")?
+        let run = the_run()
+        assert run.wait_for_event<str>("a word", type: "word")? == "one"
+        assert run.wait_for_event<i64>("a number", type: "number")? == 1
+        assert run.wait_for_event<i64>("another number", type: "number")? == 2
+        assert (try run.wait_for_event<i64>("a third number", type: "number")) == .Err(workers.Error {
+            name: "WorkflowTimeoutError", message: "nobody sent an event of the type number",
+        })
+        assert (try instance.send_event("two words", 1i64)) is .Err(workers.Error { status: 400, .. })
+    }
+}
+
+test "says what isn't the expected JSON" {
+    provide { workers.Memory } {
+        let instance = ORDERS.create("tea")?
+        instance.send_event("number", "one")?
+        let run = the_run()
+        let params = "BadJson: what the workflow was started with isn't the expected JSON: expected Order, found Token.Str at byte 0"
+        assert (if (try run.params<Order>()) is .Err(e) { "$e" } else { "" }) == params
+        let event = "BadJson: the event number isn't the expected JSON: expected i64, found Token.Str at byte 0"
+        assert (if (try run.wait_for_event<i64>("a number", type: "number")) is .Err(e) { "$e" } else { "" }) == event
+    }
+}
+
+test "follows what happens to an instance" {
+    provide { workers.Memory } {
+        let instance = ORDERS.create("")?
+        instance.pause()?
+        assert instance.status()?.state == .Paused
+        instance.resume()?
+        assert instance.status()?.state == .Queued
+        instance.terminate()?
+        for over in [try instance.terminate(), try instance.send_event("number", 1i64)] {
+            assert over == .Err(workers.Error { message: "the instance ${instance.id} is over already" })
+        }
+        instance.pause()?
+        instance.resume()?
+        assert instance.status()?.state == .Terminated
+        instance.restart()?
+        assert instance.status()?.state == .Queued
+    }
+}
+
+test "knows no instance that nobody created" {
+    provide { workers.Memory } {
+        let _ = PARCELS.create("", id: .Some("x"))?
+        let missing = ORDERS.get("x")
+        let error = workers.Error { status: 404, message: "there is no instance with the ID x" }
+        assert (try missing.status()) == .Err(error.clone())
+        assert (try missing.pause()) == .Err(error.clone())
+        assert (try missing.send_event("number", 1i64)) == .Err(error)
+        let run = workers.Workflow.Run { id: "y", payload: "null" }
+        assert (try run.set_output(1i64)) is .Err(workers.Error { status: 404, .. })
+    }
+}
+
+test "tells when it can't know whose run it is" {
+    provide { workers.Memory } {
+        let _ = ORDERS.create("", id: .Some("x"))?
+        let _ = PARCELS.create("", id: .Some("x"))?
+        assert ORDERS.get("x").status()?.state == .Queued
+        assert (try the_run().set_output(1i64)) == .Err(workers.Error {
+            message: "two workflows have an instance with the ID x, which tests can't tell apart",
+        })
+    }
+}
+
+// A part of a request can be a name or an ID, and what comes back can still be returned.
+
+fn instance(req: workers.Request) -> workers.Workflow.Instance { ORDERS.get(req.path()) }
+
+fn status(req: workers.Request) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
+    ORDERS.get(req.path()).status()?
+}
+
+fn status_of(i: workers.Workflow.Instance) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
+    i.status()?
+}
+
+fn hopeless(req: workers.Request) -> workers.Error { workers.Error.non_retryable(req.path()) }
+
+fn steps(req: workers.Request, run: workers.Workflow.Run) -> (str, str) needs { workers.Workflows } fails { workers.Error } {
+    run.command(req.path()) {}?
+    run.sleep(req.path(), std.time.seconds(1))?
+    run.sleep_until(req.path(), std.time.Timestamp { ns: 0 })?
+    let event: str = run.wait_for_event(req.path(), type: req.path().to_owned())?
+    (run.do(req.path()) { Result<str, str>.Ok(req.path().to_owned()) }?, event)
+}
+
+test "takes parts of a request for names" {
+    provide { workers.Memory } {
+        let req = workers.Request.get("a")
+        assert instance(req).id == "a"
+        assert (try status(req)) is .Err(workers.Error { status: 404, .. })
+        assert "${hopeless(req)}" == "NonRetryableError: a"
+        ORDERS.create("", id: .Some("a"))?.send_event(req.path(), "event")?
+        assert status(req)? == status_of(instance(req))?
+        assert steps(req, the_run())? == ("a", "event")
+    }
+}

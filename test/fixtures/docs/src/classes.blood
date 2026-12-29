@@ -1,0 +1,57 @@
+/// The code in `docs/classes.md`.
+namespace docs_fixture.classes
+
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+fn alert(traces: [workers.Trace]) needs { workers.Fetch } fails { workers.Error } {
+    for trace in traces {
+        for failure in trace.exceptions {
+            let text = "${trace.script_name ?? "a Worker"} failed: ${failure.message}"
+            let _ = workers.fetch(.post("https://alerts.example.com", .Text(text)))?
+        }
+    }
+}
+
+fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
+    std.Log.info("tick", [.Str("cron", event.cron), .Str("time", std.time.format_rfc3339(event.scheduled_time))])
+}
+
+const MATH: workers.Fetcher = workers.service_binding("MATH")
+
+fn sum() -> i64 needs { workers.Fetch } fails { workers.Error } {
+    MATH.call("add", [.int(2), .int(3)])?
+}
+
+const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+    let count: i64 = COUNTERS.get_by_name(req.path()).call("increment", [.int(1)])?
+    workers.Response.text("$count")
+}
+
+fn increment(by: i64) -> i64 fails { workers.Error } { by }
+
+fn reset() fails { workers.Error } {}
+
+@derive(Show)
+enum ShopError { SoldOut, Worker(workers.Error) }
+
+impl workers.Status for ShopError {
+    fn status(e: Self) -> u16 { if e is .Worker(e) { e.status } else { 409 } }
+}
+
+fn reserve(item: str) -> i64 fails { ShopError } { if item == "tea" { fail ShopError.SoldOut } else { 1 } }
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.on_scheduled { event => try tick(event) }
+        workers.on_call("add") { call => try { add(call.arg(0)?, call.arg(1)?) } }
+        workers.on_call("reserve") { call => try { reserve(call.arg(0) catch { e => fail ShopError.Worker(e) })? } }
+
+        workers.define_durable_object("Counter") { counter =>
+            counter.on_call("increment") { call => try { increment(call.arg(0)?)? } }
+            counter.on_alarm { _ => try reset() }
+        }
+    }
+}

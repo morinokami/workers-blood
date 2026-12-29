@@ -1,0 +1,149 @@
+/// Speaks to the server of `test/workerd/sockets.test.js`, over the sockets of the standard library.
+namespace sockets_fixture
+
+const LINES: workers.DurableObject.Namespace = workers.durable_objects("LINES")
+
+fn dial(port: u16, host: str = "localhost") -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let addresses = std.sys.Dns.resolve(host) catch { e => fail std.sys.io(.NotFound, "$e") }
+    let address = std.sys.SocketAddr.parse_ip(addresses[0], port) catch { e => fail std.sys.io(.Invalid, "$e") }
+    std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+}
+
+/// What is left, in pieces of at most 5 bytes.
+fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let all = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut all, 5)? > 0 {}
+    std.text.from_utf8_lossy(all)
+}
+
+fn echo(port: u16, host: str = "localhost") -> str needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let fd = dial(port, host)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "Hello, ")?
+    let _ = std.sys.Net.send_vectored2(fd, "world", "!")?
+    std.sys.Net.shutdown_write(fd)?
+    read_all(fd)?
+}
+
+/// Reads without waiting, and waits with a queue.
+fn poll(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 7 }, .of(.Readable))?
+    let steps: Vec<str> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let buffer = std.bytes.Bytes.new()
+
+    let early = try std.sys.Net.recv_upto(fd, mut buffer, 100)
+    steps.push(if early is .Err(e) && e.kind is .WouldBlock { "nothing yet" } else { "something" })
+    steps.push("${std.sys.Poll.wait(mut poller, mut events, .Some(20_000_000))?} events")
+    std.sys.Net.send(fd, "later")?
+    steps.push("${std.sys.Poll.wait(mut poller, mut events, .None)?} events")
+    steps.push("${events[0].token.raw} ${events[0].readable} ${events[0].writable}")
+    steps.push("${std.sys.Net.readable(fd)?} bytes")
+    let _ = std.sys.Net.recv_upto(fd, mut buffer, 100)?
+    steps.push(std.text.from_utf8_lossy(buffer))
+    std.sys.Poll.modify_fd(mut poller, fd.borrow(), std.sys.Token { raw: 8 }, .of(.Writable))?
+    let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+    steps.push("${events[0].token.raw} ${events[0].readable} ${events[0].writable}")
+    std.text.join(steps, ", ")
+}
+
+/// Asks again and again for what comes, without a queue.
+fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    std.sys.Net.send(fd, "at last")?
+    let all = std.bytes.Bytes.new()
+    while all.len() < 7 {
+        let read = try std.sys.Net.recv_upto(fd, mut all, 2)
+        if read is .Err(e) {
+            if !(e.kind is .WouldBlock) { fail e.clone() }
+            std.time.sleep(std.time.millis(1))
+        }
+    }
+    std.sys.Net.send(fd, "more")?
+    while std.sys.Net.readable(fd)? < 4 { std.time.sleep(std.time.millis(1)) }
+    let _ = std.sys.Net.recv_upto(fd, mut all, 100)?
+    std.text.from_utf8_lossy(all)
+}
+
+/// Never closes its connection.
+fn hold(port: u16, then: str) -> str needs { workers.Live } fails { std.sys.IoError } {
+    let fd = workers.connect("localhost", port, tls: .Off)?
+    defer { let _ = std.os.into_raw(move fd) }
+    std.sys.Net.send(fd, "hello")?
+    let buffer = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut buffer, 100)?
+    if then == "trap" {
+        let nothing: Vec<str> = []
+        return nothing[0].clone()
+    }
+    "forgot it"
+}
+
+fn encrypted(port: u16) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+    let fd = workers.connect("localhost", port, timeout: .Some(std.time.millis(500)))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "secret")?
+    std.sys.Net.shutdown_write(fd)?
+    read_all(fd)?
+}
+
+/// A protocol that begins without encryption.
+fn upgrade(port: u16, early: bool = false) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+    let fd = workers.connect("localhost", port, tls: .StartTls)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "STARTTLS")?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut answer, "STARTTLS? ".len())?
+    if early {
+        std.sys.Net.set_nonblocking(fd, true)?
+        let _ = try std.sys.Net.recv_upto(fd, mut answer, 1)
+    }
+    workers.start_tls(fd)?
+    std.sys.Net.send(fd, "secret")?
+    let _ = std.sys.Net.recv_upto(fd, mut answer, 100)?
+    std.text.from_utf8_lossy(answer)
+}
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } {
+    let port = std.num.parse_u16(req.query("port") ?? "") ?? 0
+    let answer = try {
+        match req.path() {
+            "/echo" => echo(port, req.query("host") ?? "localhost")?
+            "/poll" => poll(port)?
+            "/insist" => insist(port)?
+            "/hold" => hold(port, req.query("then") ?? "")?
+            "/encrypted" => encrypted(port)?
+            "/upgrade-early" => upgrade(port, true)?
+            _ => upgrade(port)?
+        }
+    } catch { e => "failed: $e" }
+    workers.Response.text(answer)
+}
+
+/// Has an object do what comes after `/object`.
+fn route(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    if !req.path().starts_with("/object/") { return handle(req) }
+    let url = req.url.replace("/object/", "/")
+    LINES.get_by_name("one").fetch(workers.Request { url, ..req.clone() })?
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try route(req) }
+        workers.define_durable_object("Line") { line => line.on_fetch { req => handle(req) } }
+    }
+}
+
+test "nobody can be reached in a test" {
+    provide { workers.Memory } {
+        assert (try echo(1)) is .Err(_)
+        assert (try upgrade(1)) is .Err(_)
+    }
+}

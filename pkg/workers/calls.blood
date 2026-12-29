@@ -1,0 +1,77 @@
+namespace workers
+
+/// A call of a method over Workers RPC.
+@derive(Eq, Show)
+pub struct Call { pub method: str }
+
+/// The argument at `i`, counting from 0, decoded from the JSON that JavaScript makes of it.
+pub fn Call.arg<T: std.Json>(c: Call, i: u64) -> T needs { Js } fails { Error } {
+    let name = "argument $i of ${c.method}"
+    json_from<T>(name, Js.send(.Call, EVENT, "argument", args().int(i.to_i64()).out, [], .Json)?)?
+}
+
+/// The argument at `i` as it is, for one that has no JSON form, such as a stream.
+pub fn Call.arg_value(c: Call, i: u64) -> Js.Value needs { Js } fails { Error } { EVENT.call("argument", [.int(i.to_i64())])? }
+
+/// Gives the Worker a method that other Workers can call through a service binding, and that returns what
+/// `handler` does, by way of JSON.
+///
+///     workers.on_call("add") { call => try { add(call.arg(0)?, call.arg(1)?) } }
+///
+/// An argument that isn't what `arg` expects is a failure too, which is why the `try` has braces. The caller gets the
+/// text and the status of a failure. A method that can't fail has to say so:
+/// `workers.on_call("version") { _ => Result<str, workers.Error>.Ok(version()) }`.
+pub fn on_call<T: std.Json, E: Status + std.Show>(method: str, handler: Call -> Result<T, E>) needs { Js } {
+    answer_call("", method, handler)
+}
+
+/// Gives the Worker a method that returns nothing. Its handler returns nothing either:
+/// `workers.on_command("count") { _ => try { let _ = count()? } }`.
+pub fn on_command<A: Answer<()> + std.Storable>(method: str, handler: Call -> A) needs { Js } { answer_command("", method, handler) }
+
+priv fn answer_call<T: std.Json, E: Status + std.Show>(class: str, method: str, handler: Call -> Result<T, E>) needs { Js } {
+    if !is_event("call", class, method) { return }
+    match handler(Call { method: method.clone() }) {
+        .Ok(value) => {
+            let args = args().json(std.json.encode(value))
+            let _ = Js.send(.Call, EVENT, "reply", args.out, [], .Nothing) catch { e => return fail_event(e) }
+        }
+        .Err(e) => fail_event(Error { message: "$e", status: Status.status<E>(e) })
+    }
+}
+
+priv fn answer_command<A: Answer<()> + std.Storable>(class: str, method: str, handler: Call -> A) needs { Js } {
+    if !is_event("call", class, method) { return }
+    if move handler(Call { method: method.clone() }).into_answer() is .Err(e) { fail_event(e) }
+}
+
+/// An entrypoint of the Worker next to its default one, which `define_entrypoint` is defining.
+@derive(Eq, Show)
+pub struct Entrypoint { priv name: str }
+
+/// Defines the entrypoint `name`, which `workers.service_binding` finds by this name. In the configuration of another
+/// Worker, `bindings.worker({ worker: "<this Worker>", exportName: "<name>" })` leads to it.
+///
+///     workers.define_entrypoint("Admin") { admin =>
+///         admin.on_call("stats") { _ => try stats() }
+///     }
+pub fn define_entrypoint(name: str, define: Entrypoint -> ()) needs { Js } {
+    if is_class("entrypoint", name) { define(Entrypoint { name: name.clone() }) }
+}
+
+/// Answers HTTP requests. See `workers.on_fetch`.
+pub fn Entrypoint.on_fetch<A: Answer<Response> + std.Storable>(e: Entrypoint, handler: Request -> A) needs { Js, Streams } {
+    answer_fetch(e.name, handler)
+}
+
+/// Adds a method that returns something. See `workers.on_call`.
+pub fn Entrypoint.on_call<T: std.Json, E: Status + std.Show>(
+    e: Entrypoint, method: str, handler: Call -> Result<T, E>,
+) needs { Js } {
+    answer_call(e.name, method, handler)
+}
+
+/// Adds a method that returns nothing.
+pub fn Entrypoint.on_command<A: Answer<()> + std.Storable>(e: Entrypoint, method: str, handler: Call -> A) needs { Js } {
+    answer_command(e.name, method, handler)
+}

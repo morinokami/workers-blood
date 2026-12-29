@@ -1,0 +1,440 @@
+/// A program written against version 0.1, in the ways that break most easily: its layers have every operation of their
+/// services, its literals every field, its matches every variant, and its functions the shortest rows. When it doesn't
+/// compile any more, neither do programs of others. So what is here changes only for a release that may break programs,
+/// and what is new comes after it, or into `calls.blood`: an operation into another layer, a field into another literal.
+namespace compat
+
+// Every binding is a constant.
+
+const PAGES: workers.Cache = workers.cache("pages")
+const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+const FILES: workers.R2.Bucket = workers.r2("FILES")
+const ORDERS: workers.Queue = workers.queue("ORDERS")
+const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
+const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+const MAIL: workers.Email.Binding = workers.email("MAIL")
+const SHOP: workers.Fetcher = workers.service_binding("SHOP")
+const DB: workers.Hyperdrive = workers.hyperdrive("DB")
+
+fn refused(what: str) -> workers.Error { workers.Error { name: "Refused", message: "no $what", status: 503, retryable: false } }
+
+// Layers with every operation.
+
+layer NoCache: workers.Caches {
+    fn get(_cache: str, _request: workers.Request) -> Option<workers.Response> fails { workers.Error } { .None }
+    fn put(_cache: str, _request: workers.Request, _response: workers.Response) fails { workers.Error } { fail refused("cache") }
+    fn put_later(_cache: str, _request: workers.Request, _response: workers.Response) fails { workers.Error } {}
+    fn delete(_cache: str, _request: workers.Request) -> bool fails { workers.Error } { false }
+}
+
+layer NoKv: workers.Kv {
+    fn get(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } { .None }
+    fn get_with_metadata(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<workers.Kv.Entry> fails { workers.Error } { .None }
+    fn get_body(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<workers.Body> fails { workers.Error } { .None }
+    fn put(_binding: str, _key: str, _value: [u8], _options: workers.Kv.PutOptions) fails { workers.Error } { fail refused("KV") }
+    fn put_stream(_binding: str, _key: str, _value: workers.Stream, _options: workers.Kv.PutOptions) fails { workers.Error } { fail refused("KV") }
+    fn delete(_binding: str, _key: str) fails { workers.Error } {}
+    fn list(_binding: str, _options: workers.Kv.ListOptions) -> workers.Kv.Page fails { workers.Error } { workers.Kv.Page { keys: [], cursor: .None } }
+}
+
+layer NoR2: workers.R2 {
+    fn head(_binding: str, _key: str) -> Option<workers.R2.Object> fails { workers.Error } { .None }
+    fn get(_binding: str, _key: str, _options: workers.R2.GetOptions) -> Option<workers.R2.Object> fails { workers.Error } { .None }
+    fn put(
+        _binding: str, _key: str, _value: workers.Body, _metadata: workers.R2.Metadata, _options: workers.R2.PutOptions,
+    ) -> Option<workers.R2.Object> fails { workers.Error } { fail refused("R2") }
+    fn delete(_binding: str, _keys: [str]) fails { workers.Error } {}
+    fn list(_binding: str, _options: workers.R2.ListOptions) -> workers.R2.Page fails { workers.Error } {
+        workers.R2.Page { objects: [], prefixes: [], cursor: .None }
+    }
+    fn create_multipart_upload(_binding: str, _key: str, _metadata: workers.R2.Metadata) -> str fails { workers.Error } { fail refused("R2") }
+    fn upload_part(
+        _binding: str, _key: str, _upload_id: str, _part_number: u64, _value: workers.Body,
+    ) -> workers.R2.UploadedPart fails { workers.Error } { fail refused("R2") }
+    fn complete_multipart_upload(
+        _binding: str, _key: str, _upload_id: str, _parts: [workers.R2.UploadedPart],
+    ) -> workers.R2.Object fails { workers.Error } { fail refused("R2") }
+    fn abort_multipart_upload(_binding: str, _key: str, _upload_id: str) fails { workers.Error } {}
+}
+
+layer NoQueues: workers.Queues {
+    fn send(_binding: str, _messages: [workers.Queue.Message.Body], _options: workers.Queue.SendOptions) fails { workers.Error } { fail refused("queue") }
+    fn ack(_message: workers.Queue.Message) {}
+    fn retry(_message: workers.Queue.Message, _options: workers.Queue.RetryOptions) {}
+    fn at(_id: Option<str>) {}
+}
+
+layer NoWorkflows: workers.Workflows {
+    fn create(_binding: str, _params: str, _options: workers.Workflow.CreateOptions) -> str fails { workers.Error } { fail refused("workflow") }
+    fn status(_binding: str, _id: str) -> workers.Workflow.Instance.Status fails { workers.Error } {
+        workers.Workflow.Instance.Status { state: .Unknown, output: .None, error: .None }
+    }
+    fn control(_binding: str, _id: str, action: workers.Workflow.Instance.Action) fails { workers.Error } { fail refused(name_of_action(action)) }
+    fn send_event(_binding: str, _id: str, _type: str, _payload: str) fails { workers.Error } {}
+    fn step(
+        _run: str, _name: str, _options: workers.Workflow.StepOptions, work: () -> Result<str, str>,
+    ) -> str fails { workers.Error } { match work() { .Ok(result) => result, .Err(e) => fail refused(e) } }
+    fn sleep(_run: str, _name: str, _duration: std.time.Duration) fails { workers.Error } {}
+    fn sleep_until(_run: str, _name: str, _at: std.time.Timestamp) fails { workers.Error } {}
+    fn wait_for_event(_run: str, _name: str, _options: workers.Workflow.EventOptions) -> str fails { workers.Error } { fail refused("event") }
+    fn set_output(_run: str, _output: str) fails { workers.Error } {}
+}
+
+layer NoStorage: workers.Storage {
+    fn get_value(_key: str) -> Option<workers.Storage.Value> fails { workers.Error } { .None }
+    fn put_value(_key: str, _value: workers.Storage.Value) fails { workers.Error } { fail refused("storage") }
+    fn delete_value(_key: str) -> bool fails { workers.Error } { false }
+    fn list_values(_options: workers.Storage.ListOptions) -> Vec<(str, workers.Storage.Value)> fails { workers.Error } { [] }
+    fn delete_all() fails { workers.Error } {}
+    fn alarm() -> Option<std.time.Timestamp> fails { workers.Error } { .None }
+    fn set_alarm(_at: std.time.Timestamp) fails { workers.Error } {}
+    fn delete_alarm() fails { workers.Error } {}
+    fn begin() fails { workers.Error } {}
+    fn commit() fails { workers.Error } {}
+    fn rollback() {}
+}
+
+layer NoFetch: workers.Fetch {
+    fn fetch(to: workers.Fetcher, _request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        fail refused(name_of(to))
+    }
+    fn fetch_all(
+        to: workers.Fetcher, requests: [workers.Request], _options: workers.FetchOptions,
+    ) -> Vec<Result<workers.Response, workers.Error>> { [.Err(refused(name_of(to))) for _ in requests] }
+    fn call(to: workers.Fetcher, method: str, _values: [workers.Js.Value]) -> str fails { workers.Error } { std.json.encode("${name_of(to)} $method") }
+}
+
+layer NoPlatform: workers.Platform {
+    fn cf_properties() -> str fails { workers.Error } { "{}" }
+    fn durable_object_id() -> str fails { workers.Error } { fail refused("object") }
+    fn durable_object_name() -> Option<str> fails { workers.Error } { .None }
+    fn new_durable_object_id(_binding: str) -> str fails { workers.Error } { fail refused("object") }
+    fn secret(_binding: str) -> str fails { workers.Error } { fail refused("secret") }
+    fn hyperdrive(_binding: str) -> str fails { workers.Error } { fail refused("database") }
+}
+
+layer NoEmail: workers.Email {
+    fn send(_binding: str, _mail: workers.Email.Outgoing) -> str fails { workers.Error } { fail refused("mail") }
+    fn forward(_to: str, _headers: workers.Headers) fails { workers.Error } { fail refused("mail") }
+    fn reply(_reply: workers.Email.Reply) fails { workers.Error } { fail refused("mail") }
+    fn reject(_reason: str) {}
+}
+
+layer NoSockets: workers.Sockets {
+    fn dial(host: str, port: u16, _options: workers.ConnectOptions) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ECONNREFUSED, "$host:$port")
+    }
+    fn start_tls(_fd: std.os.Fd) fails { std.sys.IoError } {}
+}
+
+layer NoStreams: workers.Streams {
+    fn read(_stream: workers.Stream) -> Vec<u8> fails { workers.Error } { [] }
+    fn next(_stream: workers.Stream) -> Option<Vec<u8>> fails { workers.Error } { .None }
+    fn tee(_stream: workers.Stream) -> (workers.Stream, workers.Stream) fails { workers.Error } { fail refused("stream") }
+    fn cancel(_stream: workers.Stream) {}
+    fn send(move response: workers.Response) -> workers.Response fails { workers.Error } { response }
+    fn open(_head: workers.Response) -> workers.Writer fails { workers.Error } { fail refused("stream") }
+    fn write(mut _w: workers.Writer, _bytes: [u8]) fails { workers.Error } {}
+    fn close(_w: workers.Writer) -> workers.Response fails { workers.Error } { .empty(200) }
+    fn abort(_w: workers.Writer) {}
+}
+
+layer NoWebSockets: workers.WebSockets {
+    fn open(_options: workers.WebSocket.Options) -> (workers.WebSocket, workers.Response) fails { workers.Error } { fail refused("socket") }
+    fn accept(_options: workers.WebSocket.AcceptOptions) -> (workers.WebSocket, workers.Response) fails { workers.Error } { fail refused("socket") }
+    fn connect(_response: workers.Response) -> workers.WebSocket fails { workers.Error } { fail refused("socket") }
+    fn receive(
+        sockets: [workers.WebSocket], _options: workers.WebSocket.ReceiveOptions,
+    ) -> (workers.WebSocket, Option<workers.WebSocket.Message>) fails { workers.Error } { (sockets[0], .None) }
+    fn send(_socket: workers.WebSocket, _text: str) fails { workers.Error } {}
+    fn send_bytes(_socket: workers.WebSocket, _bytes: [u8]) fails { workers.Error } {}
+    fn close(_socket: workers.WebSocket, _options: workers.WebSocket.CloseOptions) fails { workers.Error } {}
+    fn closed(_socket: workers.WebSocket) -> Option<workers.WebSocket.Close> fails { workers.Error } { .None }
+    fn list(_options: workers.WebSocket.ListOptions) -> Vec<workers.WebSocket> fails { workers.Error } { [] }
+    fn tags(_socket: workers.WebSocket) -> Vec<str> fails { workers.Error } { [] }
+    fn attach(_socket: workers.WebSocket, _json: str) fails { workers.Error } {}
+    fn attachment(_socket: workers.WebSocket) -> Option<Vec<u8>> fails { workers.Error } { .None }
+    fn set_auto_response(_request: str, _response: str) fails { workers.Error } {}
+}
+
+// Matches with every variant of what a program can get.
+
+fn name_of(to: workers.Fetcher) -> str {
+    match to {
+        .Internet => "internet"
+        .Binding(name) => name.clone()
+        .NamedObject { binding, name, options } => "$binding $name ${options.location_hint ?? "anywhere"}"
+        .Object { binding, id, options: _ } => "$binding $id"
+        .Ref(_) => "object"
+    }
+}
+
+fn method_of(req: workers.Request) -> str {
+    match req.method {
+        .Get => "GET", .Head => "HEAD", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE"
+        .Options => "OPTIONS"
+        .Other(name) => name.clone()
+    }
+}
+
+fn kind_of(body: workers.Body) -> str {
+    match body {
+        .Empty => "empty", .Text(text) => text.clone(), .Bytes(bytes) => "${bytes.len()} bytes", .Stream(_) => "stream", .Sent => "sent"
+    }
+}
+
+fn heard(message: workers.WebSocket.Message) -> u64 { match message { .Text(text) => text.len(), .Bytes(bytes) => bytes.len() } }
+
+fn sent(body: workers.Queue.Message.Body) -> u64 { match body { .Text(text) | .Json(text) => text.len(), .Bytes(bytes) => bytes.len() } }
+
+fn stored(value: workers.Storage.Value) -> u64 { match value { .Json(text) => text.len(), .Bytes(bytes) => bytes.len() } }
+
+fn is_over(state: workers.Workflow.Instance.State) -> bool {
+    match state {
+        .Queued | .Running | .Waiting | .WaitingForPause | .Paused | .RollingBack | .Unknown => false
+        .Complete | .Errored | .Terminated => true
+    }
+}
+
+fn name_of_action(action: workers.Workflow.Instance.Action) -> str {
+    match action { .Pause => "pause", .Resume => "resume", .Restart => "restart", .Terminate => "terminate" }
+}
+
+fn start_of(range: workers.R2.Range) -> u64 { match range { .From { offset, length: _ } => offset, .Suffix(_) => 0 } }
+
+fn type_of(value: workers.Js.Value) -> str {
+    match value {
+        .Undefined => "undefined", .Null => "null", .Bool(_) => "boolean", .Number(_) => "number", .BigInt(_) => "bigint"
+        .Text(_) => "string", .Bytes(_) => "bytes", .Date(_) => "date", .List(_) => "list", .Object(_) => "object", .Ref(_) => "reference"
+        .Json(_) => "json"
+    }
+}
+
+// Literals with every field. A new one needs a default.
+
+const MIDNIGHT: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+
+fn a_request() -> workers.Request {
+    workers.Request { method: .Post, url: "https://example.com/?a=b", headers: .new(), body: .Text("a"), is_incoming: false }
+}
+
+fn a_message() -> workers.Queue.Message { workers.Queue.Message { id: "1", timestamp: MIDNIGHT, attempts: 2, body: .Text("a") } }
+
+fn a_run() -> workers.Workflow.Run { workers.Workflow.Run { id: "1", timestamp: MIDNIGHT, payload: "\"Ada\"" } }
+
+fn metadata() -> workers.R2.Metadata {
+    workers.R2.Metadata {
+        content_type: .Some("text/plain"), content_language: .Some("en"), content_disposition: .None, content_encoding: .None,
+        cache_control: .None, cache_expiry: .Some(MIDNIGHT), custom: [("by", "Ada")],
+    }
+}
+
+fn an_object() -> workers.R2.Object {
+    workers.R2.Object {
+        key: "a", size: 1, etag: "e", version: "v", uploaded: MIDNIGHT, metadata: metadata(), range: .Some(.From { offset: 0, length: .Some(1) }),
+        body: .Text("a"),
+    }
+}
+
+fn a_mail() -> workers.Email.Outgoing {
+    workers.Email.Outgoing {
+        from: workers.Email.Address { email: "ada@example.com", name: .Some("Ada") }, to: [.new("bob@example.com")], cc: [], bcc: [], reply_to: .None,
+        subject: "Hi", text: .Some("Hello"), html: .None, headers: .new(),
+        attachments: [workers.Email.Attachment { filename: "a.txt", type: "text/plain", content: [97], content_id: .None }],
+    }
+}
+
+fn a_reply() -> workers.Email.Reply {
+    workers.Email.Reply {
+        from: .new("ada@example.com"), reply_to: .None, subject: "Re: Hi", text: .Some("Hello"), html: .None, attachments: [], headers: .new(),
+    }
+}
+
+fn a_trace() -> workers.Trace {
+    workers.Trace {
+        script_name: .Some("shop"), outcome: "exception", event_timestamp: .Some(MIDNIGHT), event: .Some("{}"),
+        logs: [workers.Trace.Log { level: "log", message: "[]", timestamp: MIDNIGHT }],
+        exceptions: [workers.Trace.Exception { name: "Error", message: "no", stack: .None, timestamp: MIDNIGHT }],
+    }
+}
+
+// Functions with no more services and failures than they need.
+
+/// An error of the program itself.
+@derive(Show)
+enum ShopError { SoldOut, Worker(workers.Error) }
+
+impl workers.Status for ShopError {
+    fn status(e: Self) -> u16 { match e { .SoldOut => 409, .Worker(error) => error.status() } }
+}
+
+fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error, ShopError } {
+    PAGES.respond(req) { if req.query("sold") is .Some(_) { fail ShopError.SoldOut } else { .html("<h1>Shop</h1>") } }?
+}
+
+fn buy(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { ShopError } {
+    page(req) catch {
+        ShopError.SoldOut => fail .SoldOut
+        ShopError.Worker(e) => fail .Worker(e)
+        e => fail .Worker(e)
+    }
+}
+
+fn routes(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+    let r = workers.router(req)
+    r.get("/notes/:id") { path => .text(NOTES.get(path.get("id"))? ?? "nothing") }?
+    r.on(.Put, "/notes/:id") { path =>
+        NOTES.put(path.get("id"), req.text()?, ttl: .Some(std.time.seconds(60)), metadata: .json(path.contains("id")))?
+        workers.Response.empty(204)
+    }?
+    r.finish()
+}
+
+fn sign_in(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+    let form = req.form()?
+    let name = form.get("name") ?? fail workers.Error { status: 400, message: "a name is missing" }
+    let options = workers.CookieOptions { max_age: .Some(std.time.seconds(60)), path: "/", domain: .None, secure: true, http_only: true, same_site: .Strict }
+    workers.Response.redirect("/", 303).with_cookie("name", name, options).with_header("x-tags", "${form.get_all("tag").len()}")
+}
+
+fn keep(text: str) -> str needs { workers.R2 } fails { workers.Error } {
+    let first = FILES.put("a", .Text("$text"), metadata())?
+    if FILES.put_if("a", .Empty, etag_does_not_match: .Some("*"))? is .Some(_) { return "" }
+    let second = FILES.put_if("a", .Text("$text"), .{ etag_matches: .Some(first.etag.clone()) }, content_type: .Some("text/html"))?
+    let upload = FILES.create_multipart_upload("b", content_type: .Some("video/mp4"))?
+    let part = upload.upload_part(1, .Text("part"))?
+    let _ = FILES.resume_multipart_upload("b", upload.upload_id).complete([workers.R2.UploadedPart { part_number: part.part_number, etag: part.etag.clone() }])?
+    FILES.delete_many(["b"])?
+    "${second is .Some(_)} ${FILES.list(prefix: "a", delimiter: "/")?.objects.len()}"
+}
+
+fn order(text: str) needs { workers.Queues } fails { workers.Error } {
+    ORDERS.send(text, delay: .Some(std.time.seconds(1)))?
+    ORDERS.send_json(1.5f64)?
+    ORDERS.send_batch([.Text("a"), .json(true), .Bytes([1])])?
+}
+
+fn pack(batch: workers.Queue.Batch) needs { workers.Queues, std.Log } {
+    batch.each { message => if message.text() == "bad" { Result<(), str>.Err("bad") } else { Result<(), str>.Ok(()) } }
+}
+
+fn sign_up(run: workers.Workflow.Run) needs { workers.Workflows } fails { workers.Error } {
+    let options = workers.Workflow.StepOptions { retries: 1, retry_delay: std.time.seconds(1), backoff: .Linear, timeout: std.time.seconds(5) }
+    let name = run.params<str>()?
+    let receipt = run.do("charge", options) { Result<str, str>.Ok("receipt for $name") }?
+    let again: str = run.do("again", retries: 2) { Result<str, workers.Error>.Ok("again") }?
+    run.command("mail", timeout: std.time.seconds(5)) { Result<(), workers.Error>.Ok(()) }?
+    run.sleep("a while", std.time.seconds(60))?
+    run.set_output("$receipt, $again")?
+}
+
+fn count() -> i64 needs { workers.Storage } fails { workers.Error } {
+    workers.Storage.transaction() {
+        let count = (workers.Storage.get<i64>("count")? ?? 0) + 1
+        workers.Storage.put("count", count)?
+        count
+    }?
+}
+
+fn sort_out(message: workers.Email.Incoming) needs { workers.Email } fails { workers.Error } {
+    if message.size > 100 { message.reject("too large") } else { message.reply(a_reply())? }
+}
+
+fn ring(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
+    ROOMS.get_by_name(name, location_hint: .Some("weur")).command("ring")?
+    SHOP.call<str>("open", [.int(1), .text("a"), .json(true)])?
+}
+
+fn dial() needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+    let fd = workers.connect("example.com", 25, tls: .StartTls)?
+    std.sys.Net.close(move fd)?
+}
+
+/// Every kind of handler, with a closure that returns a `Result` and one that can't fail.
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try buy(req) }
+        workers.on_call("ring") { call => try { ring(call.arg<str>(0)?)? } }
+        workers.on_command("order") { call => try { order(call.arg<str>(0)?)? } }
+        workers.on_scheduled { event => std.Log.info(event.cron) }
+        workers.on_queue { batch => pack(batch) }
+        workers.on_email { message => try sort_out(message) }
+        workers.on_tail { traces => std.Log.info("${traces.len()}") }
+        workers.define_entrypoint("Admin") { admin =>
+            admin.on_fetch { req => try routes(req) }
+            admin.on_call("ring") { call => try { ring(call.method)? } }
+        }
+        workers.define_durable_object("Room") { room =>
+            room.on_start() { try workers.Storage.put("count", 0i64) }
+            room.on_fetch { req => try sign_in(req) }
+            room.on_call("count") { _ => try count() }
+            room.on_command("ring") { _ => std.Log.info("ring") }
+            room.on_alarm { alarm => std.Log.info("${alarm.retry_count}") }
+            room.on_websocket_message { socket, message => try socket.send("${heard(message)}") }
+            room.on_websocket_close { _, close => std.Log.info("${close.code} ${close.reason} ${close.was_clean}") }
+            room.on_websocket_error { _, error => std.Log.error(error.message) }
+        }
+        workers.define_workflow("Signup") { run => try sign_up(run) }
+    }
+    // The same layers one by one, for programs that replace some of them. A new service adds its own here.
+    provide {
+        workers.Js.Live, workers.Platform.Live, workers.Streams.Live, workers.Fetch.Live, workers.WebSockets.Live, workers.Kv.Live,
+        workers.R2.Live, workers.Storage.Live, workers.Queues.Live, workers.Caches.Live, workers.Workflows.Live, workers.Email.Live,
+        workers.Sockets.Live, workers.SocketPoll, std.sys.TlsRoots.Empty, std.sys.Clock.Live, std.sys.Random.Live, workers.Variables,
+        workers.Console,
+    } { compat.calls.handlers() }
+}
+
+test "in memory" {
+    provide { workers.Memory } {
+        assert page(.get("https://example.com/"))? == workers.Response {
+            status: 200, headers: .from_pairs([("content-type", "text/html;charset=UTF-8")]), body: .Text("<h1>Shop</h1>"),
+        }
+        assert (try buy(.get("https://example.com/?sold=1"))) is .Err(ShopError.SoldOut) && PAGES.delete(.get("https://example.com/"))?
+        assert routes(.put("/notes/a", .Text("tea")))?.status == 204 && routes(.get("/notes/a"))?.body == .Text("tea")
+        assert NOTES.list()?.keys == [workers.Kv.Key { name: "a", expires_at: .Some(std.time.Timestamp { ns: 60_000_000_000 }), metadata: .Some("true") }]
+        assert NOTES.get_with_metadata("a")? == .Some(workers.Kv.Entry { value: [116, 101, 97], metadata: .Some("true") })
+        let signed = sign_in(workers.Request.post("/").with_form(.from_pairs([("name", "Ada"), ("tag", "x"), ("tag", "y")])))?
+        assert (signed.status, signed.header("location"), signed.header("x-tags")) == (303, .Some("/"), .Some("2"))
+        assert keep("text")? == "true 1"
+        order("bad")?
+        pack(workers.Queue.Batch { queue: "orders", messages: workers.Queues.Memory.sent(ORDERS) })
+        assert (workers.Queues.Memory.acked().len(), workers.Queues.Memory.retried().len()) == (4, 1)
+        let instance = SIGNUPS.create("Ada", id: .Some("1"))?
+        sign_up(workers.Workflows.Memory.created(SIGNUPS)[0])?
+        let status = instance.status()?
+        assert status.output_json<str>()? == .Some("receipt for Ada, again") && !is_over(status.state)
+        assert (count()?, count()?) == (1, 2)
+        sort_out(workers.Email.Incoming { from: "ada@example.com", to: "shop@example.com", headers: .new(), size: 1, raw: .Text("Hi") })?
+        assert workers.Email.Memory.replied() == [a_reply()]
+        let _ = MAIL.send(a_mail())?
+        assert workers.Email.Memory.sent(MAIL) == [a_mail()]
+        assert (try DB.connection_string()) is .Err(_) && (try ring("lobby")) is .Err(_)
+    }
+}
+
+test "with layers of its own" {
+    provide { NoCache, NoKv, NoR2, NoQueues, NoWorkflows, NoStorage, NoFetch, NoPlatform, NoEmail, NoSockets, NoStreams, NoWebSockets } {
+        assert page(.get("/"))?.status == 200
+        assert (try routes(.put("/notes/a"))) is .Err(workers.Error { name: "Refused", status: 503, retryable: false, .. })
+        assert (try keep("text")) is .Err(_) && (try order("tea")) is .Err(_) && (try count()) is .Err(_)
+        assert ring("lobby")? == "SHOP open"
+    }
+}
+
+test "what a program gets" {
+    assert (method_of(.delete("/")), method_of(.new(.Other("PURGE"), "/"))) == ("DELETE", "PURGE")
+    assert (kind_of(.Sent), kind_of(.Bytes([1]))) == ("sent", "1 bytes")
+    assert (heard(.Text("a")), sent(.json(true)), stored(.Bytes([1, 2]))) == (1, 4, 2)
+    assert (type_of(.text("a")), type_of(.int(1)), type_of(.timestamp(MIDNIGHT))) == ("string", "number", "date")
+    assert name_of_action(.Restart) == "restart" && workers.R2.PutOptions { only_if: .{} }.only_if.etag_matches is .None
+    assert (a_request().query("a"), a_message().text(), a_run().params<str>()?) == (.Some("b"), "a", "Ada")
+    let object = an_object()
+    let trace = a_trace()
+    assert object.http_etag() == "\"e\"" && trace.logs[0].level == "log"
+    let event = workers.Scheduled { cron: "* * * * *", scheduled_time: MIDNIGHT }
+    let alarm = workers.DurableObject.Alarm { retry_count: 1, scheduled_time: .None }
+    let close = workers.WebSocket.Close { code: 1000, reason: "", was_clean: true }
+    let call = workers.Call { method: "ring" }
+    assert event.cron.len() == 9 && alarm.retry_count == 1 && close.code == 1000 && call.method == "ring"
+}

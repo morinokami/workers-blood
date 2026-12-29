@@ -1,0 +1,130 @@
+namespace workers
+
+/// A class of Durable Objects, which `define_durable_object` is defining.
+@derive(Eq, Show)
+pub struct DurableObject { priv name: str }
+
+/// Defines the class of Durable Objects `name`. The Worker's configuration has to name it too:
+/// `exports: { Counter: exports.durableObject({ storage: "sqlite" }) }`.
+///
+///     workers.define_durable_object("Counter") { counter =>
+///         counter.on_call("increment") { call => try { increment(call.arg(0)?)? } }
+///     }
+///
+/// `workers.durable_objects("Counter")` finds its objects. Blood keeps nothing in memory from one event to the next.
+/// What an object remembers is in `workers.Storage`.
+pub fn define_durable_object(name: str, define: DurableObject -> ()) needs { Js } {
+    if is_class("durableObject", name) { define(DurableObject { name: name.clone() }) }
+}
+
+/// Answers HTTP requests. See `workers.on_fetch`.
+pub fn DurableObject.on_fetch<A: Answer<Response> + std.Storable>(o: DurableObject, handler: Request -> A) needs { Js, Streams } {
+    answer_fetch(o.name, handler)
+}
+
+/// Adds a method that returns something. See `workers.on_call`.
+pub fn DurableObject.on_call<T: std.Json, E: Status + std.Show>(
+    o: DurableObject, method: str, handler: Call -> Result<T, E>,
+) needs { Js } {
+    answer_call(o.name, method, handler)
+}
+
+/// Adds a method that returns nothing.
+pub fn DurableObject.on_command<A: Answer<()> + std.Storable>(o: DurableObject, method: str, handler: Call -> A) needs { Js } {
+    answer_command(o.name, method, handler)
+}
+
+/// Runs `handler` whenever Cloudflare starts an object, before anything else happens to it: the first time
+/// it is used, and again after it was idle for a while. This is the place to create its tables. It has 30 seconds.
+pub fn DurableObject.on_start<O: Outcome>(o: DurableObject, handler: () -> O) needs { Js } {
+    if is_event("start", o.name) { finish(handler()) }
+}
+
+/// An alarm that goes off.
+@derive(Copy, Eq, Show)
+pub struct DurableObject.Alarm {
+    /// How often it went off already, only for the handler to fail.
+    pub retry_count: u64 = 0
+    pub scheduled_time: Option<std.time.Timestamp> = .None
+}
+
+/// Runs `handler` when the time comes that the object set an alarm to. When it fails, the alarm goes off up to
+/// six more times, first after two seconds and then twice as long each time.
+pub fn DurableObject.on_alarm<O: Outcome>(o: DurableObject, handler: DurableObject.Alarm -> O) needs { Js } {
+    if !is_event("alarm", o.name) { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    finish(handler(DurableObject.Alarm { retry_count: r.int(), scheduled_time: r.option_timestamp() }))
+}
+
+/// Handles what clients send on the WebSockets that the object accepted. See `workers.accept_websocket`.
+///
+/// The messages of one client are handled one after another. Those of others can come in between, but only while the
+/// handler waits for something other than storage. When it fails, the log says why, and the connection stays open.
+pub fn DurableObject.on_websocket_message<O: Outcome>(
+    o: DurableObject, handler: (WebSocket, WebSocket.Message) -> O,
+) needs { Js } {
+    if !is_event("webSocketMessage", o.name) { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    let socket = r.websocket()
+    finish(handler(socket, r.message()))
+}
+
+/// Runs `handler` when a client is gone, whether it left, lost its connection or was sent away with `socket.close`.
+/// The socket still has its attachment and its tags, but `workers.websockets` doesn't list it any more.
+pub fn DurableObject.on_websocket_close<O: Outcome>(o: DurableObject, handler: (WebSocket, WebSocket.Close) -> O) needs { Js } {
+    if !is_event("webSocketClose", o.name) { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    let socket = r.websocket()
+    finish(handler(socket, r.close()))
+}
+
+/// Takes over from `on_websocket_close` for connections that end with an error, such as a message of more than 32 MiB.
+/// Without this, `on_websocket_close` gets those too, with code 1006.
+pub fn DurableObject.on_websocket_error<O: Outcome>(o: DurableObject, handler: (WebSocket, Error) -> O) needs { Js } {
+    if !is_event("webSocketError", o.name) { return }
+    let r = event_details() catch { e => return fail_event(e) }
+    let socket = r.websocket()
+    finish(handler(socket, r.error()))
+}
+
+/// The ID of the Durable Object that is handling the event.
+pub fn durable_object_id() -> str needs { Platform } fails { Error } { Platform.durable_object_id()? }
+
+/// The name that others know the object by, unless they use its ID.
+pub fn durable_object_name() -> Option<str> needs { Platform } fails { Error } { Platform.durable_object_name()? }
+
+/// The Durable Objects of a class:
+/// `const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")`.
+@derive(Eq, Show)
+pub struct DurableObject.Namespace { priv binding: str }
+
+/// The objects of the class `name`, which this Worker defines. When another Worker defines it, `name` is a binding of
+/// the configuration, as in
+/// `env: { COUNTERS: bindings.durableObject({ worker: "<its name>", exportName: "Counter" }) }`.
+pub fn durable_objects(name: str) -> DurableObject.Namespace { DurableObject.Namespace { binding: copy_of(name) } }
+
+@derive(Eq, Show)
+pub struct DurableObject.GetOptions {
+    /// Where in the world an object should be that starts to exist with this, such as `weur` for the west of Europe.
+    /// Cloudflare decides, and an object stays where it is.
+    pub location_hint: Option<str> = .None
+}
+
+/// The object called `name`, which starts to exist when it is first used.
+///
+///     let room = ROOMS.get_by_name("lobby", location_hint: .Some("weur"))
+pub fn DurableObject.Namespace.get_by_name(
+    ns: DurableObject.Namespace, name: str, options: DurableObject.GetOptions = .{},
+) -> Fetcher {
+    .NamedObject { binding: ns.binding.clone(), name: copy_of(name), options: options.clone() }
+}
+
+/// The object with an ID from `new_id`, or from `workers.durable_object_id`.
+pub fn DurableObject.Namespace.get_by_id(
+    ns: DurableObject.Namespace, id: str, options: DurableObject.GetOptions = .{},
+) -> Fetcher {
+    .Object { binding: ns.binding.clone(), id: copy_of(id), options: options.clone() }
+}
+
+/// An ID for a new object. Keep it: an object like this has no name to find it by.
+pub fn DurableObject.Namespace.new_id(ns: DurableObject.Namespace) -> str needs { Platform } fails { Error } { Platform.new_durable_object_id(ns.binding)? }
