@@ -91,6 +91,10 @@
         socket.send(say.elements.text.value);
         say.reset();
       });
+
+      // Chrome keeps a page for a while when somebody leaves it, together with its connection.
+      // Without this, the others would go on seeing them in the room.
+      addEventListener("pagehide", () => socket?.close());
     </script>
   </body>
 </html>
