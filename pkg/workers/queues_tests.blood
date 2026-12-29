@@ -68,6 +68,32 @@ test "refuses more than 100 messages at once" {
     }
 }
 
+// `test/fixtures/queues` has the limits themselves, and tries them on a real queue too.
+
+test "says why it refuses a message" {
+    provide { workers.Memory } {
+        let day = std.time.seconds(86_400)
+        let large = "x".repeat(100_000)
+        let outcomes = [
+            try ORDERS.send("x".repeat(128_000)),
+            try ORDERS.send_batch([.Text("small"), .Bytes(Vec.filled<u8>(128_001, 7))]),
+            try ORDERS.send_batch([.Text(large.clone()) for _ in 0..3]),
+            try ORDERS.send("late", delay: .Some(std.time.Duration { ns: day.ns + 1 })),
+        ]
+        assert [if outcome is .Err(e) { "$e" } else { "" } for outcome in outcomes] == [
+            "a queue takes messages of at most 128000 bytes, not 128002"
+            "a queue takes messages of at most 128000 bytes, not 128001"
+            "a queue takes at most 256000 bytes at once, not 300006"
+            "a queue holds messages back for 0 to 86400 seconds, not 86401"
+        ]
+        match try ORDERS.send_batch([.Json("nope")]) {
+            .Ok(_) => assert false
+            .Err(e) => assert "$e".starts_with("BadJson: the message isn't the expected JSON: ")
+        }
+        assert workers.Queues.Memory.sent(ORDERS) == []
+    }
+}
+
 test "reads a message as text, bytes and JSON" {
     let order = Order { id: "a", total: 9_007_199_254_740_993 }
     let sent = message(.json(order))

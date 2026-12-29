@@ -107,16 +107,25 @@ test "refuses what Cloudflare refuses" {
         // The same tag again counts for nothing.
         let (socket, _) = workers.accept_websocket(upgrade("https://x/"), tags: [tag.clone() for _ in 0..11])?
         assert socket.tags()? == [tag.clone()]
+        // V8 needs five bytes besides the text.
+        socket.attach("x".repeat(16_379))?
+        workers.set_websocket_auto_response("x".repeat(2048), "é".repeat(1024))?
         socket.close(code: 4999, reason: "x".repeat(123))?
         let outcomes = [
             try { let _ = workers.accept_websocket(upgrade("https://x/"), tags: ["$i" for i in 0..11])? },
             try { let _ = workers.accept_websocket(upgrade("https://x/"), tags: ["${tag}y"])? },
             try socket.close(reason: "x".repeat(124)),
+            try socket.attach("x".repeat(16_380)),
+            try workers.set_websocket_auto_response("x".repeat(2049), ""),
+            try workers.set_websocket_auto_response("", "é".repeat(1025)),
         ]
         assert [if outcome is .Err(e) { "$e" } else { "" } for outcome in outcomes] == [
             "a Hibernatable WebSocket cannot have more than 10 tags",
             "\"${tag}y\" is longer than the max tag length (256 characters).",
             "SyntaxError: WebSocket close reason must not be longer than 123 bytes when UTF-8 encoded.",
+            "A WebSocket 'attachment' cannot be larger than 16384 bytes.'attachment' was 16385 bytes.",
+            "RangeError: Request cannot be larger than 2048 bytes. A request of size 2049 was provided.",
+            "RangeError: Response cannot be larger than 2048 bytes. A response of size 2050 was provided.",
         ]
         for code in [0u16, 999, 1004, 1005, 1006, 1015, 5000] {
             let e = workers.Error { name: "InvalidAccessError", message: "Invalid WebSocket close code: $code." }

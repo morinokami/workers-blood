@@ -126,8 +126,8 @@ test "packs what was ordered, unless it is too much" {
 ```
 
 `workers.Queues.Memory.delays(ORDERS)` says how long each message has to wait. For another number of attempts, or a message that somebody else sent, make one:
-`workers.Queue.Message { id: "1", attempts: 3, body: .Text("tea") }`. Sending more than 100 messages at once fails as it does on Cloudflare, but a test doesn't notice a message
-that is too large.
+`workers.Queue.Message { id: "1", attempts: 3, body: .Text("tea") }`. What Cloudflare refuses to send fails in a test too: a message that is too large, too many at once, or a
+delay of more than 24 hours.
 
 ## Good to know
 

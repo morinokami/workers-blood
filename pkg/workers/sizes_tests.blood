@@ -1,0 +1,17 @@
+namespace workers
+
+test "counts a value as V8 writes it" {
+    // The sizes that Cloudflare named when it refused attachments with these values (December 2026).
+    let sizes: Vec<(str, u64)> = [
+        ("null", 3), ("true", 3), ("0", 4), ("63", 4), ("64", 5), ("-64", 4), ("-65", 5), ("1.0", 4), ("0.5", 11)
+        ("-0.0", 11), ("1e400", 11), ("1073741823", 8), ("1073741824", 11), ("-1073741824", 8), ("-1073741825", 11)
+        ("9007199254740991", 11), ("\"\"", 4), ("\"abc\"", 7), ("\"é\"", 5), ("\"語\"", 6), ("\"🩸\"", 8)
+        ("\"${"x".repeat(127)}\"", 131), ("\"${"x".repeat(128)}\"", 133), ("\"${"語".repeat(63)}\"", 130)
+        ("\"${"語".repeat(64)}\"", 134), ("[]", 7), ("[1, 2, 3]", 13), (r#"["a","語"]"#, 15), (r#"["ab","語"]"#, 15)
+        ("{}", 5), (r#"{"a":1}"#, 10), (r#"{"語":1}"#, 12), (r#"{"7":1,"007":1,"-7":1}"#, 22)
+        (r#"{"4294967294":1,"4294967295":1}"#, 30), (r#"{"a":{"b":[null,{"c":"語"}]}}"#, 31)
+        // JavaScript has this one as a `BigInt`.
+        ("9007199254740993", 12)
+    ]
+    for (json, size) in sizes { assert (json.clone(), size_in_v8(std.json.decode(json)?)) == (json.clone(), size) }
+}

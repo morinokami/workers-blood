@@ -19,7 +19,8 @@ test "a link can be stored, followed and deleted" {
 }
 ```
 
-Every `provide { workers.Memory }` starts empty, so tests don't see each other's data.
+Every `provide { workers.Memory }` starts empty, so tests don't see each other's data. KV, R2, queues, storage and WebSockets have their limits there too: a message that is too
+large for a queue fails in a test as it does on Cloudflare.
 
 In `workers.Memory` the clock stands still, random bytes are the same in every run of a test, and there are no environment variables. Nobody answers a
 request to another server, or a call to another Worker or to a Durable Object. To change that, provide a layer of your own inside. Here `rates` and

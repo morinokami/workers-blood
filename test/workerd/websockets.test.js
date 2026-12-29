@@ -405,6 +405,12 @@ test("explains limits, and an attachment that isn't as expected", async () => {
     /cannot be larger than 16384 bytes/,
   );
   assert.equal(await client.ask("who"), "Ada 1");
+  const limits = await client.ask("limits");
+  assert.equal(await client.ask("limits-in-memory"), limits);
+  assert.deepEqual(
+    JSON.parse(limits).map((/** @type {string} */ answer) => answer === "fits"),
+    [true, false, true, false, false, false, false, false, false],
+  );
   client.socket.send("attach text");
   assert.match(await client.ask("try who"), /^BadJson: the attachment isn't the expected JSON/);
   const eleven = (/** @type {(i: number) => string | number} */ tag) =>

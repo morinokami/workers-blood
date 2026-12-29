@@ -148,7 +148,7 @@ test "answers what a client says" {
 }
 ```
 
-`receive` doesn't wait there. As soon as no message is left, it returns `.None`, or fails if it has a `timeout`. And `attach` takes more than the 16 KB of Cloudflare.
+`receive` doesn't wait there. As soon as no message is left, it returns `.None`, or fails if it has a `timeout`.
 
 ## Good to know
 

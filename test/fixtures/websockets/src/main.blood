@@ -62,9 +62,38 @@ fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { w
             socket.send("${member.name} ${member.asked}")?
         }
         "answer-by-itself" => workers.set_websocket_auto_response(rest, "yes")?
+        "limits" => socket.send_json(limits(socket)?)?
+        "limits-in-memory" => socket.send_json(provide { workers.WebSockets.Memory } {
+            let request = workers.Request.get("https://x/").with_header("upgrade", "websocket")
+            limits(workers.accept_websocket(request)?.0)?
+        })?
         "receive" => { let _ = socket.receive()? }
         _ => socket.send("what is $text?")?
     }
+}
+
+/// What a socket of a Durable Object says to values that are too large, and to some that just fit. The layer in memory
+/// has to say the same.
+fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fails { workers.Error } {
+    let outcomes: Vec<Result<(), workers.Error>> = [
+        try socket.attach("x".repeat(16_379)),
+        try socket.attach("x".repeat(16_380)),
+        try workers.set_websocket_auto_response("x".repeat(2048), "é".repeat(1024)),
+        try workers.set_websocket_auto_response("x".repeat(2049), ""),
+        try workers.set_websocket_auto_response("", "é".repeat(1025)),
+    ]
+    // The answers say how large these are, each next to a text that is too large already.
+    for json in [
+        "[null,true,0,64,-65,1.0,0.5,-0.0,1e400]"
+        "[1073741823,1073741824,-1073741824,-1073741825,9007199254740993]"
+        "[\"é\",\"語\",\"x🩸\",\"語\"]"
+        "{\"a\":{\"7\":1,\"007\":[],\"語\":{}},\"4294967295\":\"\"}"
+    ] {
+        let text = "[\"${"x".repeat(16_384)}\",$json]"
+        let value: std.json.Value = workers.WebSocket.Message.json(.Text(text))?
+        outcomes.push(try socket.attach(value))
+    }
+    [if outcome is .Err(e) { "$e" } else { "fits" } for outcome in outcomes]
 }
 
 fn names_of(sockets: [workers.WebSocket]) -> str needs { workers.Live } fails { workers.Error } {

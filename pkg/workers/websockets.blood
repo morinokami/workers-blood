@@ -359,7 +359,7 @@ priv fn WebSocket.peer(s: WebSocket) -> WebSocket { WebSocket { ref: Js.Ref { id
 /// at once when it has a `timeout`.
 ///
 /// Unlike in a Worker, `receive` and `closed` also work for a socket that a Durable Object accepted. So a test can give
-/// one to a function that has a conversation. And `attach` takes values that are too large for Cloudflare.
+/// one to a function that has a conversation.
 pub layer WebSockets.Memory: WebSockets {
     let all: std.sync.Shared<std.sync.Mutex<Connections>> = std.sync.Shared.new_mutex<Connections>(Connections {})
 
@@ -449,6 +449,11 @@ pub layer WebSockets.Memory: WebSockets {
     }
 
     fn attach(socket: WebSocket, json: str) fails { Error } {
+        let size = size_in_v8(decode_json<std.json.Value>("the attachment", json)?)
+        if size > 16_384 {
+            let message = "A WebSocket 'attachment' cannot be larger than 16384 bytes.'attachment' was $size bytes."
+            fail Error { message }
+        }
         std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment = .Some(std.bytes.of_str(json)) })
     }
 
@@ -456,5 +461,12 @@ pub layer WebSockets.Memory: WebSockets {
         std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment.clone() })
     }
 
-    fn set_auto_response(_request: str, _response: str) fails { Error } {}
+    fn set_auto_response(request: str, response: str) fails { Error } {
+        for (what, text) in [("Request", request.clone()), ("Response", response.clone())] {
+            if text.len() > 2048 {
+                let size = "A ${std.text.ascii_lower_str(what)} of size ${text.len()} was provided."
+                fail Error { name: "RangeError", message: "$what cannot be larger than 2048 bytes. $size" }
+            }
+        }
+    }
 }

@@ -237,6 +237,19 @@ priv fn Queue.Message.Body.delivered(b: Queue.Message.Body) -> Queue.Message.Bod
     if b is .Json(json) && (try std.json.decode<str>(json)) is .Ok(text) { .Text(text) } else { b.clone() }
 }
 
+/// How many bytes a queue counts for the message.
+priv fn Queue.Message.Body.size(b: Queue.Message.Body) -> u64 fails { Error } {
+    match b {
+        .Text(text) => std.json.encode(text).len()
+        .Bytes(bytes) => bytes.len()
+        .Json(json) => {
+            let value = decode_json<std.json.Value>("the message", json)?
+            // `src/runtime/bindings/queues.js` sends these in the format of V8.
+            if has_long_integer(value) { size_in_v8(value) } else { as_in_javascript(value)?.len() }
+        }
+    }
+}
+
 /// Queues in memory, for tests. They deliver nothing by themselves. A test hands the messages to the consumer, and then
 /// looks at what became of them:
 ///
@@ -249,13 +262,28 @@ priv fn Queue.Message.Body.delivered(b: Queue.Message.Body) -> Queue.Message.Bod
 ///         }
 ///     }
 ///
-/// They refuse more than 100 messages at once, as Cloudflare does, but don't look at sizes and delays.
+/// They refuse what Cloudflare refuses: a message with more than 128 KB, more than 100 messages or 256 KB at once, and a
+/// delay of more than 24 hours.
 pub layer Queues.Memory: Queues, Queues.TestControl {
     let told: std.sync.Shared<std.sync.Mutex<Queues.Told>> = std.sync.Shared.new_mutex<Queues.Told>(Queues.Told {})
 
     fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
         if messages.len() > 100 {
             fail Error { message: "a queue takes at most 100 messages at once, not ${messages.len()}" }
+        }
+        let total: u64 = 0
+        for message in messages {
+            let size = message.size()?
+            if size > 128_000 { fail Error { message: "a queue takes messages of at most 128000 bytes, not $size" } }
+            total += size
+        }
+        // That is what Cloudflare promises. In December 2026, it took up to 288,000.
+        if total > 256_000 { fail Error { message: "a queue takes at most 256000 bytes at once, not $total" } }
+        if options.delay is .Some(delay) {
+            let seconds = seconds_of(delay).to_i64()
+            if seconds < 0 || seconds > 86_400 {
+                fail Error { message: "a queue holds messages back for 0 to 86400 seconds, not $seconds" }
+            }
         }
         std.sync.Shared.with_mutex(told, { mut t =>
             for body in messages {

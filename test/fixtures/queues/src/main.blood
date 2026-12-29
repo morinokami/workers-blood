@@ -29,6 +29,46 @@ fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues } fail
     queue.send_batch([.Text(""), .json(Order { id: "b", total: 1 }), .Bytes([0x68, 0x69]), .json(nothing)])?
 }
 
+/// The limits of a queue, in memory and in workerd alike: `blood test` runs this on `workers.Queues.Memory`, and
+/// `test/workerd/queues.test.js` on a real queue. What that takes has to wait for a day, so nobody gets it here.
+fn limits(queue: workers.Queue) needs { workers.Queues } fails { workers.Error } {
+    let day = workers.Queue.SendOptions { delay: .Some(std.time.seconds(86_400)) }
+    // The largest message of each kind that a queue takes, and one that is larger by as little as possible.
+    let bodies: Vec<(workers.Queue.Message.Body, workers.Queue.Message.Body)> = [
+        (.Bytes(Vec.filled<u8>(128_000, 7)), .Bytes(Vec.filled<u8>(128_001, 7)))
+        // Text travels as JSON, with quotes around it.
+        (.Text("x".repeat(127_998)), .Text("x".repeat(127_999)))
+        (.Text("é".repeat(63_999)), .Text("é".repeat(64_000)))
+        (.Text("\"".repeat(63_999)), .Text("\"".repeat(64_000)))
+        (.Text("\u{1}".repeat(21_333)), .Text("\u{1}".repeat(21_334)))
+        // JavaScript writes 1.0 as 1.
+        (.json(Vec.filled<f64>(63_999, 1.0)), .json(Vec.filled<f64>(64_000, 1.0)))
+        // JSON doesn't have a `BigInt`, so these travel in JavaScript's own format.
+        (
+            .Json("[9007199254740993,\"${"x".repeat(127_979)}\"]"),
+            .Json("[9007199254740993,\"${"x".repeat(127_980)}\"]"),
+        )
+    ]
+    for (largest, larger) in bodies {
+        queue.send_batch([largest.clone()], day)?
+        assert (try queue.send_batch([larger.clone()], day)) is .Err(_)
+    }
+    queue.send_batch([bodies[0].0.clone(), bodies[0].0.clone()], day)?
+    queue.send_batch([.json(n) for n in 1i64..=100], day)?
+    let refused = [
+        try queue.send_batch([.Text("x".repeat(100_000)) for _ in 0..3], day),
+        try queue.send_batch([.json(n) for n in 1i64..=101], day),
+        try queue.send_batch([.Json("nope")], day),
+        try queue.send("late", delay: .Some(std.time.seconds(86_401))),
+        try queue.send("early", delay: .Some(std.time.seconds(-2))),
+    ]
+    for outcome in refused { assert outcome is .Err(_) }
+}
+
+test "queues in memory have the limits of real ones" {
+    provide { workers.Memory } { limits(workers.queue("JOBS"))? }
+}
+
 /// Does what the message says.
 fn work(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
     let todo = message.text()
@@ -84,6 +124,7 @@ pub fn main() {
         workers.on_fetch { _ => workers.Response.text("here") }
         workers.on_command("send") { call => try send(call) }
         workers.on_command("sendEveryKind") { call => try send_every_kind(call) }
+        workers.on_command("limits") { call => try { limits(workers.queue(call.arg<str>(0)?))? } }
         workers.on_command("ackNothing") { _ => workers.Queue.Message { id: "1", body: .Text("") }.ack() }
     }
 }

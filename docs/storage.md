@@ -105,8 +105,8 @@ late. When it fails, Cloudflare runs it again, up to six more times: first after
 
 ## In a test
 
-`workers.Memory` has the storage of one object, which starts empty. It answers like the real one, transactions included. But the alarm doesn't go off, so call what
-handles it, and no value is too large.
+`workers.Memory` has the storage of one object, which starts empty. It answers like the real one, transactions and the limit of 8 MB included. But the alarm doesn't go off, so
+call what handles it.
 
 ```blood
 test "counts, and sets the alarm" {

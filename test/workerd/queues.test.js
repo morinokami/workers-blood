@@ -307,11 +307,6 @@ test("fails when there is no such queue, or when the queue refuses a message", a
     /the Worker's configuration has neither a binding nor an export called MISSING/,
   );
   await call("send", "JOBS", []);
-  await call("send", "JOBS", Array(100).fill("x"));
-  await assert.rejects(call("send", "JOBS", Array(101).fill("x")));
-  await assert.rejects(call("send", "JOBS", ["x".repeat(130_000)]));
-  // Text travels as JSON, in which a quote takes two bytes.
-  await assert.rejects(call("send", "JOBS", ['"'.repeat(64_000)]));
-  await assert.rejects(call("send", "JOBS", Array(3).fill("x".repeat(100_000))));
-  await assert.rejects(call("send", "JOBS", ["x"], 24 * 60 * 60 + 1));
+  // The layer in memory has the same limits.
+  await call("limits", "JOBS");
 });

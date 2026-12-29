@@ -34,6 +34,7 @@ fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { worker
     out.push("not JSON: ${said(try workers.Storage.get<str>("bytes"))}")
     out.push("not all JSON: ${said(try workers.Storage.list<str>())}")
     out.push("not bytes: ${said(try workers.Storage.get_bytes("text"))}")
+    out.push("refuses what isn't JSON: ${(try workers.Storage.put_value("text", .Json("nope"))) is .Err(_)}")
     workers.Storage.delete_all()?
 
     for key in ["b/2", "é", "a", "b/10", "z", "b/1", ""] { workers.Storage.put(key, "'$key'")? }
@@ -53,6 +54,8 @@ fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { worker
         .{ reverse: true, limit: .Some(3) }
         .{ reverse: true, start: .Some("b/10"), end: .Some("z") }
         .{ limit: .Some(0) }
+        .{ limit: .Some(3_000_000_000) }
+        .{ limit: .Some(std.u64.MAX) }
         .{ start: .Some("a"), start_after: .Some("a") }
     ]
     for range in ranges {
@@ -225,6 +228,7 @@ fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
     memo.on_call("deleteTable") { _ => try delete_table() }
     memo.on_command("deleteAll") { _ => try workers.Storage.delete_all() }
     memo.on_call("putLarge") { call => try { put_large(call.arg(0)?)? } }
+    memo.on_call("putLargeInMemory") { call => provide { workers.Storage.Memory } { try { put_large(call.arg(0)?)? } } }
     memo.on_command("setAlarmIn") { call => try { set_alarm_in(call.arg(0)?)? } }
     memo.on_alarm { alarm => try ring(alarm) }
     memo.on_call("rings") { _ => try { workers.Storage.get<Vec<str>>("rings")? ?? [] } }

@@ -24,6 +24,7 @@ for (const memos of ["MEMOS", "OLD_MEMOS"]) {
       "not JSON: TypeError: the value of bytes is bytes: read it with get_bytes",
       "not all JSON: TypeError: the value of bytes is bytes: read it with get_bytes",
       "not bytes: TypeError: the value of text isn't bytes: read it with get",
+      "refuses what isn't JSON: true",
       "list: ['', 'a', 'b/1', 'b/10', 'b/2', 'z', 'é']",
       "list: ['b/1', 'b/10', 'b/2']",
       "list: []",
@@ -38,6 +39,8 @@ for (const memos of ["MEMOS", "OLD_MEMOS"]) {
       "list: ['', 'a', 'b/1', 'b/10', 'b/2', 'z', 'é']",
       "list: ['é', 'z', 'b/2']",
       "list: ['b/2', 'b/10']",
+      "list: TypeError: List limit must be positive.",
+      "list: TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
       "list: TypeError: List limit must be positive.",
       "list: TypeError: list() cannot be called with both start and startAfter values.",
       "moved: true Option.Some { value: Timestamp { ns: 4000000000000000000 } }",
@@ -177,10 +180,13 @@ test("finishes what a handler began when the client is gone", async () => {
   }
 });
 
-test("stores 8 MB at a key, but no more", async () => {
+test("stores 8 MB at a key, but no more, like the layer in memory", async () => {
   const memo = env.MEMOS.getByName("large");
-  assert.ok(await memo.putLarge(8_000_000));
-  await assert.rejects(memo.putLarge(8_400_000), /too big/);
+  for (const put of ["putLarge", "putLargeInMemory"]) {
+    // The key has a few bytes too.
+    assert.ok(await memo[put](8 * 1024 * 1024 - 10));
+    await assert.rejects(memo[put](8 * 1024 * 1024 + 30), /string or blob too big: SQLITE_TOOBIG/);
+  }
 });
 
 test("keeps everything when an object stops, and is there when it starts again", async () => {

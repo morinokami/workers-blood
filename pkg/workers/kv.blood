@@ -198,9 +198,11 @@ priv fn stored_entry(
     data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>>, binding: str, key: str, options: Kv.GetOptions
 ) -> Option<Kv.Entry> needs { std.sys.Clock } fails { Error } {
     check_key("GET", key)?
-    if options.cache_ttl is .Some(ttl) && seconds_of(ttl) < 30.0 {
-        let seconds = seconds_of(ttl).to_i64()
-        fail Error { message: "KV GET failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
+    if options.cache_ttl is .Some(ttl) {
+        let seconds = in_32_bits(seconds_of(ttl).to_i64())?
+        if seconds < 30 {
+            fail Error { message: "KV GET failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
+        }
     }
     let now = std.sys.Clock.wall()
     std.sync.Shared.with_mutex(data, { mut m =>
@@ -216,10 +218,14 @@ priv fn stored_entry(
 priv fn check_key(method: str, key: str) fails { Error } {
     if key == "" { fail Error { name: "TypeError", message: "Key name cannot be empty." } }
     if key == "." || key == ".." { fail Error { name: "TypeError", message: "\"$key\" is not allowed as a key name." } }
-    if key.len() > 512 {
-        let message = "KV $method failed: 414 UTF-8 encoded length of ${key.len()} exceeds key length limit of 512."
-        fail Error { message }
-    }
+    check_key_length(method, key)?
+}
+
+/// The same for the length alone, which the prefix of a list can't exceed either.
+priv fn check_key_length(method: str, key: str) fails { Error } {
+    if key.len() <= 512 { return }
+    let message = "KV $method failed: 414 UTF-8 encoded length of ${key.len()} exceeds key length limit of 512."
+    fail Error { message }
 }
 
 /// When something with these options expires, in whole seconds as KV counts them. A `ttl` goes before `expires_at`.
@@ -231,23 +237,23 @@ priv fn expiration(options: Kv.PutOptions, now: std.time.Timestamp) -> Option<st
         if ttl < 60 {
             fail Error { message: "KV PUT failed: 400 Invalid expiration_ttl of $ttl. Expiration TTL must be at least 60." }
         }
-        present + checked_seconds(ttl)?
+        present + in_32_bits(ttl)?
     } else if options.expires_at is .Some(at) {
         let at = at.ns.div_floor(second)
         if at < present + 60 {
             let why = "Expiration times must be at least 60 seconds in the future."
             fail Error { message: "KV PUT failed: 400 Invalid expiration of $at. $why" }
         }
-        checked_seconds(at)?
+        in_32_bits(at)?
     } else {
         return .None
     }
     .Some(std.time.Timestamp { ns: at * second })
 }
 
-/// Cloudflare's runtime has 32 bits for them.
-priv fn checked_seconds(seconds: i64) -> i64 fails { Error } {
-    if seconds <= std.i32.MAX.to_i64() { return seconds }
+/// Fails for a number that is too large for Cloudflare's runtime, which has 32 bits for most of its options.
+priv fn in_32_bits(n: i64) -> i64 fails { Error } {
+    if n <= std.i32.MAX.to_i64() { return n }
     let message = "Value out of range. Must be between ${std.i32.MIN} and ${std.i32.MAX} (inclusive)."
     fail Error { name: "TypeError", message }
 }
@@ -261,13 +267,16 @@ priv fn checked_metadata(value: Js.Value) -> Option<str> fails { Error } {
     if text.len() > 1024 {
         fail Error { message: "KV PUT failed: 413 Metadata length of ${text.len()} exceeds limit of 1024." }
     }
-    if metadata is .Null { .None } else { .Some(text) }
+    if text == "null" { .None } else { .Some(text) }
 }
 
 /// The JSON of `value` with the numbers that JavaScript writes: `2`, where Blood has `2.0` for an `f64`.
 priv fn as_in_javascript(value: std.json.Value) -> str fails { Error } {
     match value {
-        .Number { value: number } => metadata_text(.Number(decode_json<f64>("the metadata", number.text)?))?
+        .Number { value: number } => {
+            // To JavaScript, a number that is too large is infinite, for which JSON has nothing.
+            metadata_text(.Number(std.json.decode<f64>(number.text) catch { std.json.Bad { .. } => return "null" }))?
+        }
         .List { items } => "[${std.text.join([as_in_javascript(items.get(i))? for i in 0..items.len()], ",")}]"
         .Object { keys, values } => {
             let entries = ["${std.json.encode(keys.get(i))}:${as_in_javascript(values.get(i))?}" for i in 0..keys.len()]
@@ -315,12 +324,7 @@ priv fn metadata_text(value: Js.Value) -> str fails { Error } {
 /// Whether there is an integer in `value` that JavaScript's numbers can't hold.
 priv fn has_long_integer(value: std.json.Value) -> bool {
     match value {
-        .Number { value: number } => {
-            let digits = if number.text.starts_with("-") { number.text[1..] } else { number.text[..] }
-            let limit = "9007199254740991"
-            std.slice.all<u8>(digits, { b => std.text.is_ascii_digit(b) })
-                && (digits.len() > limit.len() || (digits.len() == limit.len() && digits > limit))
-        }
+        .Number { value: number } => is_long_integer(number.text)
         .List { items } => any_long_integer(items)
         .Object { values, .. } => any_long_integer(values)
         _ => false
@@ -332,9 +336,17 @@ priv fn any_long_integer(values: buf<std.json.Value>) -> bool {
     false
 }
 
+/// The same for the text of a number in JSON.
+priv fn is_long_integer(number: str) -> bool {
+    let digits = if number.starts_with("-") { number[1..] } else { number[..] }
+    let limit = "9007199254740991"
+    std.slice.all<u8>(digits, { b => std.text.is_ascii_digit(b) })
+        && (digits.len() > limit.len() || (digits.len() == limit.len() && digits > limit))
+}
+
 /// KV in memory, for tests. What is written is there at once, and expires by the clock that is provided. It refuses
-/// what KV refuses: keys and metadata that are too long, values that would last less than a minute, and lists of more
-/// than 1000 keys.
+/// what KV refuses: keys, values and metadata that are too long, values that would last less than a minute, and lists of
+/// more than 1000 keys.
 pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     /// By binding and key.
     let data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>> = std.sync.Shared.new_mutex<Map<(str, str), Kv.Stored>>(Map.new())
@@ -353,6 +365,10 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
 
     fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {
         check_key("PUT", key)?
+        let limit = 25 * 1024 * 1024
+        if value.len() > limit {
+            fail Error { message: "KV PUT failed: 413 Value length of ${value.len()} exceeds limit of $limit." }
+        }
         let expires_at = expiration(options, std.sys.Clock.wall())?
         let entry = Kv.Entry { value: std.slice.to_vec(value), metadata: checked_metadata(options.metadata)? }
         std.sync.Shared.with_mutex(data, { mut m =>
@@ -368,6 +384,7 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     }
 
     fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error } {
+        check_key_length("GET", options.prefix)?
         // To KV, a limit of 0 is none.
         let limit = if options.limit == .Some(0) { 1000 } else { options.limit ?? 1000 }
         if limit > 1000 {

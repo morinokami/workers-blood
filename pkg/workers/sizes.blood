@@ -1,0 +1,78 @@
+namespace workers
+
+// How large Cloudflare finds a value, for the layers in memory to refuse what it refuses. The storage of a Durable
+// Object and the attachments of its WebSockets are counted in the format of V8, Cloudflare's engine for JavaScript:
+// https://github.com/v8/v8/blob/main/src/objects/value-serializer.cc. `sizes_tests.blood` has sizes that Cloudflare gave.
+
+/// How many bytes V8 writes for `value`.
+priv fn size_in_v8(value: std.json.Value) -> u64 {
+    // The version of the format comes first.
+    let size: u64 = 2
+    add_in_v8(mut size, value)
+    size
+}
+
+priv fn add_in_v8(mut size: u64, value: std.json.Value) {
+    match value {
+        .Null | .Bool { .. } => size += 1
+        .Number { value: number } => size += number_in_v8(number.text)
+        .Str { value: text } => add_text_in_v8(mut size, text)
+        .List { items } => {
+            size += 1 + varint_len(items.len())
+            for i in 0..items.len() { add_in_v8(mut size, items.get(i)) }
+            size += 2 + varint_len(items.len())
+        }
+        .Object { keys, values } => {
+            size += 1
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                if is_index(key) { size += number_in_v8(key) } else { add_text_in_v8(mut size, key) }
+                add_in_v8(mut size, values.get(i))
+            }
+            size += 1 + varint_len(keys.len())
+        }
+    }
+}
+
+/// A character takes one byte, but two as soon as one in the text is past U+00FF.
+priv fn add_text_in_v8(mut size: u64, text: str) {
+    let units: u64 = 0
+    let is_wide = false
+    for c in text.chars() {
+        units += if c > 0xFFFF { 2 } else { 1 }
+        is_wide = is_wide || c > 0xFF
+    }
+    let len = if is_wide { units * 2 } else { units }
+    size += 1 + varint_len(len)
+    // Two bytes begin at an even place.
+    if is_wide { size += size % 2 }
+    size += len
+}
+
+/// The size of the number that `text` is in JSON.
+priv fn number_in_v8(text: str) -> u64 {
+    // JavaScript has these as a `BigInt`.
+    if is_long_integer(text) { return 10 }
+    let n = std.json.decode<f64>(text) catch { std.json.Bad { .. } => return 9 }
+    let is_minus_zero = n == 0.0 && text.starts_with("-")
+    let is_small = n.trunc() == n && n >= -1_073_741_824.0 && n < 1_073_741_824.0
+    if !is_small || is_minus_zero { return 9 }
+    1 + varint_len(if n < 0.0 { (-n).to_u64() * 2 - 1 } else { n.to_u64() * 2 })
+}
+
+/// Whether JavaScript takes the name of a field for a place in a list, which V8 writes as a number.
+priv fn is_index(name: str) -> bool {
+    let n = std.text.parse_u64(name) ?? return false
+    n < 4_294_967_295 && "$n" == name
+}
+
+/// How many bytes `n` has with seven of its bits in each.
+priv fn varint_len(n: u64) -> u64 {
+    let len: u64 = 1
+    let rest = n / 128
+    while rest > 0 {
+        len += 1
+        rest = rest / 128
+    }
+    len
+}

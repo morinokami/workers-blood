@@ -71,6 +71,23 @@ test "says which value is of another type" {
     }
 }
 
+// `test/workerd/storage.test.js` has the same limits in the real runtime.
+
+test "refuses what Cloudflare refuses" {
+    provide { workers.Memory } {
+        let most = 8 * 1024 * 1024
+        workers.Storage.put_bytes("k", Vec.filled<u8>(most - 1, 7))?
+        // V8 needs seven bytes besides the text.
+        workers.Storage.put("k", "x".repeat(most - 8))?
+        let too_big = "string or blob too big: SQLITE_TOOBIG"
+        assert text_of(try workers.Storage.put_bytes("k", Vec.filled<u8>(most, 7))) == too_big
+        assert text_of(try workers.Storage.put("k", "x".repeat(most - 7))) == too_big
+        assert workers.Storage.get<str>("k")?.map({ move text => text.len() }) == .Some(most - 8)
+        let not_json = "BadJson: the value of k isn't the expected JSON: "
+        assert text_of(try workers.Storage.put_value("k", .Json("nope"))).starts_with(not_json)
+    }
+}
+
 test "lists a range of keys in order" {
     provide { workers.Memory } {
         for key in ["b/2", "é", "a", "b/10", "z", "b/1", ""] { workers.Storage.put("$key", key)? }

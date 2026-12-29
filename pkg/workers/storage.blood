@@ -194,6 +194,8 @@ priv struct Storage.State {
 
 /// The storage of one object in memory, for tests. The alarm doesn't go off: call what handles it. A test with a
 /// second object provides another `workers.Storage.Memory` inside.
+///
+/// It refuses more than 8 MB at a key, as a class with SQLite does. An older class refuses much less already.
 pub layer Storage.Memory: Storage {
     let state: std.sync.Shared<std.sync.Mutex<Storage.State>> = std.sync.Shared.new_mutex<Storage.State>(.{})
 
@@ -204,6 +206,11 @@ pub layer Storage.Memory: Storage {
     }
 
     fn put_value(key: str, value: Storage.Value) fails { Error } {
+        let size = match value {
+            .Json(text) => size_in_v8(decode_json<std.json.Value>("the value of $key", text)?)
+            .Bytes(bytes) => bytes.len()
+        }
+        if key.len() + size > 8 * 1024 * 1024 { fail Error { message: "string or blob too big: SQLITE_TOOBIG" } }
         std.sync.Shared.with_mutex(state, { mut s => s.now.values.insert(key.clone(), value.clone()) })
     }
 
@@ -212,7 +219,9 @@ pub layer Storage.Memory: Storage {
     }
 
     fn list_values(options: Storage.ListOptions) -> Vec<(str, Storage.Value)> fails { Error } {
-        if options.limit == .Some(0) { fail Error { name: "TypeError", message: "List limit must be positive." } }
+        if options.limit is .Some(limit) && in_32_bits(limit.to_i64())? <= 0 {
+            fail Error { name: "TypeError", message: "List limit must be positive." }
+        }
         if options.start is .Some(_) && options.start_after is .Some(_) {
             fail Error { name: "TypeError", message: "list() cannot be called with both start and startAfter values." }
         }
