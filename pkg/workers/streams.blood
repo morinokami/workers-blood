@@ -33,7 +33,7 @@ pub shareable service Streams {
     fn write(mut w: Writer, bytes: [u8]) fails { Error }
     /// Ends the body. What it returns stands for the response.
     fn close(w: Writer) -> Response fails { Error }
-    /// Breaks the response off, so that the client can tell that it isn't whole.
+    /// Breaks the response off. On Cloudflare, a client on the internet only notices that when it knows the length.
     fn abort(w: Writer)
 }
 
@@ -75,7 +75,8 @@ pub fn send(move response: Response) -> Response needs { Streams } fails { Error
 @derive(Copy)
 pub struct StreamOptions {
     /// How many bytes the body will have, when that is known. The client then gets a `content-length`, and can say how
-    /// much is still to come. The response breaks off when there are more or fewer in the end.
+    /// much is still to come. The response breaks off when there are more or fewer in the end. On Cloudflare, one that
+    /// breaks off without a length looks whole to a client on the internet.
     pub length: Option<u64> = .None
 }
 

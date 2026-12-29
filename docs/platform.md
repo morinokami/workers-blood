@@ -72,7 +72,7 @@ test "has the usual limits unless the configuration says otherwise" {
 
 `std.Log.debug`, `info`, `warn` and `error` write to the Worker's log, which `cf dev`, `npx cf observability tail --worker my-worker` and the
 [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) show. The last two need `observability: { enabled: true }` in the configuration, as a new
-project has it. A message can have fields:
+project has it, and don't work in a [temporary account](deploying.md#without-an-account). A message can have fields:
 
 ```blood
         std.Log.warn("no rates", [.Int("attempt", attempt), .Str("why", failure.message)])

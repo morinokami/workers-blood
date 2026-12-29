@@ -145,8 +145,8 @@ fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.R2, work
 
 ## Streaming
 
-`workers.stream` answers with a body that you write piece by piece. The client gets each piece right away. `write` waits when the client can't
-keep up, and fails when it is gone:
+`workers.stream` answers with a body that you write piece by piece. The client gets each piece right away, except that Cloudflare collects the first kilobyte of an HTML page
+before it sends anything. `write` waits when the client can't keep up, and fails when it is gone:
 
 ```blood
 fn count() -> workers.Response needs { workers.Streams, std.sys.Clock } fails { workers.Error } {
@@ -159,9 +159,12 @@ fn count() -> workers.Response needs { workers.Streams, std.sys.Clock } fails { 
 }
 ```
 
-The status and the headers are the ones of the response in front. Its body isn't sent, so write the beginning like the rest. When the handler fails after the first piece,
-the response breaks off, so that the client can tell that it isn't whole. If you know how many bytes there will be, `workers.stream(.text(""), length: .Some(5_000))`
-tells the client.
+The status and the headers are the ones of the response in front. Its body isn't sent, so write the beginning like the rest. The answer begins before the first piece, so
+do what can fail before `workers.stream`, when the client can still get an error.
+
+When the handler fails later, the response ends there. With `cf dev` it breaks off, but on Cloudflare it looks whole to a client on the internet. Only one that expects a certain
+number of bytes notices. When you know the number, say so: `workers.stream(.text(""), length: .Some(5_000))`. Otherwise, end with something that the client can look for, such as
+a last line.
 
 A handler that has nothing to say for a long time can write `""` now and then. The client gets nothing, but if it has left, this fails. In a Durable Object, that is
 the only way to find out, and an object can't sleep as long as a handler goes on.

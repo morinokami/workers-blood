@@ -52,6 +52,11 @@ which you can keep the account. `--help` doesn't show this option.
 - The account allows less than Cloudflare's free plan: ten Workers, ten queues, one D1 database and no schedules. KV, D1, queues, Durable Objects, workflows, static files,
   rate limits and Workers AI worked there. R2, tail Workers and the `addresses` of [mail](email.md#receiving-mail) didn't. With R2, the error only speaks of bindings that can't be
   inherited. With `addresses`, `cf` ends with an `Authentication error` too, but the Worker is there, and everything else works.
+- The account has no access to its [logs](platform.md#logs). `npx cf observability tail` ends at once, and doesn't say why.
+- One event can send ten requests, to other servers, to other Workers and to the [cache](cache.md) together. The eleventh fails with
+  `Too many subrequests by single Worker invocation`. KV, D1 and Durable Objects don't count.
+- The free plan allows 100,000 requests a day, and a temporary account far fewer: in one, the Worker only answered `error code: 1027` after 1,400 of them, and in another
+  after 3,700.
 
 ## Several Workers in one repository
 

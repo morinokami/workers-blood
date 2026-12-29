@@ -264,7 +264,7 @@ priv fn stream(
         }
         reason = .Closed
     } catch {
-        // The client has the head, and sees that the rest doesn't come.
+        // The client has the head already, so it can't get an error any more.
         e => if started { workers.Response { body: .Sent } } else { fail e }
     }
 }

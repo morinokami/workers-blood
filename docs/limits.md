@@ -78,9 +78,9 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 - The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on computers with Linux and macOS. The one with Postgres only runs on Linux.
 - On 2026-12-29, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put the Workers there: those of the
-  tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. All requests came from Workers, inside Cloudflare's network. Nobody
-  opened the public addresses, in a browser or otherwise.
-- Not tried there: R2, receiving mail, schedules, tail Workers, TCP without TLS, StartTLS, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`.
-  Sending mail got as far as Cloudflare's refusal, because the account had no domain.
-- WebSockets to servers on the internet weren't tried anywhere. The tests have a server of their own.
+  tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers, and from the internet to the
+  `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
+- Not tried there: R2, receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
+  Cloudflare's refusal, because the account had no domain.
+- TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.

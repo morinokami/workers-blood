@@ -14,8 +14,9 @@ namespace workers
 /// element that it removes still does. The page waits for `change`, which can look something up meanwhile.
 ///
 /// The page always goes to the client, so this only works in `on_fetch`. The answer begins before the first element,
-/// with the status and the headers of `page`. When `change` fails, it breaks off, so that the client can tell that the
-/// page isn't whole. The handler returns what this returns, and it is too late to set a header on that.
+/// with the status and the headers of `page`. When `change` fails, the page ends there, and on Cloudflare it looks
+/// whole to a client on the internet. The handler returns what this returns, and it is too late to set a header on
+/// that.
 ///
 /// Any body is read as HTML, so look at its `content-type` first when it could be a script or an image.
 ///

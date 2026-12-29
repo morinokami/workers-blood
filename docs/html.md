@@ -51,8 +51,8 @@ test "marks links to other sites" {
 - The page always goes to the client. So `rewrite_html` only works in `on_fetch`, and fails in a handler for a queue, an alarm or a workflow. To look for something in a page
   without sending it, search the text that `response.body.text()?` returns.
 - The answer begins before the first element, with the status and the headers of the page. Set headers on the page, not on what `rewrite_html` returns.
-- When your function fails, the answer breaks off, so that the client can tell that the page isn't whole. Do what can fail before `rewrite_html`, when the client can
-  still get an error.
+- When your function fails, the page ends there, and on Cloudflare [it looks whole](requests.md#streaming) to a client on the internet. Do what can fail before `rewrite_html`,
+  when the client can still get an error.
 - A page that is [compressed in R2](r2.md) works too, with gzip but not with Brotli.
 - Any body is read as HTML. That is why `proxy` looks at the `content-type` first: a `<h1>` in a script would be changed too.
 - An element that two selectors find comes twice, the second time with the changes of the first. What you put into the page doesn't come to your function, and what is in an
