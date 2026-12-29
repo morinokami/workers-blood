@@ -50,7 +50,7 @@ test("takes a path for nothing but what it says", async () => {
     const { status, text } = await get(path);
     assert.deepEqual([path, status, text], [path, 404, "not found\n"]);
   }
-  // Cloudflare resolves these before the Worker sees them.
+  // These are `/secret` in other words. Here workerd resolves them, and on Cloudflare `FetchEvent.head` does.
   for (const path of ["/one/../secret", "/one/%2e%2E/secret", "/one\\..\\secret"]) {
     assert.equal((await get(path)).text, "secret");
   }

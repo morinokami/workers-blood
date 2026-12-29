@@ -26,7 +26,7 @@ pub fn main() {
 ```
 
 - `req.method`, `req.url`, `req.path()`, `req.query("page")` and `req.header("accept")` say what the client wants. The path is still
-  percent-encoded. Query parameters are decoded.
+  percent-encoded, but `..` is resolved: `/a/%2e%2e/b` arrives as `/b`. Query parameters are decoded.
 - `req.json<T>()` decodes the body into anything with `@derive(std.Json)`, `req.form()` gives the fields of an [HTML form](#forms), and `req.body` has `text()`,
   `bytes()` and `each_chunk`. A body can be [read once](#a-body-that-you-need-twice).
 - `Response.text`, `html`, `json`, `bytes`, `redirect` and `empty` make a response. The first four take another status than 200 at the end:

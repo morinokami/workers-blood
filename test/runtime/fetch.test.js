@@ -130,6 +130,23 @@ test("stores the body of a request as it came", () => {
   assert.equal(makeResponse(200, [], event).body, request.body);
 });
 
+test("resolves the path, which Cloudflare leaves as the client wrote it", () => {
+  const paths = {
+    "/one/../secret": "/secret",
+    "/one/%2e%2E/secret": "/secret",
+    "/one\\..\\secret": "/secret",
+    "/./secret?from=/a/../b": "/secret?from=/a/../b",
+    "/one/..%2Fsecret": "/one/..%2Fsecret",
+    "//secret/": "//secret/",
+  };
+  for (const [path, resolved] of Object.entries(paths)) {
+    // Node's `Request` would resolve the path by itself, so this only looks like one.
+    const request = { method: "GET", url: `https://example.com${path}`, headers: new Headers() };
+    const event = new FetchEvent({ owner: "", env: {}, ctx: {} }, /** @type {any} */ (request));
+    assert.equal(event.head(), `GET\nhttps://example.com${resolved}\n\n`);
+  }
+});
+
 test("says where in the world a Durable Object should be", async () => {
   /** @type {unknown[][]} */
   const asked = [];

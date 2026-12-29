@@ -87,8 +87,11 @@ export class FetchEvent extends Event {
 
   /** The request without its body, one item to a line. None of them can hold a line break. */
   head() {
-    const { method, url, headers, body } = this.#request;
-    let head = `${method}\n${url}\n${body ? "body" : ""}\n`;
+    const { method, headers, body } = this.#request;
+    // On Cloudflare, the path is what the client wrote, such as `/a/%2e%2e/b`. A program that checks it has to see the
+    // `/b` that `fetch` and static files make of it afterwards. On a computer, workerd has resolved it already.
+    const { href } = new URL(this.#request.url);
+    let head = `${method}\n${href}\n${body ? "body" : ""}\n`;
     for (const [name, value] of headers) head += `${name}\n${value}\n`;
     return head;
   }
