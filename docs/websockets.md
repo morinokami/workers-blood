@@ -33,7 +33,7 @@ closes with code 1000. When it fails, the client gets code 1011, and the log say
 | `close(code: 4001, reason: "log in first")`           | Closes the connection after everything that was sent. The code is 1000, or yours to choose from 3000 to 4999                                                           |
 | `closed()`                                            | How the connection ended: `code`, `reason` and `was_clean`. `.None` while it is open. Code that only sends has to look at this, because `send` doesn't fail            |
 
-Each of these connections takes 320 KiB of the Worker's 128 MB, also while nobody says anything, and can't reach the others. For many clients, or for clients
+By default, each of these connections takes 320 KiB of the Worker's 128 MB, also while nobody says anything. It can't reach the others. For many clients, or for clients
 that talk to each other, use a Durable Object. A handler that sends requests while it talks for hours shouldn't leave any
 [response unread](requests.md#sending-requests), because each takes memory until the handler is done. What a client sends takes memory too, until your code
 receives it. A handler that waits for somebody else meanwhile can listen to both with `workers.WebSocket.receive_any`.
