@@ -21,7 +21,8 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - So while your program waits for `workers.fetch` or `workers.fetch_all`, this library reads bodies ahead that the program has but didn't use yet, up to 96 MB
   in one event. That is most of the memory that a Worker has for all its events. So read each body, or `cancel()` it, before you send the next request.
 - When these bodies are larger, or never end, the request that waits fails once nothing has come for 30 seconds. The `timeout` option sets another limit. You
-  need it when you hold on to WebSockets, or to streams of events, which never end but give something now and then.
+  need it for streams of events, which never end but give something now and then, and next to what this library can't read ahead: WebSockets, and bodies that
+  your program has begun to read or has passed on.
 
 ## Standard library
 

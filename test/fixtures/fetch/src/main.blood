@@ -61,13 +61,15 @@ fn replace_internet() needs { workers.Js } fails { workers.Error } {
 }
 
 /// Keeps all responses while it asks for more, which only come when there is room for them. Then it uses the bodies, each
-/// in one of the ways that there are, and answers with the last one.
+/// in one of the ways that there are, and answers with half of the last one.
 fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let limit = std.time.seconds(5)
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..20]
     let held: Vec<workers.Response> = []
     for result in workers.fetch_all(requests[0..3], timeout: .Some(limit)) { held.push(result.clone()?) }
+    // Until somebody uses them, both halves are one body.
+    let halves = [workers.fetch(request.clone(), timeout: .Some(limit))?.body.tee()? for request in requests[0..8]]
     for result in workers.fetch_all(requests[3..12], timeout: .Some(limit)) { held.push(result.clone()?) }
     for request in requests[12..20] { held.push(workers.fetch(request.clone(), timeout: .Some(limit))?) }
     for i in 0..19 {
@@ -92,15 +94,27 @@ fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error 
         }
         if text != std.text.repeat("$i ", 100_000) { fail workers.Error { message: "body $i has ${text.len()} bytes" } }
     }
-    workers.Response { body: held[19].body.clone() }
+    for i in 0..8 {
+        let (one, other) = halves[i].clone()
+        if i % 2 == 0 { one.cancel() } else { assert one.text()? == std.text.repeat("$i ", 100_000) }
+        assert other.text()? == std.text.repeat("$i ", 100_000)
+    }
+    // The other half ends with the event, and this one goes on.
+    let (answer, _) = held[19].body.tee()?
+    workers.Response { body: answer }
 }
 
-/// Gets as many responses as there is room for, and leaves them behind.
+/// Gets as many responses as there is room for, and leaves them behind in all kinds of states.
 fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..8]
-    let responses = [result.clone()? for result in workers.fetch_all(requests, timeout: .Some(std.time.seconds(5)))]
-    workers.Response.text("${responses.len()} bodies")
+    let bodies = [result.clone()?.body.clone() for result in workers.fetch_all(requests, timeout: .Some(std.time.seconds(5)))]
+    let (_, _) = bodies[0].tee()?
+    let (one, _) = bodies[1].tee()?
+    for body in [one, bodies[2].clone()] {
+        if body is .Stream(stream) { assert workers.Streams.next(stream)? is .Some(_) }
+    }
+    workers.Response.text("${bodies.len()} bodies")
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {

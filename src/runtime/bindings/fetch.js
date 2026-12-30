@@ -105,7 +105,7 @@ export const durableObjects = {
 async function sendInTime(event, fetcher, limit, options, request) {
   try {
     const response = send(event, fetcher, { ...options, signal: limit.signal }, request);
-    return await readAheadOf(event).waitFor(fetcher, response, limit);
+    return await readAheadOf(event).waitFor(event, fetcher, response, limit);
   } catch (error) {
     // A handler can try again and again for hours.
     limit.stop();

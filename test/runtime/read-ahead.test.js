@@ -89,18 +89,19 @@ class Network {
     return answers;
   }
 
-  /** @param {Answer} answer @returns {Promise<any>} */
+  /** @param {Answer} [answer] @returns {Promise<any>} */
   async send(answer) {
     const fetcher = this.#fetcher(() => answer);
     const sent = await fetching.send(this.event, fetcher, undefined, undefined, undefined, ...GET);
     return sent.at(-1);
   }
 
-  async connect({ isBinding = false } = {}) {
+  /** @param {Event} event @param {boolean} [isBinding] */
+  async connect(event, isBinding) {
     const webSocket = new EventTarget();
     const fetch = async () => Object.assign(new Response(), { webSocket });
     const fetcher = fetcherWith(fetch, isBinding);
-    await fetching.send(this.event, fetcher, undefined, undefined, undefined, ...GET);
+    await fetching.send(event, fetcher, undefined, undefined, undefined, ...GET);
     return webSocket;
   }
 
@@ -246,21 +247,86 @@ test("makes room for the next requests, too", async () => {
   assert.equal(network.open, 0);
 });
 
+test("makes room when the program has made two of its bodies", async () => {
+  const network = new Network();
+  const held = [];
+  for (const [i, body] of (await network.sendAll(8, () => megabytes(2))).entries()) {
+    const [one, other] = stream.tee(body);
+    if (i % 2) {
+      held.push(...stream.tee(one), ...stream.tee(other));
+    } else {
+      held.push(other);
+      // Somebody may only look at the beginning. In Node, `cancel` waits for the other half.
+      assert.equal((await stream.next(one))?.length, MEGABYTE.length);
+      void stream.cancel(one);
+    }
+  }
+  held.push(...(await network.sendAll(8, () => megabytes(2))));
+  for (const body of held) assert.equal((await textOf(body)).length, 2 * MEGABYTE.length);
+  assert.equal(network.open, 0);
+
+  // A half is as large as the whole, so it knows that one is enough. `tee` itself takes the first megabyte of each.
+  let read = 0;
+  const answer = () => megabytes(2, () => (read += 1));
+  const sizeOf = () => 2 * MEGABYTE.length;
+  const others = (await network.sendAll(8, answer, { sizeOf })).map((body) => stream.tee(body));
+  for (const [one] of others) void stream.cancel(one);
+  await network.send();
+  assert.equal(read, 9);
+  for (const [, other] of others) void stream.cancel(other);
+
+  // It finds out when they never end, too.
+  for (const body of await network.sendAll(8, () => silence)) stream.tee(body);
+  const late = assert.rejects(network.send(megabytes(1)), /nothing came for 30 seconds/);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await late;
+});
+
+test("counts what the program is reading", async () => {
+  const object = new Network();
+  function* breaking() {
+    yield MEGABYTE;
+    throw new Error("it broke off");
+  }
+  const parts = [megabytes(3), megabytes(3), breaking()];
+  const begun = await object.sendAll(3, (i) => parts[i]);
+  for (const body of begun) await stream.next(body);
+  // No time passes here.
+  for (let i = 0; i < 2; i++)
+    for (const body of await object.sendAll(6, () => megabytes(2))) await stream.cancel(body);
+
+  // What other events read can go on by itself, so there it waits a little.
+  const event = object.newEvent();
+  const late = object.sendAll(6, () => megabytes(2), { event });
+  await vi.advanceTimersByTimeAsync(1000);
+  assert.equal(object.open, 8);
+  for (const body of await inTime(late)) await stream.cancel(body);
+
+  const [one, other, broken] = begun;
+  await stream.cancel(one);
+  while (await stream.next(other));
+  await assert.rejects(stream.next(broken), /it broke off/);
+  // They are over, so nothing holds the last one back.
+  let read = 0;
+  const answer = (/** @type {number} */ i) =>
+    i < 7 ? megabytes(2, () => (read += 1)) : later(900);
+  void object.sendAll(8, answer);
+  await vi.advanceTimersByTimeAsync(900);
+  assert.equal(read, 0);
+});
+
 test("counts the responses of all events of a Durable Object, and WebSockets", async () => {
   const object = new Network();
   const events = [object.newEvent(), object.newEvent()];
   await Promise.all(events.map((event) => object.sendAll(6, () => megabytes(2), { event })));
 
-  for (const [isBinding, isClosed] of [
-    [false, false],
-    [false, true],
-    [true, false],
-  ]) {
-    const isCounted = !isBinding && !isClosed;
+  for (const kind of ["open", "closed", "to another Worker", "of another event"]) {
+    const isCounted = kind === "open";
     const network = new Network();
+    const event = kind === "of another event" ? network.newEvent() : network.event;
     for (let i = 0; i < 3; i++) {
-      const webSocket = await network.connect({ isBinding });
-      if (isClosed) webSocket.dispatchEvent(new CloseEvent("close"));
+      const webSocket = await network.connect(event, kind === "to another Worker");
+      if (kind === "closed") webSocket.dispatchEvent(new CloseEvent("close"));
       if (isCounted) network.open += 1;
     }
     let read = 0;
@@ -268,13 +334,12 @@ test("counts the responses of all events of a Durable Object, and WebSockets", a
     const bodies = network.sendAll(6, answer);
     await vi.advanceTimersByTimeAsync(200);
     assert.equal((await bodies).length, 6);
-    assert.equal(read > 0, isCounted);
+    assert.equal(read > 0, isCounted, kind);
   }
 });
 
 test("finds out that others are open of which it doesn't know", async () => {
   const network = new Network();
-  // Such as bodies that are on their way to a client.
   network.open = 3;
   const bodies = network.sendAll(7, () => megabytes(2));
   await vi.advanceTimersByTimeAsync(3000);
@@ -285,6 +350,21 @@ test("finds out that others are open of which it doesn't know", async () => {
   void network.sendAll(7, (i) => (i ? megabytes(2, () => (read += 1)) : later(500)));
   await vi.advanceTimersByTimeAsync(500);
   assert.equal(read, 0);
+});
+
+test("makes room next to what somebody else has", async () => {
+  // Clients can take their time, and WebSockets go on when their event is over.
+  const object = new Network();
+  const given = (await object.sendAll(3, () => megabytes(2))).map((body) => stream.of(body));
+  await inTime(object.sendAll(6, () => megabytes(2)));
+  assert.ok(given.every((body) => !body?.locked));
+
+  const other = new Network();
+  const event = other.newEvent();
+  for (let i = 0; i < 3; i++) await other.connect(event);
+  event.end();
+  other.open = 3;
+  await inTime(other.sendAll(6, () => megabytes(2)));
 });
 
 test("leaves what the program has as it is, unless there is no other way", async () => {
@@ -405,6 +485,8 @@ test("reads on when a body hardly gives anything", async () => {
 });
 
 test("fails what doesn't come because the other bodies are too long", async () => {
+  const object = new Network();
+  await object.sendAll(5, () => silence, { event: object.newEvent() });
   const answers = Promise.all([
     new Network().sendAll(10, () => megabytes(100)),
     new Network().sendAll(10, () => silence),
@@ -412,6 +494,8 @@ test("fails what doesn't come because the other bodies are too long", async () =
     new Network().sendAll(10, () => megabytes(100), { timeout: 40_000 }),
     // Nobody holds the last one back. It is only slow.
     new Network().sendAll(8, (i) => (i < 7 ? silence : later(40_000))),
+    // In a Durable Object, another event can have some of the bodies.
+    object.sendAll(5, () => silence),
   ]);
   const problems = answers.then((all) =>
     all.map((bodies) => bodies.filter((it) => typeof it === "string")),
@@ -422,7 +506,8 @@ test("fails what doesn't come because the other bodies are too long", async () =
     "whose bodies don't end or don't fit into 96 MB: read or cancel the bodies that you have, or send fewer requests " +
     "at once";
   const late = "The operation was aborted due to timeout";
-  assert.deepEqual(await problems, [[heldBack, heldBack], [heldBack, heldBack], [late, late], []]);
+  const both = [heldBack, heldBack];
+  assert.deepEqual(await problems, [both, both, [late, late], [], both]);
 });
 
 test("waits for what is only slow", async () => {
@@ -437,7 +522,7 @@ test("waits for what is only slow", async () => {
   }
   // Only the WebSockets of some servers do.
   const network = new Network();
-  for (let i = 0; i < 8; i++) await network.connect();
+  for (let i = 0; i < 8; i++) await network.connect(network.event);
   answers.push(network.sendAll(1, slow));
   await vi.advanceTimersByTimeAsync(1000);
   assert.equal(read, 0);
@@ -513,6 +598,9 @@ test("ends the bodies that an event leaves behind", async () => {
   const bodies = await object.sendAll(8, () => megabytes(2), { event });
   // What somebody else has goes on, such as the answer to a client.
   const given = new Response(stream.of(bodies[0]));
+  stream.tee(bodies[1]);
+  await stream.next(bodies[2]);
+  await stream.next(stream.tee(bodies[3])[0]);
   event.end();
   await vi.advanceTimersByTimeAsync(0);
   assert.equal(object.open, 1);

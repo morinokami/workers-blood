@@ -4,7 +4,14 @@
  * A body that Blood holds a reference to: a stream, or anything that has one, such as a request, a
  * response or an R2 object.
  * @typedef {{ body: ReadableStream<Uint8Array> | null, arrayBuffer(): Promise<ArrayBuffer>, webSocket?: WebSocket | null }} HasBody
- * @typedef {ReadableStream<Uint8Array> | HasBody | (HasBody & { request: Request })} BodySource
+ * @typedef {ReadableStream<Uint8Array> | HasBody | (HasBody & { request: Request }) | WatchedBody} BodySource
+ *
+ * One from `read-ahead.js`, which has to know what the program does with it.
+ * @typedef {HasBody & {
+ *   getReader(): ReadableStreamDefaultReader<Uint8Array>,
+ *   tee(): BodySource[],
+ *   cancel(): Promise<void>,
+ * }} WatchedBody
  */
 
 /** Readers of the bodies Blood takes piece by piece. @type {WeakMap<object, ReadableStreamDefaultReader<Uint8Array>>} */
@@ -17,6 +24,9 @@ const encodings = new WeakMap();
 export function streamOf(source) {
   return source instanceof ReadableStream ? source : source.body;
 }
+
+/** What to read piece by piece, to split or to cancel. @param {BodySource} source */
+const readableOf = (source) => ("getReader" in source ? source : source.body);
 
 /**
  * How the bytes of a body are compressed, if they are. Then a response has to send them as they are, or workerd
@@ -43,7 +53,7 @@ export const stream = {
   async next(source) {
     let reader = readers.get(source);
     if (!reader) {
-      const body = streamOf(source);
+      const body = readableOf(source);
       if (!body) return null;
       reader = body.getReader();
       readers.set(source, reader);
@@ -54,7 +64,7 @@ export const stream = {
 
   /** @param {BodySource} source */
   tee(source) {
-    const halves = streamOf(source)?.tee() ?? [source, source];
+    const halves = readableOf(source)?.tee() ?? [source, source];
     const encoding = encodingOf(source);
     if (encoding) for (const half of halves) encodings.set(half, encoding);
     return halves;
@@ -62,6 +72,6 @@ export const stream = {
 
   /** @param {BodySource} source */
   cancel(source) {
-    return (readers.get(source) ?? streamOf(source))?.cancel();
+    return (readers.get(source) ?? readableOf(source))?.cancel();
   },
 };

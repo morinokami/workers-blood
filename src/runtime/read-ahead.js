@@ -1,8 +1,9 @@
 // Bodies that nobody has read yet can keep other responses from coming, so this reads them ahead.
 
-import { stream } from "./body.js";
+import { stream, streamOf } from "./body.js";
 
 /** @typedef {import("./event.js").Event} Event */
+/** @typedef {import("./body.js").BodySource} BodySource */
 
 /**
  * How many responses Cloudflare lets an event have open at a time, as of 2026-12-30, or a Durable Object in all of its
@@ -37,11 +38,12 @@ const PATIENCE = 30;
 
 /** What Blood refers to instead of a response, so that somebody can read the body ahead until the program uses it. */
 class ResponseBody {
-  #response;
-  #use;
+  /** The response, or half of its body. */
+  #source;
+  #uses;
   /** What still has all of the body, once somebody has read ahead. @type {ReadableStream<Uint8Array> | undefined} */
-  whole;
-  /** @type {ReturnType<typeof readerOf> | undefined} */
+  #whole;
+  /** Of a copy, for whoever reads ahead. @type {ReturnType<typeof readerOf> | undefined} */
   reader;
   /** How many bytes are in memory. */
   kept = 0;
@@ -55,35 +57,132 @@ class ResponseBody {
   wait;
 
   /**
-   * @param {Response} response
+   * What to do when the program takes over, when somebody else gets the body, such as a client, when the program reads
+   * it piece by piece, and with each half when it needs two.
+   * @typedef {object} Uses
+   * @property {() => void} take
+   * @property {() => void} give
+   * @property {(reader: ReadableStreamDefaultReader<Uint8Array>) => void} read
+   * @property {(half: ReadableStream<Uint8Array>) => ResponseBody} hold
+   *
+   * @param {BodySource} source
+   * @param {number} size
    * @param {number} wait
-   * @param {() => void} use tells that the program takes over
+   * @param {Uses} uses
    */
-  constructor(response, wait, use) {
-    this.#response = response;
-    this.#use = use;
-    this.lacks = sizeOf(response);
+  constructor(source, size, wait, uses) {
+    this.#source = source;
+    this.#uses = uses;
+    this.lacks = size;
     this.wait = wait;
   }
 
-  get body() {
-    this.#use();
-    return this.whole ?? this.#response.body;
+  /** Has all that somebody reads of the copy wait in memory. */
+  copy() {
+    const [whole, copy] = this.#stream().tee();
+    this.#whole = whole;
+    return (this.reader = readerOf(copy));
   }
 
-  /** @returns {Promise<ArrayBuffer>} */
-  arrayBuffer() {
-    this.#use();
-    return stream.read(this.whole ?? this.#response);
+  #stream() {
+    return this.#whole ?? /** @type {ReadableStream<Uint8Array>} */ (streamOf(this.#source));
   }
+
+  /** The stream, which nobody reads ahead any more. */
+  take() {
+    this.#uses.take();
+    return this.#stream();
+  }
+
+  get body() {
+    this.#uses.give();
+    return this.take();
+  }
+
+  arrayBuffer() {
+    this.#uses.take();
+    return stream.read(this.#whole ?? this.#source);
+  }
+
+  getReader() {
+    const reader = this.take().getReader();
+    this.#uses.read(reader);
+    return reader;
+  }
+
+  tee() {
+    return halvesOf(this, this.#uses.hold);
+  }
+
+  cancel() {
+    return this.take().cancel();
+  }
+}
+
+/** One of two halves of a body, which stays as it is until the program uses one of them. */
+class Half {
+  #get;
+  #hold;
+
+  /**
+   * @param {() => ResponseBody} get
+   * @param {Uses["hold"]} hold
+   */
+  constructor(get, hold) {
+    this.#get = get;
+    this.#hold = hold;
+  }
+
+  take() {
+    return this.#get().take();
+  }
+
+  get body() {
+    return this.#get().body;
+  }
+
+  arrayBuffer() {
+    return this.#get().arrayBuffer();
+  }
+
+  getReader() {
+    return this.#get().getReader();
+  }
+
+  tee() {
+    return halvesOf(this, this.#hold);
+  }
+
+  cancel() {
+    return this.#get().cancel();
+  }
+}
+
+/**
+ * @param {ResponseBody | Half} whole
+ * @param {Uses["hold"]} hold
+ */
+function halvesOf(whole, hold) {
+  /** @type {ResponseBody[] | undefined} */
+  let halves;
+  const get = (/** @type {number} */ i) => (halves ??= whole.take().tee().map(hold))[i];
+  return [0, 1].map((i) => new Half(() => get(i), hold));
 }
 
 /** The requests to servers of one kind, and what they answer. */
 class Traffic {
-  /** The limits of the requests that wait for a response, and the second when each began. @type {Map<Limit, number>} */
+  /**
+   * The limits of the requests that wait for a response, and the event and the second in which each began.
+   * @type {Map<Limit, { event: Event, began: number }>}
+   */
   missing = new Map();
   /** The bodies of which the end isn't there yet, and that no program has used. @type {Set<ResponseBody>} */
   open = new Set();
+  /**
+   * What is open too, but only the program can read, and its event: WebSockets, and bodies that it has begun.
+   * @type {Map<object, Event>}
+   */
+  busy = new Map();
 }
 
 /** By the `ctx` of an event, which all events of a Durable Object share. @type {WeakMap<object, ReadAhead>} */
@@ -111,8 +210,11 @@ class ReadAhead {
    * Durable Object can pass on bodies from there, and behind a binding can also be a server that wants a certificate.
    */
   #bindings = new Traffic();
-  /** Those to servers on the internet. @type {Set<WebSocket>} */
-  #sockets = new Set();
+  /**
+   * How many can be open without this knowing for how long: bodies that somebody else got, and WebSockets of events
+   * that are over.
+   */
+  #lost = 0;
   /** The open bodies that need room to go on, and what has them do that. @type {Map<ResponseBody, () => void>} */
   #waiting = new Map();
   /** How many bytes are in memory, also of bodies that are there as a whole. */
@@ -142,11 +244,12 @@ class ReadAhead {
   /**
    * Has other responses make room for this one, until it is there or has failed.
    * @typedef {{ giveUp(problem: Error): void }} Limit
+   * @param {Event} event
    * @param {Fetcher} fetcher
    * @param {Promise<Response>} response
    * @param {Limit} limit ends the request if it would wait forever
    */
-  async waitFor(fetcher, response, limit) {
+  async waitFor(event, fetcher, response, limit) {
     const { missing } = this.#trafficOf(fetcher);
     if (!this.#isWaiting) {
       this.#waits += 1;
@@ -154,7 +257,7 @@ class ReadAhead {
       // With so much in memory, the next one would only wait for a second too.
       if (this.#kept < MOST_AT_ONCE) this.#isLate = false;
     }
-    missing.set(limit, this.#seconds);
+    missing.set(limit, { event, began: this.#seconds });
     this.#share();
     try {
       return await response;
@@ -176,47 +279,77 @@ class ReadAhead {
    */
   add(event, fetcher, response) {
     const traffic = this.#trafficOf(fetcher);
-    const { body: source, webSocket } = response;
-    let forget = () => {};
-    if (webSocket && traffic === this.#internet) {
-      const leave = () => {
-        forget();
-        this.#sockets.delete(webSocket);
-      };
-      this.#sockets.add(webSocket);
-      forget = event.atEnd(leave);
+    const { body, webSocket } = response;
+    if (webSocket) {
+      const leave = this.#occupy(event, traffic, webSocket, () => (this.#lost += 1));
       webSocket.addEventListener("close", leave);
       webSocket.addEventListener("error", leave);
     }
-    if (!source) return;
-    const use = () => {
+    if (body) return this.#hold(event, traffic, sizeOf(response), response);
+  }
+
+  /**
+   * Counts something that only the program can read, until it calls what this returns.
+   * @param {Event} event
+   * @param {Traffic} traffic
+   * @param {object} it
+   * @param {() => unknown} end what to do when the event is over before that
+   */
+  #occupy(event, { busy }, it, end) {
+    let forget = () => {};
+    const leave = () => {
       forget();
-      traffic.open.delete(body);
-      this.#waiting.delete(body);
-      this.#keep(body, -body.kept);
-      body.reader?.cancel().catch(() => {});
-      this.#share();
+      busy.delete(it);
     };
-    const body = new ResponseBody(response, this.#waits, use);
+    busy.set(it, event);
+    forget = event.atEnd(() => {
+      leave();
+      return end();
+    });
+    return leave;
+  }
+
+  /**
+   * Holds a body, or half of one, until the program uses it.
+   * @param {Event} event
+   * @param {Traffic} traffic
+   * @param {number} size
+   * @param {BodySource} source
+   */
+  #hold(event, traffic, size, source) {
+    let forget = () => {};
+    const body = new ResponseBody(source, size, this.#waits, {
+      take: () => {
+        forget();
+        traffic.open.delete(body);
+        this.#waiting.delete(body);
+        this.#keep(body, -body.kept);
+        body.reader?.cancel().catch(() => {});
+        this.#share();
+      },
+      give: () => (this.#lost += 1),
+      read: (reader) => {
+        const leave = this.#occupy(event, traffic, reader, () => reader.cancel());
+        reader.closed.then(leave, leave);
+      },
+      hold: (half) => this.#hold(event, traffic, size, half),
+    });
     traffic.open.add(body);
-    void this.#read(traffic, body, source);
+    void this.#read(traffic, body);
     // Then nobody can use it any more, but it would stay open for as long as a Durable Object is awake. When the event
     // is over already, this ends it at once.
-    forget = event.atEnd(() => body.body?.cancel());
+    forget = event.atEnd(() => body.cancel());
     return body;
   }
 
   /**
    * @param {Traffic} traffic
    * @param {ResponseBody} body
-   * @param {ReadableStream<Uint8Array>} source
    */
-  async #read({ open }, body, source) {
+  async #read({ open }, body) {
     await this.#roomFor(body);
     if (!open.has(body)) return;
-    const [whole, copy] = source.tee();
-    body.whole = whole;
-    const reader = (body.reader = readerOf(copy));
+    const reader = body.copy();
     // `tee` gives no more than this at a time.
     /** @type {Uint8Array} */
     let space = new Uint8Array(16_384);
@@ -278,11 +411,14 @@ class ReadAhead {
   /** Has bodies go on, as far as that lets missing responses in. */
   #share() {
     if (!this.#isWaiting) return;
-    const { missing, open } = this.#internet;
+    const { missing, open, busy } = this.#internet;
     const { missing: others, open: othersOpen } = this.#bindings;
-    const taken = open.size + this.#sockets.size;
-    if (taken + missing.size + othersOpen.size + others.size > LEAST_OPEN)
-      this.#watch ??= setInterval(() => this.#look(), 1000);
+    const known = open.size + busy.size + missing.size + othersOpen.size + others.size;
+    if (known + this.#lost > LEAST_OPEN) this.#watch ??= setInterval(() => this.#look(), 1000);
+    // What another event reads goes on without this, and may not even share the places.
+    const waiting = new Set([...missing.values()].map(({ event }) => event));
+    const begun = [...busy.values()].filter((event) => waiting.has(event));
+    const taken = open.size + begun.length;
     const heldBack = Math.max(
       Math.min(taken + missing.size - MOST_OPEN, missing.size),
       Number(this.#isStuck),
@@ -334,12 +470,12 @@ class ReadAhead {
     }
     const silenceSince = (/** @type {number} */ began) =>
       this.#seconds - Math.max(began, this.#heard);
-    // More can be open than this knows of, such as a body that is on its way to the client.
-    for (const began of [...missing.values(), ...this.#bindings.missing.values()])
+    // More can be open than this has counted, such as a body that is on its way to the client.
+    for (const { began } of [...missing.values(), ...this.#bindings.missing.values()])
       if (silenceSince(began) > 1) this.#isStuck = true;
     // WebSockets hold requests back too. But they are often open all day, and then a request can be just slow.
     if (open.size >= MOST_OPEN)
-      for (const [limit, began] of missing)
+      for (const [limit, { began }] of missing)
         if (silenceSince(began) >= PATIENCE) limit.giveUp(heldBackBy(open.size));
     this.#share();
   }
