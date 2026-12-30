@@ -13,14 +13,14 @@ fn send_invoice(to: str, pdf: Vec<u8>) needs { workers.Email } fails { workers.E
     )?
 }
 
-/// Sends every reader a mail of their own, and returns those who can't be reached any more.
+/// Sends every reader a mail of their own, and returns those whom Cloudflare sends none.
 fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
     let lost: Vec<str> = []
     for reader in readers {
         let sent = try MAIL.send(from: .new("news@example.com"), to: [.new(reader)], subject: "News", html: .Some("$news"))
         match sent {
             .Ok(_) => {}
-            // An earlier mail came back, so Cloudflare sends this address no more of them.
+            // An earlier mail came back, or the reader called one spam.
             .Err(workers.Error { name: "E_RECIPIENT_SUPPRESSED", .. }) => lost.push(reader.clone())
             .Err(e) => fail e
         }

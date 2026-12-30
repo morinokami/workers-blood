@@ -35,14 +35,14 @@ When Cloudflare refuses a mail, the name of the error is [Cloudflare's
 code](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes) for the reason:
 
 ```blood
-/// Sends every reader a mail of their own, and returns those who can't be reached any more.
+/// Sends every reader a mail of their own, and returns those whom Cloudflare sends none.
 fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
     let lost: Vec<str> = []
     for reader in readers {
         let sent = try MAIL.send(from: .new("news@example.com"), to: [.new(reader)], subject: "News", html: .Some("$news"))
         match sent {
             .Ok(_) => {}
-            // An earlier mail came back, so Cloudflare sends this address no more of them.
+            // An earlier mail came back, or the reader called one spam.
             .Err(workers.Error { name: "E_RECIPIENT_SUPPRESSED", .. }) => lost.push(reader.clone())
             .Err(e) => fail e
         }
@@ -50,6 +50,10 @@ fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails 
     lost
 }
 ```
+
+Such a [suppression](https://developers.cloudflare.com/email-service/concepts/suppressions/) can be over after a day, or last. A domain has the setting
+[Drop suppressed recipients](https://developers.cloudflare.com/email-service/configuration/domains/#drop-suppressed-recipients), which is off at first. When you turn it on,
+Cloudflare leaves these readers out instead of failing, and `lost` stays empty.
 
 ## Receiving mail
 
