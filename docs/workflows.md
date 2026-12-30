@@ -100,7 +100,8 @@ the reason, let the step return the reason as its result.
 
 ## Waiting for an event
 
-`run.wait_for_event` waits until somebody sends the instance an event of this type. When none comes in time, it fails with a `WorkflowTimeoutError`:
+`run.wait_for_event` waits until somebody sends the instance an event of this type, for 24 hours unless `timeout` says otherwise. When none comes in time, it fails with a
+`WorkflowTimeoutError`:
 
 ```blood
 /// Whether the address was confirmed within a day.
