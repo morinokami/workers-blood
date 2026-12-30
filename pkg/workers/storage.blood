@@ -210,6 +210,7 @@ pub layer Storage.Memory: Storage {
             .Json(text) => size_in_v8(decode_json<std.json.Value>("the value of $key", text)?)
             .Bytes(bytes) => bytes.len()
         }
+        // That is what Cloudflare promises. In December 2026, it took a few bytes more.
         if key.len() + size > 8 * 1024 * 1024 { fail Error { message: "string or blob too big: SQLITE_TOOBIG" } }
         std.sync.Shared.with_mutex(state, { mut s => s.now.values.insert(key.clone(), value.clone()) })
     }
