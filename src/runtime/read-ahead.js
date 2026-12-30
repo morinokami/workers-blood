@@ -79,7 +79,7 @@ class ResponseBody {
 
   /** Has all that somebody reads of the copy wait in memory. */
   copy() {
-    const [whole, copy] = this.#stream().tee();
+    const [whole, copy] = split(this.#stream());
     this.#whole = whole;
     return (this.reader = readerOf(copy));
   }
@@ -165,7 +165,7 @@ class Half {
 function halvesOf(whole, hold) {
   /** @type {ResponseBody[] | undefined} */
   let halves;
-  const get = (/** @type {number} */ i) => (halves ??= whole.take().tee().map(hold))[i];
+  const get = (/** @type {number} */ i) => (halves ??= split(whole.take()).map(hold))[i];
   return [0, 1].map((i) => new Half(() => get(i), hold));
 }
 
@@ -496,6 +496,21 @@ const heldBackBy = (count) =>
  */
 function sizeOf({ headers }) {
   return (!headers.has("content-encoding") && Number(headers.get("content-length"))) || Infinity;
+}
+
+/**
+ * Two streams with all that one still has. When that has failed, for example because its time is over, `tee` throws in
+ * workerd, and all that anybody learns from then on is that the stream was used. These two say what happened to it.
+ * @param {ReadableStream<Uint8Array>} stream
+ * @returns {ReadableStream<Uint8Array>[]}
+ */
+function split(stream) {
+  try {
+    return stream.tee();
+  } catch (error) {
+    const failed = () => new ReadableStream({ start: (controller) => controller.error(error) });
+    return [failed(), failed()];
+  }
 }
 
 /**

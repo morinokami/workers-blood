@@ -233,6 +233,8 @@ test("gives up on what takes too long, the response and its body", async () => {
     assert.rejects(sendOn("own, limited", "/slow"), new RegExp(late)),
     assert.rejects(sendOn("own, limited", "/endless"), new RegExp(late)),
     assert.rejects(sendOn("own, limited", "/parts"), new RegExp(late)),
+    // Also when another response needs the place of the body before anybody reads it.
+    assert.rejects(get("/expired"), new RegExp(late)),
     // The slowest of several doesn't take the bodies of the others along. Their time begins when they are all there.
     // The bodies of many are read ahead, and what there is of one by then must not pass for all of it.
     ...[1, 8].map(async (many) => {

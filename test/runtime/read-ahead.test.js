@@ -19,6 +19,7 @@ vi.setConfig({ testTimeout: 5000 });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -280,6 +281,25 @@ test("makes room when the program has made two of its bodies", async () => {
   const late = assert.rejects(network.send(megabytes(1)), /nothing came for 30 seconds/);
   await vi.advanceTimersByTimeAsync(31_000);
   await late;
+});
+
+test("finds out that a body has failed", async () => {
+  const network = new Network();
+  const problem = new Error("it took too long");
+  // In workerd, `tee` throws then, and after that all that the body says is that it was used.
+  vi.spyOn(ReadableStream.prototype, "tee").mockImplementation(() => {
+    throw problem;
+  });
+  const [first, second, ...others] = await network.sendAll(8, () => silence);
+  const halves = stream.tee(first);
+  network.open = 0;
+
+  // They take no places any more, so this one is just slow.
+  const slow = network.send(later(40_000));
+  await vi.advanceTimersByTimeAsync(41_000);
+  await slow;
+  for (const body of [...halves, ...others]) await assert.rejects(textOf(body), problem);
+  await assert.rejects(stream.next(second), problem);
 });
 
 test("counts what the program is reading", async () => {

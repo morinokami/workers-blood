@@ -104,6 +104,17 @@ fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error 
     workers.Response { body: answer }
 }
 
+/// Reads a body whose time is over, after another response has needed its place.
+fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Error } {
+    replace_internet()?
+    let limit = std.time.seconds(1)
+    let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..9]
+    let expired = workers.fetch_all(requests[0..8], timeout: .Some(limit))
+    std.time.sleep(limit)
+    workers.fetch(requests[8].clone())?.body.cancel()
+    workers.Response.text(expired[0].clone()?.body.text()?)
+}
+
 /// Gets as many responses as there is room for, and leaves them behind in all kinds of states.
 fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
@@ -181,6 +192,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
         }?
         (_, "/on") => send_on(req)?
         (_, "/held") => hold_many()?
+        (_, "/expired") => read_expired()?
         (_, "/left") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
         (_, "/nobody") => {
             let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
