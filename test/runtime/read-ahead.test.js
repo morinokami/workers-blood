@@ -52,8 +52,9 @@ async function inTime(promise) {
 }
 
 /**
- * Cloudflare's network, as an event sees it, or all events of a Durable Object. Eight responses can be open there, and
- * the next one comes when the body of one of them has ended, which it only does when somebody reads it.
+ * Cloudflare's network, as an event sees it, or all events of a Durable Object that go back to the same request of a
+ * client. Eight responses can be open there, and the next one comes when the body of one of them has ended, which it
+ * only does when somebody reads it.
  */
 class Network {
   ctx = {};

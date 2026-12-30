@@ -6,9 +6,9 @@ import { stream, streamOf } from "./body.js";
 /** @typedef {import("./body.js").BodySource} BodySource */
 
 /**
- * How many responses Cloudflare lets an event have open at a time, as of 2026-12-30, or a Durable Object in all of its
- * events. A WebSocket is one of them for as long as it is open, and any other response until all of its body is there.
- * This only goes for servers on Cloudflare's network, but nobody can tell which are.
+ * How many responses Cloudflare lets an event have open at a time, as of 2026-12-30. A WebSocket is one of them for as
+ * long as it is open, and any other response until all of its body is there. This only goes for servers on Cloudflare's
+ * network, but nobody can tell which are.
  */
 const MOST_OPEN = 8;
 
@@ -185,7 +185,11 @@ class Traffic {
   busy = new Map();
 }
 
-/** By the `ctx` of an event, which all events of a Durable Object share. @type {WeakMap<object, ReadAhead>} */
+/**
+ * By the `ctx` of an event, which all events of a Durable Object share. Those that go back to one request of a client,
+ * such as all messages of a WebSocket, also share the places. Nobody can tell which do, so this counts all of them.
+ * @type {WeakMap<object, ReadAhead>}
+ */
 const all = new WeakMap();
 
 /** @param {Event} event */
@@ -206,8 +210,8 @@ export function readAheadOf({ ctx }) {
 class ReadAhead {
   #internet = new Traffic();
   /**
-   * Any number of other Workers and Durable Objects can answer at a time, and those on the internet don't notice. But a
-   * Durable Object can pass on bodies from there, and behind a binding can also be a server that wants a certificate.
+   * Any number of other Workers and Durable Objects can answer at a time, and those on the internet don't notice. But
+   * they can pass on bodies from there, and behind a binding can also be a server that wants a certificate.
    */
   #bindings = new Traffic();
   /**
