@@ -164,8 +164,8 @@ fn count() -> workers.Response needs { workers.Streams, std.sys.Clock } fails { 
 }
 ```
 
-The status and the headers are the ones of the response in front. Its body isn't sent, so write the beginning like the rest. The answer begins before the first piece, so
-do what can fail before `workers.stream`, when the client can still get an error.
+The response that you pass to `workers.stream` only gives the status and the headers. Its body isn't sent: everything that the client should get goes through `write`. The
+answer begins before the first piece, so do what can fail before `workers.stream`, when the client can still get an error.
 
 When the handler fails later, the response ends there. With `cf dev` it breaks off, but on Cloudflare it looks whole to a client on the internet. Only one that expects a certain
 number of bytes notices. When you know the number, say so: `workers.stream(.text(""), length: .Some(5_000))`. Otherwise, end with something that the client can look for, such as
