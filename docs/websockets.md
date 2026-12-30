@@ -133,7 +133,8 @@ A Worker that doesn't care what they say returns the response of `fetch(req)` in
 
 ## Testing
 
-In `workers.Memory`, a test has both ends of a connection. The client's comes with the response:
+In `workers.Memory`, a test has both ends of a connection. `workers.websocket` would run `talk` before the test gets the client's end. So the test calls `accept_websocket`,
+which returns the Worker's end, and the client's with the response:
 
 ```blood
 test "answers what a client says" {
@@ -148,7 +149,8 @@ test "answers what a client says" {
 }
 ```
 
-`receive` doesn't wait there. As soon as no message is left, it returns `.None`, or fails if it has a `timeout`.
+Outside of tests, `accept_websocket` works only in a Durable Object, and its sockets can't `receive`. In a test, `receive` doesn't wait: as soon as no message is left, it
+returns `.None`, or fails if it has a `timeout`.
 
 ## Good to know
 
