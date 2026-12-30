@@ -51,7 +51,7 @@ fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
 }
 ```
 
-All of them can have the queue hold a message back, for up to 24 hours:
+Each of the four takes a `delay`, for which the queue holds the message back. It can be up to 24 hours:
 
 ```blood
 fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
