@@ -2,7 +2,7 @@
 /// Cloudflare D1 and for the one of a Durable Object.
 Package {
     name: "workers.sql"
-    version: "0.0.1"
+    version: "0.0.2"
     caps: [.Clock]
     deps: [
         Dep { name: "workers", caps: [.Clock], allow_ffi: true }
