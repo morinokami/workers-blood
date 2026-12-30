@@ -78,8 +78,8 @@ The standard library has layers for the rest: `std.sys.Env.Fixed` with variables
 
 Some things only show in Cloudflare's runtime, [workerd](https://github.com/cloudflare/workerd): the configuration, streaming, Durable Objects that fall asleep, and a
 body that is [read twice](requests.md#a-body-that-you-need-twice). Cloudflare's [test server](https://developers.cloudflare.com/workers/testing/test-server/) can run
-your Worker in it for a test in JavaScript, with local versions of all bindings. Save this as `worker.test.js`. Under a name without `.test`, Node wouldn't run it, and
-`node --test` would still succeed:
+your Worker in it for a test in JavaScript, with local versions of all bindings. Save this as `worker.test.js`. Node
+[knows a test by its name](https://nodejs.org/api/test.html#running-tests-from-the-command-line): it wouldn't run a `worker.js`, and `node --test` would still succeed:
 
 ```js
 import assert from "node:assert/strict";
