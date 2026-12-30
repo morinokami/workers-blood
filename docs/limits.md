@@ -47,7 +47,8 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 - A Worker has 128 MB of memory for all the events it handles at once. Every event takes at least 320 KiB, plus what the program allocates.
 - 256 KiB of that are Blood's stack. Large local arrays and deep recursion can fill it. Then the event fails, and the log says `the stack is full (see --stack)`.
-  `--stack 1024` makes it larger, behind `workers-blood build` in `wrangler.config.ts`. V8, which runs the program, has a stack of its own that
+  `--stack 1024` makes it larger, behind `workers-blood build` in `wrangler.config.ts`. Reading a JPEG with Blood's package `image` takes nearly
+  all of the 256 KiB, and sometimes more, so use `--stack 512` for that. V8, which runs the program, has a stack of its own that
   nobody can make larger. When that one is full, the error is `RangeError: Maximum call stack size exceeded`. In `cf dev` that can happen
   after a few hundred calls inside each other, depending on the function, and later in a release build.
 - A handler that waits for something that never comes keeps its memory, even when Cloudflare has given it up: a Worker's method half a minute after its caller has
