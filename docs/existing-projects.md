@@ -167,8 +167,9 @@ This is how the two work together:
 
 - For a front end, `worker/wrangler.config.ts` names the folder that it is built into, as in `assetsDirectory: "../dist"`. The Worker gets
   [the paths without a file](requests.md#static-files) then. Build the front end before the first `cf dev`, which doesn't start without this folder, and before every deployment.
-  After another build, start `cf dev` again, because it doesn't notice new files there. While you work on the front end with a server of its own, such as Vite's, that one has to
-  pass on what is for the Worker: `server: { proxy: { "/api": "http://localhost:8787" } }` in Vite's configuration.
+  When you build it again while `cf dev` runs, save a file of the Worker afterwards, or start `cf dev` again: it finds new files only when it builds the Worker. While you work on
+  the front end with a server of its own, such as Vite's, that one has to pass on what is for the Worker: `server: { proxy: { "/api": "http://localhost:8787" } }` in Vite's
+  configuration.
 - A Worker in JavaScript can [call the methods](classes.md#methods-that-other-workers-call) of one in Blood, and the other way round. On your computer, a `wrangler dev` and a
   `cf dev` find each other too.
 
