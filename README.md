@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/mascot.png" alt="A cloud with a face, arms and legs, orange at the top and red at the bottom. A red drop falls from it." width="360">
+</p>
+
 # workers-blood
 
 Write [Cloudflare Workers](https://workers.cloudflare.com) in [Blood](https://blood-lang.org).
