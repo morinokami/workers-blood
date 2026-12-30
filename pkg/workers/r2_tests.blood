@@ -112,6 +112,20 @@ test "deletes any number of objects" {
     }
 }
 
+// workerd is different here: it has the metadata at once, and makes an empty object of no parts.
+test "completes an upload the way Cloudflare's network does" {
+    provide { workers.Memory } {
+        let upload = FILES.create_multipart_upload("film", content_type: .Some("video/mp4"))?
+        let e = workers.Error { message: "completeMultipartUpload: There was a problem with the multipart upload. (10048)" }
+        assert (try upload.complete([])) == .Err(e)
+        assert FILES.head("film")? == .None
+
+        let film = upload.complete([upload.upload_part(1, .Text("film"))?])?
+        assert (film.size, film.metadata == .{}) == (4, true)
+        assert FILES.head("film")? is .Some(object) && object.metadata.content_type == .Some("video/mp4")
+    }
+}
+
 test "the parts of an upload look like JavaScript's in JSON" {
     let part = workers.R2.UploadedPart { part_number: 1, etag: "e" }
     assert std.json.encode(part) == r#"{"partNumber":1,"etag":"e"}"#

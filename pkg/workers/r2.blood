@@ -375,7 +375,9 @@ pub fn R2.MultipartUpload.upload_part(
     R2.upload_part(upload.binding, upload.key, upload.upload_id, part_number, value)?
 }
 
-/// Makes the object from these parts, in the order of their numbers.
+/// Makes the object from these parts, in the order of their numbers. There has to be one at least.
+///
+/// On Cloudflare's network, the object comes back without its metadata. `head` has it.
 pub fn R2.MultipartUpload.complete(
     upload: R2.MultipartUpload, parts: [R2.UploadedPart],
 ) -> R2.Object needs { R2 } fails { Error } {
@@ -519,7 +521,8 @@ priv struct R2.Contents {
 }
 
 /// R2 in memory, for tests. It fails where R2 does: for keys and metadata that are too long, for a range that an object
-/// doesn't have, for a limit above 1000, and for uploads whose parts are too small, unequal or missing.
+/// doesn't have, for a limit above 1000, and for uploads without parts, or whose parts are too small, unequal or
+/// missing.
 pub layer R2.Memory: R2 needs { std.sys.Clock } {
     let contents: std.sync.Shared<std.sync.Mutex<R2.Contents>> = std.sync.Shared.new_mutex<R2.Contents>(R2.Contents {})
 
@@ -634,7 +637,8 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
             let (bytes, etag) = joined(upload, parts)?
             let metadata = upload.metadata.clone()
             c.finish(at)
-            c.store(binding, key, etag, bytes, metadata, uploaded)
+            // workerd has the metadata here, but Cloudflare's network doesn't.
+            R2.Object { metadata: .{}, ..c.store(binding, key, etag, bytes, metadata, uploaded) }
         })
     }
 
@@ -710,6 +714,9 @@ priv fn folder_of(key: str, options: R2.ListOptions) -> str {
 /// The bytes and the ETag of the object that the parts make.
 priv fn joined(upload: R2.Pending, parts: [R2.UploadedPart]) -> (Vec<u8>, str) fails { Error } {
     let action = "completeMultipartUpload"
+    let problem = r2_error(action, "There was a problem with the multipart upload.", 10048)
+    // workerd makes an empty object of no parts, but Cloudflare's network doesn't.
+    if parts.len() == 0 { fail problem }
     let found: Vec<Vec<u8>> = []
     let number: u64 = 0
     for part in parts {
@@ -727,9 +734,7 @@ priv fn joined(upload: R2.Pending, parts: [R2.UploadedPart]) -> (Vec<u8>, str) f
         if size < 5 * 1024 * 1024 && !is_last {
             fail r2_error(action, "Your proposed upload is smaller than the minimum allowed object size.", 10011)
         }
-        if size > found[0].len() || (size < found[0].len() && !is_last) {
-            fail r2_error(action, "There was a problem with the multipart upload.", 10048)
-        }
+        if size > found[0].len() || (size < found[0].len() && !is_last) { fail problem }
         whole.push_bytes(found[i])
         digests.push_bytes(std.crypto.md5(found[i]))
     }
