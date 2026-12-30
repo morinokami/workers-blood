@@ -40,6 +40,8 @@ fn log_in(token: str, user: str) needs { workers.Kv } fails { workers.Error } {
 }
 ```
 
+A `ttl` can't be shorter than 60 seconds. In place of it, `expires_at` takes the time at which the value goes, which has to be as far away.
+
 Large values go to the client straight from KV:
 
 ```blood
