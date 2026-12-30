@@ -51,9 +51,10 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   all of the 256 KiB, and sometimes more, so use `--stack 512` for that. V8, which runs the program, has a stack of its own that
   nobody can make larger. When that one is full, the error is `RangeError: Maximum call stack size exceeded`. In `cf dev` that can happen
   after a few hundred calls inside each other, depending on the function, and later in a release build.
-- A handler that waits for something that never comes keeps its memory, even when Cloudflare has given it up: a Worker's method half a minute after its caller has
-  left, and a schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Until then, the object can't sleep, and
-  costs money. Set the `timeout` of `workers.fetch`, `workers.connect`, `workers.connect_websocket` and `receive`. Calls of another Worker's methods have none.
+- Don't let a handler wait for something that may never come: set the `timeout` of `workers.fetch`, `workers.connect`, `workers.connect_websocket` and `receive`.
+  Calls of another Worker's methods have none. Cloudflare gives such a handler up at some point: a Worker's method half a minute after its caller has left, and a
+  schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Its memory stays taken even then. And until then, an
+  object can't sleep, and costs money.
 - What you attach to a WebSocket can have 16 KB, and what you store at a key of a Durable Object 8 MB. Cloudflare counts a small whole number as two or three
   bytes, but as nine once the same field of another object had a number like `0.5`, even long before and in another value. So a value that just fits can be
   refused later. `workers.Memory` only looks at the value itself. Leave room when yours has many numbers.
