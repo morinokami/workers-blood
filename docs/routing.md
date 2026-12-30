@@ -96,4 +96,5 @@ The defaults suit a session:
 - A client can send any cookie it likes. So a cookie proves nothing, unless its value is as hard to guess as the token above.
 - A cookie is only deleted by the `path` and the `domain` that it was set with.
 - Browsers ignore a cookie when its name and its encoded value have more than 4096 bytes together.
-- A name that no cookie can have, or a path with a `;` in it, is a mistake in the program and stops it. A value can't add anything to the cookie, whatever is in it.
+- These are mistakes in the program, and stop it: a name that no cookie can have, a `path` that doesn't begin with `/`, a `;` in the `path` or the `domain`, and
+  `same_site: .None` with `secure: false`, which browsers ignore. A value can't add anything to the cookie, whatever is in it.
