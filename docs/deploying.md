@@ -26,12 +26,13 @@ The pages about KV, queues and so on show lines for `cloudflare.config.ts`. They
 [Cloudflare's reference](https://developers.cloudflare.com/cf/projects/cloudflare-config/) has all settings.
 
 Cloudflare calls the format of `wrangler.config.ts` experimental. If a new version of Wrangler no longer understands the file, `cf` says so and deploys nothing. Then go back to the
-version of Wrangler that you had. A Worker without [static files](requests.md#static-files) can also do without the file, when you build it yourself. With static files it can't,
-because the deployment would leave them out without a word:
+version of Wrangler that you had. A Worker without [static files](requests.md#static-files) can also do without the file, when you build it yourself:
 
 ```bash
 npx workers-blood build && npx cf deploy
 ```
+
+With static files it can't, because the deployment would leave them out without a word.
 
 **Don't run `npx wrangler deploy` in a project with a `cloudflare.config.ts`.** Wrangler alone doesn't read this file. It can take a folder such as `public` for a website, and
 put that in place of the Worker. The command is for [projects with a `wrangler.jsonc`](existing-projects.md#a-project-with-wranglerjsonc).
