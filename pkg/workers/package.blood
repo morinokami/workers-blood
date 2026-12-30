@@ -3,7 +3,7 @@
 /// repository.
 Package {
     name: "workers"
-    version: "0.1.0"
+    version: "0.0.1"
     caps: [.Clock]
     ffi: Ffi {
         symbols: ["workers_blood_*"]
