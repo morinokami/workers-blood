@@ -57,6 +57,7 @@ fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fails { 
 comes with the list, which saves reading every value:
 
 ```blood
+/// Stores a note with its title as metadata. The ID begins with `note:`, as in `note:1`, so that `titles` finds it.
 fn add(id: str, note: Note) needs { workers.Kv } fails { workers.Error } {
     NOTES.put_json(id, note, metadata: .text(note.title))?
 }

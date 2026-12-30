@@ -18,6 +18,7 @@ fn log_in(token: str, user: str) needs { workers.Kv } fails { workers.Error } {
     SESSIONS.put(token, user, ttl: .Some(std.time.seconds(12 * 60 * 60)))?
 }
 
+/// Stores a note with its title as metadata. The ID begins with `note:`, as in `note:1`, so that `titles` finds it.
 fn add(id: str, note: Note) needs { workers.Kv } fails { workers.Error } {
     NOTES.put_json(id, note, metadata: .text(note.title))?
 }
