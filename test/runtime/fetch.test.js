@@ -387,6 +387,24 @@ test("says where in the world a Durable Object should be", async () => {
   assert.deepEqual(asked, [["the ID of room", { locationHint: "weur" }]]);
 });
 
+test("leaves no time limit behind when the ID of a Durable Object is wrong", async () => {
+  vi.useFakeTimers();
+  const namespace = /** @type {any} */ ({
+    idFromString() {
+      throw new TypeError("Invalid Durable Object ID: must be 64 hex digits");
+    },
+  });
+  /** @type {[boolean, string, string, string[], null]} */
+  const request = [false, "GET", "https://example.com/", [], null];
+  const event = new Event("fetch", { owner: "", env: {}, ctx: {} });
+  for (const answer of [
+    fetching.send(event, [namespace, "id", "1", undefined], 100, undefined, undefined, ...request),
+    fetching.sendAll(event, [namespace, "id", "1", undefined], 100, undefined, undefined, request),
+  ])
+    await assert.rejects(answer, /must be 64 hex digits/);
+  assert.equal(vi.getTimerCount(), 0);
+});
+
 test("takes no redirect for an answer when there must not be one, and lets go of its body", async () => {
   const event = new Event("fetch", { owner: "", env: {}, ctx: {} });
   /** @type {number[]} */

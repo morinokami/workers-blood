@@ -28,8 +28,10 @@ export const fetching = {
    * @param {RequestParts} request
    */
   async send(event, target, timeout, cf, redirect, ...request) {
+    // This throws when an ID is wrong, and then nobody would end the limit.
+    const fetcher = fetcherOf(target);
     const limit = new Limit(event, timeout);
-    const response = await sendInTime(event, fetcherOf(target), limit, { cf, redirect }, request);
+    const response = await sendInTime(event, fetcher, limit, { cf, redirect }, request);
     limit.release();
     if (response.webSocket) limit.stop();
     return describeResponse(response);
