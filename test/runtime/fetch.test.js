@@ -111,13 +111,15 @@ test("has no time limit for a WebSocket that is open", async () => {
 
 /**
  * Sends requests to servers on Cloudflare's network. Eight responses can be open there, and the next one comes when the
- * body of one of them has ended, which it only does when somebody reads it. Returns the bodies that Blood gets.
+ * body of one of them has ended, which it only does when somebody reads it. Returns the bodies that Blood gets, or the
+ * messages of the errors.
  * @param {number} count
  * @param {(i: number) => Iterator<unknown> | AsyncIterator<unknown> | Promise<void> | void} partsOf the parts of a body,
  *   or nothing for a response without one, which can take its time
+ * @param {{ sizeOf?: (i: number) => number | undefined, timeout?: number }} [options] the sizes that the servers name
  * @returns {Promise<any[]>}
  */
-async function sendAll(count, partsOf) {
+async function sendAll(count, partsOf, { sizeOf = () => undefined, timeout } = {}) {
   let open = 0;
   /** @type {(() => void)[]} */
   const waiting = [];
@@ -125,41 +127,72 @@ async function sendAll(count, partsOf) {
     open -= 1;
     for (const goOn of waiting.splice(0)) goOn();
   };
-  const fetcher = /** @type {any} */ ({
-    async fetch(/** @type {Request} */ { url }) {
-      while (open === 8) await /** @type {Promise<void>} */ (new Promise((r) => waiting.push(r)));
-      open += 1;
-      const parts = await partsOf(Number(new URL(url).pathname.slice(1)));
-      if (!parts) {
-        close();
-        return new Response(null, { status: 204 });
+  const answer = async (/** @type {number} */ i) => {
+    while (open === 8) await /** @type {Promise<void>} */ (new Promise((r) => waiting.push(r)));
+    open += 1;
+    const parts = await partsOf(i);
+    if (!parts) {
+      close();
+      return new Response(null, { status: 204 });
+    }
+    const pull = async (/** @type {ReadableStreamDefaultController} */ controller) => {
+      try {
+        const { done, value } = await parts.next();
+        if (!done) return controller.enqueue(new TextEncoder().encode(String(value)));
+        controller.close();
+      } catch (error) {
+        controller.error(error);
       }
-      const pull = async (/** @type {ReadableStreamDefaultController} */ controller) => {
-        try {
-          const { done, value } = await parts.next();
-          if (!done) return controller.enqueue(new TextEncoder().encode(String(value)));
-          controller.close();
-        } catch (error) {
-          controller.error(error);
-        }
-        close();
-      };
-      return new Response(new ReadableStream({ pull }, { highWaterMark: 0 }));
-    },
+      close();
+    };
+    const size = sizeOf(i);
+    const cancel = () => void parts.return?.();
+    return new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+      headers: size === undefined ? {} : { "content-length": `${size}` },
+    });
+  };
+  const fetcher = /** @type {any} */ ({
+    fetch: (/** @type {Request} */ { url, signal }) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+        answer(Number(new URL(url).pathname.slice(1))).then(resolve, reject);
+      }),
   });
   const event = new Event("fetch", { owner: "", env: {}, ctx: {} });
   /** @type {[boolean, string, string, string[], null][]} */
   const requests = [];
   for (let i = 0; i < count; i++)
     requests.push([false, "GET", `https://example.com/${i}`, [], null]);
-  const sent = await fetching.sendAll(event, fetcher, undefined, undefined, undefined, ...requests);
-  // Four for each: `true`, the status, how many headers there are, which is none, and the body.
-  assert.equal(sent.length, 4 * count);
-  return sent.filter((_, i) => i % 4 === 3);
+  const sent = await fetching.sendAll(event, fetcher, timeout, undefined, undefined, ...requests);
+  const answers = [];
+  while (sent.length > 0) {
+    // Whether there is a response. Then its status, how many headers it has, those, and the body. Or else the name of an
+    // error, its message, and two more.
+    const [isThere, , it] = sent;
+    answers.push(isThere ? sent.splice(0, 4 + 2 * Number(it)).at(-1) : sent.splice(0, 5)[2]);
+  }
+  assert.equal(answers.length, count);
+  return answers;
 }
 
 /** @param {any} body */
 const textOf = (body) => (body instanceof ReadableStream ? new Response(body) : body).text();
+
+const MEGABYTE = "x".repeat(1024 * 1024);
+
+/** A body of so many megabytes. @param {number} size @param {(read: number) => void} [note] */
+function* megabytes(size, note = () => {}) {
+  for (let i = 1; i <= size; i++) {
+    note(i);
+    yield MEGABYTE;
+  }
+}
+
+/** By the clock that `vi` can move on. @param {number} ms @returns {Promise<void>} */
+const later = (ms) => new Promise((resolve) => void globalThis.setTimeout(resolve, ms));
+
+/** A body of which nothing ever comes. */
+const silence = { next: () => new Promise(() => {}) };
 
 test(
   "reads bodies ahead, because other responses don't come before that",
@@ -189,35 +222,104 @@ test(
   },
 );
 
-test("reads no more ahead than it has to", async () => {
-  const megabyte = "x".repeat(1024 * 1024);
+test("reads no more ahead than it has to", { timeout: 5000 }, async () => {
   /**
-   * How many megabytes of an endless body get read while others take their time.
-   * @param {number} count
-   * @param {number} slow
+   * How many megabytes of a long body get read while others take their time.
+   * @param {number} silent how many others have a body of which nothing comes
+   * @param {number} slow how many come later, without a body
+   * @param {number} [size] what the server says about its size
    */
-  const readAhead = async (count, slow) => {
+  const readAhead = async (silent, slow, size) => {
     let read = 0;
-    await sendAll(count, (i) => {
-      if (i > 0) return i <= slow ? setTimeout(200) : undefined;
-      return (function* () {
-        for (;;) {
-          read += 1;
-          yield megabyte;
-        }
-      })();
-    });
+    let isOpen = true;
+    const partsOf = (/** @type {number} */ i) => {
+      if (i > silent) return setTimeout(200);
+      if (i > 0) return silence;
+      const parts = megabytes(100, (n) => (read = n));
+      return {
+        next: () => parts.next(),
+        return() {
+          isOpen = false;
+          return parts.return();
+        },
+      };
+    };
+    const [body] = await sendAll(1 + silent + slow, partsOf, { sizeOf: () => size });
     const atOnce = read;
     await setTimeout(50);
     assert.equal(read, atOnce);
+    // Nobody else holds on to the body, or all that the program reads would stay in memory.
+    await (body.body ?? body).cancel();
+    assert.equal(isOpen, false);
     return read;
   };
-  assert.equal(await readAhead(6, 5), 0);
-  // It ends when no more than six are left, or when it has read 64 MB.
-  const [few, many] = await Promise.all([readAhead(20, 5), readAhead(8, 7)]);
-  assert.ok(few < 20, `read ${few} MB`);
-  assert.ok(many >= 64 && many < 70, `read ${many} MB`);
+  // Either all are there, or so few that Cloudflare lets others come in any case.
+  assert.deepEqual(await Promise.all([readAhead(5, 0), readAhead(4, 3)]), [0, 0]);
+  for (const size of [undefined, 10]) {
+    const read = await readAhead(5, 2, size);
+    assert.ok(read >= 64 && read < 70, `read ${read} MB`);
+  }
 });
+
+test("reads whole bodies ahead rather than the beginnings of all", { timeout: 5000 }, async () => {
+  const bodies = await sendAll(9, () => megabytes(9));
+  const read = await Promise.all(bodies.map(async (body) => (await textOf(body)).length));
+  assert.deepEqual(read, Array(9).fill(9 * MEGABYTE.length));
+  // Only one of these fits.
+  await sendAll(9, () => megabytes(40));
+  // When it knows how large they are, it doesn't begin what won't fit together with the others.
+  const sizes = [200, 60, 50, 9, 9, 9, 9, 9, 9, 9];
+  let wasted = 0;
+  await sendAll(10, (i) => megabytes(sizes[i], () => (wasted += Number(i < 3))), {
+    sizeOf: (i) => sizes[i] * MEGABYTE.length,
+  });
+  assert.equal(wasted, 0);
+});
+
+test("reads on when a body hardly gives anything", { timeout: 5000 }, async () => {
+  vi.useFakeTimers();
+  const bodies = sendAll(12, (i) =>
+    (async function* () {
+      yield* megabytes(2);
+      while (i < 7) {
+        await later(500);
+        yield "still there";
+      }
+    })(),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  assert.equal((await bodies).length, 12);
+});
+
+test(
+  "fails what doesn't come because the other bodies are too long",
+  { timeout: 5000 },
+  async () => {
+    vi.useFakeTimers();
+    const answers = Promise.all([
+      sendAll(10, () => megabytes(100)),
+      sendAll(10, () => silence),
+      // Whoever says how long to wait gets that.
+      sendAll(10, () => megabytes(100), { timeout: 40_000 }),
+      // Nobody holds the last ones back. They are only slow.
+      sendAll(8, (i) => (i < 5 ? silence : later(40_000))),
+    ]);
+    const problems = answers.then((all) =>
+      all.map((bodies) => bodies.filter((it) => typeof it === "string")),
+    );
+    await vi.advanceTimersByTimeAsync(45_000);
+    const heldBack =
+      "nothing came for 30 seconds, probably because Cloudflare holds this response back while 8 others are open, " +
+      "whose bodies don't end or don't fit into 64 MB: send fewer requests at once";
+    const late = "The operation was aborted due to timeout";
+    assert.deepEqual(await problems, [
+      [heldBack, heldBack],
+      [heldBack, heldBack],
+      [late, late],
+      [],
+    ]);
+  },
+);
 
 test("lets go of a response that Cloudflare drops", async () => {
   for (const isGone of [true, false]) {

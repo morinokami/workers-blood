@@ -17,8 +17,9 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   the `timeout` option of `workers.fetch`.
 - **About eight responses can be open at a time** in one event, when they come from servers on Cloudflare's network, whose documentation doesn't mention it.
   The next request waits until all of the body of one of them is there, and most of a large body only comes when somebody reads it. So when you send many
-  requests with `workers.fetch`, read each body, or `cancel()` it, before you send the next one. `workers.fetch_all` takes care of that, but nothing helps
-  against eight bodies that never end.
+  requests with `workers.fetch`, read each body, or `cancel()` it, before you send the next one. `workers.fetch_all` reads bodies ahead for that, up to 64 MB
+  in all. When they are larger, or never end, the requests that still wait fail once nothing has come for 30 seconds. The `timeout` option sets another
+  limit. You need it when bodies can go on forever and give something now and then, such as streams of events.
 
 ## Standard library
 

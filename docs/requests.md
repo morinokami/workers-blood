@@ -238,7 +238,7 @@ fn titles(ids: [str]) -> Vec<str> needs { workers.Fetch, workers.Streams } fails
 }
 ```
 
-With more than six requests, it reads the first bodies into memory while it waits for the other responses, up to 64 MB in all.
+With more than six requests, it reads bodies into memory while it waits for other responses, up to 64 MB in all.
 [Cloudflare would hold those back otherwise](limits.md#concurrency).
 
 ## Static files

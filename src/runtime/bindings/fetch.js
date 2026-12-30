@@ -28,13 +28,8 @@ export const fetching = {
    * @param {RequestParts} request
    */
   async send(event, target, timeout, cf, redirect, ...request) {
-    const { response, limit } = await sendInTime(
-      event,
-      fetcherOf(target),
-      timeout,
-      { cf, redirect },
-      request,
-    );
+    const limit = new Limit(event, timeout);
+    const response = await sendInTime(event, fetcherOf(target), limit, { cf, redirect }, request);
     limit.release();
     if (response.webSocket) limit.stop();
     return describeResponse(response);
@@ -50,22 +45,24 @@ export const fetching = {
    */
   async sendAll(event, target, timeout, cf, redirect, ...requests) {
     const fetcher = fetcherOf(target);
-    const ahead = new ReadAhead(requests.length);
+    const limits = requests.map(() => new Limit(event, timeout));
+    const ahead = new ReadAhead(event, limits);
     const results = await Promise.allSettled(
-      requests.map(async (request) => {
-        const sent = await sendInTime(event, fetcher, timeout, { cf, redirect }, request);
-        sent.limit.stop();
-        return { ...sent, body: ahead.bodyOf(sent.response) };
+      requests.map(async (request, i) => {
+        const response = await sendInTime(event, fetcher, limits[i], { cf, redirect }, request);
+        limits[i].stop();
+        ahead.add(response, limits[i]);
+        return response;
       }),
     );
     ahead.stop();
-    return results.flatMap((result) => {
+    return results.flatMap((result, i) => {
       if (result.status === "rejected") return [false, ...describeError(result.reason)];
-      const { response, limit, body } = result.value;
-      limit.release();
+      const response = result.value;
+      limits[i].release();
       // The program gets the bodies only now, when the slowest server has answered.
-      if (!response.webSocket) limit.start();
-      return [true, ...describeResponse(response, body)];
+      if (!response.webSocket) limits[i].start();
+      return [true, ...describeResponse(response, ahead.bodyOf(response))];
     });
   },
 
@@ -98,20 +95,16 @@ export const durableObjects = {
 };
 
 /**
- * Returns the response, and the limit that goes on for its body.
+ * Returns the response. The limit goes on for its body.
  * @param {Event} event
  * @param {Fetcher} fetcher
- * @param {number | undefined} timeout
+ * @param {Limit} limit
  * @param {Options} options
  * @param {RequestParts} request
  */
-async function sendInTime(event, fetcher, timeout, options, request) {
-  const limit = new Limit(event, timeout);
+async function sendInTime(event, fetcher, limit, options, request) {
   try {
-    return {
-      response: await send(event, fetcher, { ...options, signal: limit.signal }, request),
-      limit,
-    };
+    return await send(event, fetcher, { ...options, signal: limit.signal }, request);
   } catch (error) {
     // A handler can try again and again for hours.
     limit.stop();
@@ -170,6 +163,14 @@ class Limit {
     return this.#request.signal;
   }
 
+  /**
+   * Ends a request that would wait forever. One that has a time limit ends by itself.
+   * @param {Error} problem
+   */
+  giveUp(problem) {
+    if (this.#timeout === undefined) this.#request.abort(problem);
+  }
+
   /** Puts the end of the time off. */
   stop() {}
 
@@ -193,64 +194,201 @@ const MOST_OPEN = 6;
 /** How many bytes one call reads ahead at most: half of the memory that a Worker has. */
 const MOST_AHEAD = 64 * 1024 * 1024;
 
+/** How many bytes of a body come before it has to make room for others that need it more. */
+const STEP = 64 * 1024;
+
+/** After how many seconds without a single byte a response that is missing counts as held back. */
+const PATIENCE = 30;
+
+/**
+ * A body that somebody can read ahead.
+ * @typedef {object} Body
+ * @property {ReadableStreamDefaultReader<Uint8Array> | ReadableStreamBYOBReader | undefined} reader
+ * @property {number} read how many bytes are there
+ * @property {number} lacks how many are still to come, or Infinity when the server didn't say
+ * @property {(() => void) | undefined} goOn has it read another step, if it waits for that
+ * @property {number} lately how many bytes came in the current second
+ * @property {boolean} isSlow whether not even a step came in the last one, although it didn't wait
+ */
+
 /**
  * Reads bodies into memory while the program can't, because it still waits for other responses. An event can only have so
  * many responses open from servers on Cloudflare's network, and every further request waits. A response is open until all
  * of its body is there, and the rest of a large body doesn't come before somebody reads the beginning. So the program would
  * wait for the other responses, and they for the program.
+ *
+ * Only a whole body lets another response in, and the beginnings of many would soon fill the memory. So the less is left of
+ * that, the fewer of them go on.
  */
 class ReadAhead {
-  /** How many are open or still to come. One that fails stays among them, which only makes this read more. */
-  #open;
+  #event;
+  /** The limits of the responses that are still to come, and of requests that failed. */
+  #missing;
+  /** How many responses are there whose body hasn't ended. */
+  #open = 0;
   #left = MOST_AHEAD;
-  /** @type {(ReadableStreamDefaultReader<Uint8Array> | ReadableStreamBYOBReader)[]} */
-  #readers = [];
+  /** @type {Set<Body>} */
+  #bodies = new Set();
+  /** What to read instead of a response whose body somebody has begun. @type {Map<Response, ReadableStream>} */
+  #begun = new Map();
+  /** For how many seconds nothing has come. */
+  #silence = 0;
+  #stopWatching = () => {};
 
-  /** @param {number} responses */
-  constructor(responses) {
-    this.#open = responses;
+  /**
+   * @param {Event} event
+   * @param {Limit[]} limits of all requests
+   */
+  constructor(event, limits) {
+    this.#event = event;
+    this.#missing = new Set(limits);
+    if (limits.length > MOST_OPEN) this.#watch();
   }
 
   /**
-   * Returns what has the body of a response that is there now, as if nobody had read any of it.
+   * Takes a response as soon as it is there.
    * @param {Response} response
+   * @param {Limit} limit
    */
-  bodyOf(response) {
+  add(response, limit) {
+    this.#silence = 0;
+    this.#missing.delete(limit);
     const { body, webSocket } = response;
-    if (!body && !webSocket) this.#close();
-    if (!body || this.#open <= MOST_OPEN) return response;
-    const [whole, copy] = body.tee();
-    // When this fails, so does the other half, and there the program finds out.
-    this.#read(copy).catch(() => this.#close());
-    return whole;
+    if (body || webSocket) this.#open += 1;
+    if (body) void this.#read(response, body);
+    else this.#share();
   }
 
   /** What is left of the bodies comes when the program reads it. */
   stop() {
-    this.#left = 0;
-    for (const reader of this.#readers) reader.cancel().catch(() => {});
+    this.#stopWatching();
+    for (const { reader } of this.#bodies) reader?.cancel().catch(() => {});
+    this.#bodies.clear();
   }
 
-  #close() {
+  /**
+   * Returns what still has all of the body.
+   * @param {Response} response
+   */
+  bodyOf(response) {
+    return this.#begun.get(response) ?? response;
+  }
+
+  /**
+   * @param {Response} response
+   * @param {ReadableStream<Uint8Array>} stream
+   */
+  async #read(response, stream) {
+    const lacks = sizeOf(response);
+    /** @type {Body} */
+    const body = { reader: undefined, read: 0, lacks, goOn: undefined, lately: 0, isSlow: false };
+    this.#bodies.add(body);
+    await this.#roomFor(body);
+    // It can be too late by now, and the program has the response.
+    if (!this.#bodies.has(body)) return;
+    const [whole, copy] = stream.tee();
+    this.#begun.set(response, whole);
+    const reader = (body.reader = readerOf(copy));
+    try {
+      while (await this.#readStep(body, reader)) await this.#roomFor(body);
+    } catch {
+      // The other half fails too, and there the program finds out.
+    }
+    if (!this.#bodies.delete(body)) return;
+    this.#silence = 0;
     this.#open -= 1;
-    if (this.#open === MOST_OPEN) this.stop();
+    this.#share();
   }
 
-  /** @param {ReadableStream<Uint8Array>} stream */
-  async #read(stream) {
-    const reader = readerOf(stream);
-    this.#readers.push(reader);
+  /**
+   * Returns when the body can go on.
+   * @param {Body} body
+   * @returns {Promise<void>}
+   */
+  #roomFor(body) {
+    return new Promise((resolve) => {
+      body.goOn = resolve;
+      this.#share();
+    });
+  }
+
+  /**
+   * Returns whether there may be more.
+   * @param {Body} body
+   * @param {ReturnType<typeof readerOf>} reader
+   */
+  async #readStep(body, reader) {
     // `tee` gives no more than this at a time.
     /** @type {Uint8Array} */
     let space = new Uint8Array(16_384);
-    while (this.#left > 0) {
+    for (let step = 0; step < STEP;) {
       const { done, value } = await reader.read(space);
-      if (done) return this.#close();
-      this.#left -= value.length;
+      if (done) return false;
       space = new Uint8Array(value.buffer);
+      step += value.length;
+      body.read += value.length;
+      body.lacks -= value.length;
+      // Another Worker can send more than it says.
+      if (body.lacks < 0) body.lacks = Infinity;
+      body.lately += value.length;
+      this.#silence = 0;
+      this.#left -= value.length;
     }
-    await reader.cancel();
+    return true;
   }
+
+  /**
+   * Shares out what is left. Bodies whose size is known go on if there is room for all of them, the smallest first. Of the
+   * others, the one that has the most goes on for as long as it can, the next one while more is left than all of these
+   * have, the third while twice as much is, and so on.
+   */
+  #share() {
+    // Before that, nobody has to wait, and a smaller one may come.
+    if (this.#open < MOST_OPEN || this.#missing.size === 0) return;
+    const bodies = [...this.#bodies].sort(
+      (a, b) => Number(a.isSlow) - Number(b.isSlow) || a.lacks - b.lacks || b.read - a.read,
+    );
+    let begun = 0;
+    for (const { lacks, read } of bodies) if (lacks === Infinity) begun += read;
+    let left = this.#left;
+    let rank = 0;
+    for (const body of bodies) {
+      if (body.lacks < Infinity) {
+        if (body.lacks > left) continue;
+        left -= body.lacks;
+      } else if (begun * rank++ >= left) continue;
+      body.goOn?.();
+      body.goOn = undefined;
+    }
+  }
+
+  /** Looks once a second for what keeps the others waiting. */
+  #watch() {
+    this.#stopWatching = this.#event.after(1000, () => {
+      this.#watch();
+      for (const body of this.#bodies) {
+        body.isSlow = !body.goOn && body.lately < STEP;
+        body.lately = 0;
+      }
+      this.#share();
+      this.#silence += 1;
+      if (this.#silence < PATIENCE || this.#open < MOST_OPEN) return;
+      const problem = new Error(
+        `nothing came for ${PATIENCE} seconds, probably because Cloudflare holds this response back while ${this.#open} ` +
+          "others are open, whose bodies don't end or don't fit into 64 MB: send fewer requests at once",
+      );
+      for (const limit of this.#missing) limit.giveUp(problem);
+    });
+  }
+}
+
+/**
+ * How many bytes the body of a response has, or Infinity when the server doesn't say. Of a compressed body, it says how
+ * many there are before somebody decompresses it.
+ * @param {Response} response
+ */
+function sizeOf({ headers }) {
+  return (!headers.has("content-encoding") && Number(headers.get("content-length"))) || Infinity;
 }
 
 /**
