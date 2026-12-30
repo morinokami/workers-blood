@@ -35,7 +35,8 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
     let config = pg.Config.from_url(url) catch { e => fail workers.Error { message: "$e" } }
     try {
         // One connection for each request. Hyperdrive keeps the ones to the database itself, so this one opens fast.
-        provide { sql.pg.Open(sql.pg.PoolConfig { pg: config, max_size: 1 }) } {
+        // It also encrypts those, so there is no TLS here. The cryptography is for the password.
+        provide { crypto.Unaudited, tls.Disabled, sql.pg.Open(sql.pg.PoolConfig { pg: config, max_size: 1 }) } {
             sql.exec_script(TABLE)?
             if visit is .Some(v) { sign(v)? } else { entries()? }
         }

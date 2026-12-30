@@ -62,7 +62,8 @@ documentation doesn't mention it yet, but its Python Workers depend on it: their
 
 A suspended program keeps part of its stack in WebAssembly memory. If a second event used the same instance meanwhile, its
 frames would go right below those of the first. When the first one continues and calls a function, it writes over the frames of
-the second. Nothing reports this. The data is just wrong, and it can be another visitor's.
+the second, which can belong to another visitor. Blood notices when a program goes on out of turn, and traps. That protects the
+data, but every event of the instance fails.
 
 So the runtime has a pool of instances. An event takes an idle one, or a new one when there is none, and gives it back at the end.
 A new instance costs tens of microseconds, because the program is compiled only once. The pool keeps at most 16 idle ones, and drops
@@ -70,8 +71,8 @@ those whose memory grew past 4 MiB. It has no upper limit on running ones: an ev
 would wait on something that belongs to a different request, and Cloudflare ends events that do that.
 
 `test/workerd/load.test.js` checks this with 200 requests that overlap at random, and checks the test itself on a Worker that shares
-one instance, where most of the answers come out wrong. On Cloudflare's network, the answers were all right too, and a shared
-instance gave wrong ones there as well.
+one instance, where they fail. On Cloudflare's network, the answers were all right too. That was with an earlier version of Blood,
+which didn't notice yet when a program went on out of turn, so a shared instance gave wrong answers there.
 
 Every instance starts with little more than 256 KiB of memory for its stack. `--stack` changes that.
 

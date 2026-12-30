@@ -269,7 +269,7 @@ fn mistakes() needs { sql.Db } fails { sql.Error } {
 }
 
 test "what holds for every database" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         migrate()?
         for name in ["values", "integers", "rows", "changes", "batches", "scripts", "errors", "transactions"] {
             check(name)?

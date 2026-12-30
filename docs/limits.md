@@ -34,7 +34,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - There are no files and no processes. A program that uses `std.sys.Fs`, for example, doesn't build. `std.sys.MemFs` works.
 - Sockets are for connecting to a server over TCP, as [TCP, Postgres and Redis](databases.md) describes. A Worker in Blood can't be the server: this library has
   nothing for Cloudflare's `connect` handler, which is in beta.
-- Some of it is large. Showing an `f64` as text adds about 18 KiB (compressed) to a Worker, `std.url.parse` 54 KiB, and the `regex` package 170 KiB.
+- Some of it is large. Showing an `f64` as text adds about 18 KiB (compressed) to a Worker, `std.url.parse` 58 KiB, and the `regex` package 160 KiB.
   `std.url.parse_view` is stricter and normalizes nothing, but adds only 7 KiB. `req.path()` and `req.query(…)` don't need `std.url`.
 
 ## Numbers
@@ -74,7 +74,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 ## Tools
 
-- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.26. That is why `workspace.blood` names this
+- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.28. That is why `workspace.blood` names this
   version in a new project. When you have another one, the command in [Get started](../README.md#get-started) installs this one next to it. It also
   becomes the default for projects that ask for no version, such as those from `blood new`. Projects that ask for a newer one still get that. In those that ask for an
   older one, Blood says what to do.
@@ -88,9 +88,9 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 ## What was tested
 
 - The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on computers with Linux and macOS. The one with Postgres only runs on Linux.
-- On 2026-12-29, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put the Workers there: those of the
-  tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers, and from the internet to the
-  `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
+- On 2026-12-29, with an earlier version of Blood, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put
+  the Workers there: those of the tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers,
+  and from the internet to the `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
 - Not tried there: R2, receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
   Cloudflare's refusal, because the account had no domain.
 - TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.

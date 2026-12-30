@@ -178,14 +178,14 @@ It is a package that only tests need, so it goes behind the `deps` in `src/packa
 
 ```blood
 test_deps: [
-    Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
 ]
 ```
 
 It brings another one with it, which `workspace.blood` has to approve. That goes between `grants: [` and `]`, behind the `members`:
 
 ```blood
-Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
 ```
 
 Then run `blood pkg lock` again. The first test takes about a minute to compile, and the next ones a few seconds.

@@ -25,7 +25,8 @@ handled:
     let config = pg.Config.from_url(url) catch { e => fail workers.Error { message: "$e" } }
     try {
         // One connection for each request. Hyperdrive keeps the ones to the database itself, so this one opens fast.
-        provide { sql.pg.Open(sql.pg.PoolConfig { pg: config, max_size: 1 }) } {
+        // It also encrypts those, so there is no TLS here. The cryptography is for the password.
+        provide { crypto.Unaudited, tls.Disabled, sql.pg.Open(sql.pg.PoolConfig { pg: config, max_size: 1 }) } {
             sql.exec_script(TABLE)?
             if visit is .Some(v) { sign(v)? } else { entries()? }
         }
@@ -44,19 +45,20 @@ fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
 }
 ```
 
-[`examples/postgres`](../examples/postgres) is the whole program. Its `package.blood` depends on `pg`, `sql` and `sql.pg`:
+[`examples/postgres`](../examples/postgres) is the whole program. Its `package.blood` depends on five packages of Blood:
 
 ```blood
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
 ```
 
-These bring others with them, which the `workspace.blood` has to approve:
+These bring another one with them, which the `workspace.blood` has to approve:
 
 ```blood
-        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
-        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["pg", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
 ```
 
 Then `blood pkg lock` downloads them, and writes down their versions in `package.lock`, which belongs in your repository. On any other computer, Blood downloads the
@@ -65,11 +67,13 @@ same ones by itself. The capabilities are what the packages use on a server. A W
 `cf dev` connects to the database in the environment variable `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB`, where `DB` is the name of the
 binding. Set it in the shell, because `cf dev` doesn't take it from a `.env` file.
 
-Two things to know:
+Three things to know:
 
-- The client adds about 490 KiB to the size of the compressed Worker.
-- Blood calls its own TLS an early, unaudited version, and so does this page. Don't use it to reach a database over the internet. Between the
-  Worker and Hyperdrive it isn't needed, and Hyperdrive encrypts the rest of the way.
+- The client adds about 180 KiB to the size of the compressed Worker.
+- Blood calls its own TLS an early, unaudited version, and so does this page. Between the Worker and Hyperdrive it isn't needed, and Hyperdrive encrypts
+  the rest of the way. So `tls.Disabled` leaves it out. With `tls.Unaudited` in its place, the Worker would grow by another 350 KiB. Don't use that
+  to reach a database over the internet.
+- `crypto.Unaudited` is Blood's own cryptography, which nobody has audited either. The client logs in with it when it takes a password.
 
 ## Other servers
 
@@ -79,14 +83,18 @@ in the standard library, so clients that take one work with it:
 ```blood
 fn visits(password: str) -> i64 needs { workers.Live } fails { std.sys.IoError, redis.Error } {
     let socket = workers.connect("redis.example.com", 6380, timeout: .Some(std.time.seconds(5)))?
-    let client = redis.Client.connect_with_fd(redis.Config { password: password.clone() }, move socket)?
-    defer client.close()
-    client.incr("visits")?
+    // Cloudflare encrypts this connection already.
+    provide { tls.Disabled } {
+        let client = redis.Client.connect_with_fd(redis.Config { password: password.clone() }, move socket)?
+        defer client.close()
+        client.incr("visits")?
+    }
 }
 ```
 
-[`redis`](https://github.com/anomalyco/blood/tree/HEAD/pkg/redis) is one of Blood's own packages, so `package.blood` needs `Dep { name: "redis", source: .Blood }`. When you run
-`blood pkg lock` then, it refuses, and prints the lines with the capabilities that belong in `package.blood` and `workspace.blood`.
+[`redis`](https://github.com/anomalyco/blood/tree/HEAD/pkg/redis) and [`tls`](https://github.com/anomalyco/blood/tree/HEAD/pkg/tls) are two of Blood's own packages, so `package.blood`
+needs `Dep { name: "redis", source: .Blood }` and `Dep { name: "tls", source: .Blood }`. When you run `blood pkg lock` then, it refuses, and prints the lines
+with the capabilities that belong in `package.blood` and `workspace.blood`.
 
 For protocols that begin without encryption, open the connection with `tls: .StartTls`, and call `workers.start_tls(socket)` when it is time. With `.Off`,
 `workers.connect` does the same as `std.sys.Net.connect`.

@@ -52,10 +52,10 @@ Blood is new to you, `blood guide language` and `blood guide effects` explain wh
 You need
 
 - Linux, or macOS 15 or newer on Apple silicon. So far, Linux on ARM is untested. Windows isn't supported
-- [Blood](https://blood-lang.org) 0.0.26. This installs it as the default, also next to a newer one:
+- [Blood](https://blood-lang.org) 0.0.28. This installs it as the default, also next to a newer one:
 
   ```bash
-  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
   ```
 
 - Clang 16 or newer, and LLVM's linker for WebAssembly: `apt install clang lld`, or `brew install llvm lld`. Those of Ubuntu 22.04

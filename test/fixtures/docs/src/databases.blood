@@ -3,9 +3,12 @@ namespace docs_fixture.databases
 
 fn visits(password: str) -> i64 needs { workers.Live } fails { std.sys.IoError, redis.Error } {
     let socket = workers.connect("redis.example.com", 6380, timeout: .Some(std.time.seconds(5)))?
-    let client = redis.Client.connect_with_fd(redis.Config { password: password.clone() }, move socket)?
-    defer client.close()
-    client.incr("visits")?
+    // Cloudflare encrypts this connection already.
+    provide { tls.Disabled } {
+        let client = redis.Client.connect_with_fd(redis.Config { password: password.clone() }, move socket)?
+        defer client.close()
+        client.incr("visits")?
+    }
 }
 
 /// What a WHOIS server knows about `domain`.

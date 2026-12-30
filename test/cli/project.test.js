@@ -299,30 +299,28 @@ test("leaves files alone that wouldn't change", () => {
 });
 
 test("puts the program where it is told to, with the stack it is told to have", async () => {
-  const { status, stderr } = build(["src", "--dev", "--out", "../elsewhere/out", "--stack", "512"]);
-  assert.equal(status, 0, stderr);
   const out = path.join(FOLDER, "elsewhere/out");
+  const pages = ["256", "512", "128"].map((stack) => {
+    const { status, stderr } = build([
+      "src",
+      "--dev",
+      "--out",
+      "../elsewhere/out",
+      "--stack",
+      stack,
+    ]);
+    assert.equal(status, 0, stderr);
+    return initialMemory(out);
+  });
   assert.match(
     readFileSync(path.join(out, "index.js"), "utf8"),
     /from "\.\.\/\.\.\/My Project\/node_modules\/workers-blood\/src\/runtime\/index\.js"/,
   );
-  const [own, larger] = [path.join(PROJECT, "build"), out].map(initialMemory);
-  assert.equal(larger - own, 256 / 64);
-});
-
-test("asks the user's own linker for the stack", () => {
-  const out = path.join(PROJECT, "build");
-  const script = readdirSync(out).find((file) => file.startsWith("wasm-ld")) ?? "";
-  const [, linker] = /^exec '(.*)' "\$@"/m.exec(readFileSync(path.join(out, script), "utf8")) ?? [];
-  const own = path.join(FOLDER, "somebody's tools/wasm-ld");
-  mkdirSync(path.dirname(own));
-  writeFileSync(own, `#!/bin/sh\ntouch "$0.used"\nexec '${linker}' "$@"\n`, { mode: 0o755 });
-  build(["--dev"]);
-  const pages = initialMemory(out);
-  const { status, stderr } = build(["--dev", "--stack", "128"], { BLOOD_WASM_LD: own });
-  assert.equal(status, 0, stderr);
-  assert.ok(existsSync(`${own}.used`));
-  assert.equal(pages - initialMemory(out), 128 / 64);
+  const [normal, larger, smaller] = pages;
+  assert.deepEqual([larger - normal, normal - smaller], [256 / 64, 128 / 64]);
+  // Without the option it is 256 KiB, and not the 1 MiB that Blood would take.
+  assert.equal(build(["--dev"]).status, 0);
+  assert.equal(initialMemory(path.join(PROJECT, "build")), normal);
 });
 
 /**
@@ -633,22 +631,23 @@ test("says which version of Blood the library is made for", (t) => {
   const folder = path.join(FOLDER, "another version");
   mkdirSync(folder);
   const PATH = `${folder}${path.delimiter}${process.env.PATH}`;
-  for (const [version, place, explains] of /** @type {const} */ ([
-    ["9999.0.0", "node_modules/workers-blood/pkg/workers/kv.blood:1:1", true],
-    ["9999.0.0", "node_modules/workers-blood/pkg/workers/package.blood: 1:1", true],
-    ["9999.0.0", "src/main.blood:1:1", false],
-    [needed, "node_modules/workers-blood/pkg/workers/kv.blood:1:1", false],
+  for (const [version, problem, explains] of /** @type {const} */ ([
+    ["9999.0.0", "[check] rejected at node_modules/workers-blood/pkg/workers/kv.blood:1:1", true],
+    ["9999.0.0", "node_modules/workers-blood/pkg/workers/package.blood: 1:1: unknown field", true],
+    ["9999.0.0", "[check] rejected at src/main.blood:1:1", false],
+    [needed, "[check] rejected at node_modules/workers-blood/pkg/workers/kv.blood:1:1", false],
+    ["0.0.26", "unknown flag '--wasm-stack-size'", true],
   ])) {
     const compiler = `#!/bin/sh
 [ "$1" = --version ] && echo "blood ${version} (store vintage #0)" && exit
-echo "[check] rejected at ${place}" >&2
+echo "${problem}" >&2
 exit 1
 `;
     writeFileSync(path.join(folder, "blood"), compiler, { mode: 0o755 });
     assert.equal(
       build(["--dev"], { PATH }).stderr.includes(hint),
       explains,
-      `${version}: ${place}`,
+      `${version}: ${problem}`,
     );
   }
 });
@@ -688,10 +687,11 @@ test("builds for several commands at once", async () => {
     [0, null],
     [0, null],
   ]);
-  const left = readdirSync(path.join(PROJECT, "build")).filter(
-    (file) => !file.startsWith("wasm-ld"),
-  );
-  assert.deepEqual(left, ["compiled.wasm", "index.js", "worker.wasm"]);
+  assert.deepEqual(readdirSync(path.join(PROJECT, "build")), [
+    "compiled.wasm",
+    "index.js",
+    "worker.wasm",
+  ]);
 });
 
 for (const tool of /** @type {const} */ (["cf", "wrangler"])) {

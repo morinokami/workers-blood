@@ -9,7 +9,6 @@ import { gzipSync } from "node:zlib";
 import { describe, OTHER_MAIN } from "./describe.js";
 import { UserError } from "./error.js";
 import { update } from "./files.js";
-import { linkerWithStack } from "./linker.js";
 import { readableNames } from "./names.js";
 
 const RUNTIME = path.join(import.meta.dirname, "../runtime/index.js");
@@ -37,7 +36,7 @@ export function build({ source, entry, out, dev, stackKiB }) {
   const compiled = path.resolve(out, "compiled.wasm");
   if (!existsSync(compiled))
     console.log("workers-blood: the first build can take a minute, the others are quick");
-  compile(source, entry, compiled, dev, { ...process.env, ...linkerWithStack(out, stackKiB) });
+  compile(source, entry, compiled, dev, stackKiB);
   const wasm = readableNames(readFileSync(compiled));
   const description = describe(wasm);
   const runtime = path.relative(out, RUNTIME).split(path.sep).join("/");
@@ -61,15 +60,19 @@ export function build({ source, entry, out, dev, stackKiB }) {
  * @param {string | undefined} entry
  * @param {string} output
  * @param {boolean} dev
- * @param {NodeJS.ProcessEnv} env
+ * @param {number} stackKiB
  */
-function compile(source, entry, output, dev, env) {
+function compile(source, entry, output, dev, stackKiB) {
   const args = [
     "build",
     ...(entry ? [entry] : []),
     "--target",
     "wasm32-unknown-unknown",
     "--symbols",
+    // Every request that is being handled has a stack of its own, and all of them share the 128 MB of a Worker. Blood
+    // would take 1 MiB for each.
+    "--wasm-stack-size",
+    String(stackKiB * 1024),
     "-o",
     output,
   ];
@@ -77,9 +80,9 @@ function compile(source, entry, output, dev, env) {
   // Blood stops a command when another one starts with the same cache. `cf dev` builds whenever a file changes, and
   // would get in the way of the editor, of `blood test`, and of the repository's other Workers.
   const slot = createHash("sha256").update(path.resolve(source)).digest("hex").slice(0, 8);
-  if (!env.BLOOD_DB) args.push("--slot", `workers-blood-${slot}`);
+  if (!process.env.BLOOD_DB) args.push("--slot", `workers-blood-${slot}`);
   const run = (/** @type {string[]} */ args) =>
-    blood(args, { cwd: source, encoding: "utf8", env, maxBuffer: Infinity });
+    blood(args, { cwd: source, encoding: "utf8", maxBuffer: Infinity });
   for (;;) {
     const { status, signal, stdout, stderr } = run(args);
     if (status === 0) return;
@@ -142,8 +145,9 @@ function isRunning(pid) {
  */
 function explain(report, version) {
   const refused = /^blood: .* (pins Blood|is not installed)/m.test(report);
-  const inLibrary = /node_modules\/workers-blood\/\S+\.blood:/.test(report);
-  if (refused || (inLibrary && !version().startsWith(`blood ${VERSION} `))) {
+  // Another version may not understand the code of the library, or not know an option that `compile` uses.
+  const strange = /node_modules\/workers-blood\/\S+\.blood:|^unknown flag /m.test(report);
+  if (refused || (strange && !version().startsWith(`blood ${VERSION} `))) {
     return (
       `This version of workers-blood is made for Blood ${VERSION}. workspace.blood has to ask for it ` +
       `(\`toolchain: "${VERSION}"\`), and this installs it as the default: \`${INSTALL}\``
@@ -166,7 +170,8 @@ function explain(report, version) {
   if (problem) {
     // Blood often names the command. It doesn't when Git can't download a package, and then `blood pkg lock` isn't the
     // right one, because it could take newer packages.
-    const otherwise = /^\S*git: /.test(problem) ? "blood pkg fetch" : "blood pkg lock";
+    const failed = /^(failed to clone |\S*git[: ])/.test(problem);
+    const otherwise = failed ? "blood pkg fetch" : "blood pkg lock";
     const [command] = /blood pkg \w+/.exec(problem) ?? [otherwise];
     // `blood pkg lock` refuses a file that isn't valid, such as one with a conflict from a merge.
     const invalid = /^\d+:\d+: |duplicate dep entry/.test(problem);

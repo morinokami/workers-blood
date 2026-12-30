@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     members: [
         "pkg/**"
         "examples/chat/src"
@@ -35,9 +35,8 @@ Workspace {
         "test/fixtures/workflows/src"
     ]
     grants: [
-        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
-        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["pg", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
     ]
 }

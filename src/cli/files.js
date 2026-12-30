@@ -5,11 +5,10 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
  * has this content already stays untouched: Wrangler starts over when one changes.
  * @param {string} file
  * @param {string | Uint8Array} content
- * @param {number} [mode]
  */
-export function update(file, content, mode) {
+export function update(file, content) {
   if (existsSync(file) && readFileSync(file).equals(Buffer.from(content))) return;
   const fresh = `${file}.${process.pid}`;
-  writeFileSync(fresh, content, { mode });
+  writeFileSync(fresh, content);
   renameSync(fresh, file);
 }
