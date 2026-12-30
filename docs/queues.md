@@ -85,12 +85,15 @@ fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues
 Some work is better done for a whole batch. Then all of its messages are done when the handler returns, and all are delivered again when it fails:
 
 ```blood
-/// Counts a whole batch with one write, because KV accepts only one a second for a key.
-fn count(batch: workers.Queue.Batch) needs { workers.Kv } fails { workers.Error } {
-    let visits = COUNTS.get_json<u64>("visits")? ?? 0
-    COUNTS.put_json("visits", visits + batch.messages.len())?
+/// Counts a whole batch with one call.
+fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
+    COUNTERS.get_by_name("visits").command("add", [.int(batch.messages.len().to_i64())])?
 }
 ```
+
+`COUNTERS` are Durable Objects with the `add` from [Storage](storage.md). When many messages wait, Cloudflare handles several batches at once, unless the trigger has
+`maxConcurrency: 1`. An object counts them one after another. A number that the handler reads from Workers KV and writes back would miss some. A message that arrives twice
+counts twice, which does little harm here.
 
 `batch.ack_all()` and `batch.retry_all()` decide about all messages that have no decision yet, whatever the handler does afterwards.
 

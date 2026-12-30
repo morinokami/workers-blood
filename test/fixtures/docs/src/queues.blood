@@ -3,7 +3,7 @@ namespace docs_fixture.queues
 
 const ORDERS: workers.Queue = workers.queue("ORDERS")
 const REMINDERS: workers.Queue = workers.queue("REMINDERS")
-const COUNTS: workers.Kv.Namespace = workers.kv("COUNTS")
+const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("COUNTERS")
 
 @derive(std.Json, Eq, Show)
 struct Order { item: str, count: u64 = 1 }
@@ -26,10 +26,9 @@ fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues
     }
 }
 
-/// Counts a whole batch with one write, because KV accepts only one a second for a key.
-fn count(batch: workers.Queue.Batch) needs { workers.Kv } fails { workers.Error } {
-    let visits = COUNTS.get_json<u64>("visits")? ?? 0
-    COUNTS.put_json("visits", visits + batch.messages.len())?
+/// Counts a whole batch with one call.
+fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
+    COUNTERS.get_by_name("visits").command("add", [.int(batch.messages.len().to_i64())])?
 }
 
 pub fn main() {
@@ -54,6 +53,17 @@ layer Warehouse: workers.Fetch {
     }
 }
 
+/// Adds up what it gets, for the one object that there is.
+layer Counter: workers.Fetch needs { workers.Storage } {
+    fn call(to: workers.Fetcher, method: str, values: [workers.Js.Value]) -> str fails { workers.Error } {
+        assert to is .NamedObject { binding: "COUNTERS", name: "visits", .. }
+        assert method == "add"
+        let total = (workers.Storage.get<i64>("count")? ?? 0) + (values[0].as_i64() ?? 0)
+        workers.Storage.put("count", total)?
+        std.json.encode(total)
+    }
+}
+
 test "orders are passed on or tried again" {
     provide { workers.Memory } {
         provide { Warehouse } {
@@ -74,7 +84,9 @@ test "batches are sent and counted" {
         let messages = workers.Queues.Memory.sent(ORDERS)
         assert messages[1].json<Order>()? == Order { item: "milk", count: 2 }
         assert workers.Queues.Memory.delays(REMINDERS) == [.Some(std.time.seconds(3600))]
-        for _ in 0..2 { count(workers.Queue.Batch { queue: "visits", messages: messages.clone() })? }
-        assert COUNTS.get("visits")? == .Some("4")
+        provide { Counter } {
+            for _ in 0..2 { count(workers.Queue.Batch { queue: "visits", messages: messages.clone() })? }
+        }
+        assert workers.Storage.get<i64>("count")? == .Some(4)
     }
 }
