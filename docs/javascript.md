@@ -138,7 +138,8 @@ fn settings() -> Settings needs { workers.Js, workers.Kv } fails { workers.Error
 }
 ```
 
-Cloudflare runs a Worker in many places at once, and stops it whenever it likes. So this is a cache and nothing more.
+Cloudflare runs a Worker in many places at once, and stops it whenever it likes. So this is a cache and nothing more. It never looks into KV again either: after a change there,
+a Worker that is running keeps the old settings until Cloudflare stops it. If that takes too long for you, store the time with them, and read them again after a while.
 
 ## Good to know
 
