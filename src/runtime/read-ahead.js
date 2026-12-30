@@ -199,8 +199,10 @@ class ReadAhead {
     };
     const body = new ResponseBody(response, this.#waits, use);
     traffic.open.add(body);
-    forget = event.atEnd(use);
     void this.#read(traffic, body, source);
+    // Then nobody can use it any more, but it would stay open for as long as a Durable Object is awake. When the event
+    // is over already, this ends it at once.
+    forget = event.atEnd(() => body.body?.cancel());
     return body;
   }
 

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, test, vi } from "vite-plus/test";
 import { fetching } from "../../src/runtime/bindings/fetch.js";
 import { stream } from "../../src/runtime/body.js";
@@ -505,15 +507,52 @@ test("has room again for what the program is done with", async () => {
   await inTime(network.sendAll(9, () => megabytes(60)));
 });
 
+test("ends the bodies that an event leaves behind", async () => {
+  const object = new Network();
+  const event = object.newEvent();
+  const bodies = await object.sendAll(8, () => megabytes(2), { event });
+  // What somebody else has goes on, such as the answer to a client.
+  const given = new Response(stream.of(bodies[0]));
+  event.end();
+  await vi.advanceTimersByTimeAsync(0);
+  assert.equal(object.open, 1);
+  assert.equal((await given.text()).length, 2 * MEGABYTE.length);
+});
+
+test("lets go of a response that comes when the event is over", async () => {
+  const object = new Network();
+  const event = object.newEvent();
+  event.end();
+  /** @param {Response} response */
+  const add = (response) => {
+    const fetcher = /** @type {any} */ (globalThis);
+    return /** @type {object} */ (readAheadOf(event).add(event, fetcher, response));
+  };
+  const lateSocket = () => {
+    const webSocket = new EventTarget();
+    add(Object.assign(new Response(), { webSocket: /** @type {any} */ (webSocket) }));
+    return new WeakRef(webSocket);
+  };
+  const late = [1, 2, 3].flatMap(() => [new WeakRef(add(new Response("late"))), lateSocket()]);
+  vi.useRealTimers();
+  setFlagsFromString("--expose-gc");
+  const collectGarbage = runInNewContext("gc");
+  const isGone = () => late.every((it) => it.deref() === undefined);
+  // V8 itself can hold on to something for a moment, such as while it optimizes a function.
+  for (let i = 0; i < 50 && !isGone(); i++) {
+    await later(10);
+    collectGarbage();
+  }
+  assert.ok(isGone());
+  // The object is still there.
+  assert.ok(readAheadOf(event));
+});
+
 test("forgets the bodies of an event that is over", async () => {
   const object = new Network();
   const event = object.newEvent();
   await object.sendAll(8, () => silence, { event });
   event.end();
-  // One can come at the last moment.
-  const fetcher = /** @type {any} */ (globalThis);
-  for (let i = 0; i < 8; i++) readAheadOf(event).add(event, fetcher, new Response("late"));
-  object.open = 0;
   // Otherwise this would count as held back.
   const slow = object.sendAll(1, () => later(40_000), { event: object.newEvent() });
   await vi.advanceTimersByTimeAsync(40_000);

@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({
   worker: {
@@ -16,6 +16,7 @@ export default defineConfig({
       }),
       UPSTREAM: bindings.worker({ worker: "upstream" }),
     },
+    exports: { Leaver: exports.durableObject({ storage: "sqlite" }) },
     tailConsumers: [{ worker: "listener" }],
   },
 });

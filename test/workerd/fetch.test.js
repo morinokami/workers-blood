@@ -249,6 +249,11 @@ test("gets more responses while it holds on to others", async () => {
   assert.equal(await response.text(), "19 ".repeat(100_000));
 });
 
+test("ends the bodies that the events of a Durable Object leave behind", async () => {
+  // Otherwise there would be no room for the responses of the next event.
+  for (let i = 0; i < 3; i++) assert.equal((await get("/left")).text, "8 bodies");
+});
+
 test("gives one body to two readers", async () => {
   const body = "to a client and to KV ".repeat(10_000);
   assert.equal((await get("/twice", post(body))).text, body);
