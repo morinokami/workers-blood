@@ -160,7 +160,8 @@ test "answers what a client says" {
 - The messages of one client are handled one after another. In a Durable Object, those of others can come in between while a handler waits for something other
   than storage.
 - When `on_websocket_message` or `on_websocket_close` fails, the log says why, and the connection stays as it is.
-- A message can have up to 32 MiB. A longer one ends the connection, and so does anything that isn't a proper WebSocket message. The code is 1006 then.
+- A message can have up to 32 MiB. A longer one ends the connection, and so does anything that isn't a proper WebSocket message. The client gets the code 1009 or 1002 then.
+  In the Worker, `closed()` has 1006 for both, and the reason.
 - To Cloudflare, a connection to a Worker is one request, and all of its messages share that request's
   [limit of CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). In a Durable Object, every message has the whole limit to itself.
 - A client that a Durable Object sends away while it handles something else hears the reason at once, but its `close` event can come some seconds later.
