@@ -37,7 +37,8 @@
 - The fixture doesn't notice when a default changes, when a function does something else, or when what is stored elsewhere has another form, such as the results of steps,
   messages in a queue and attachments of a WebSocket. That breaks programs as well
 - `workers.internal`, `src/runtime` and the words of messages can change at any time
-- Until 1.0, a release that breaks programs raises the second number of the version, and any other the third
+- Until 0.1.0, every release raises the third number of the version, also one that breaks programs: npm takes `^0.0.1` for 0.0.1 alone, so nobody gets another one unasked.
+  From 0.1.0 until 1.0, a release that breaks programs raises the second number, and any other the third
 
 # Gotchas
 
