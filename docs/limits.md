@@ -34,8 +34,8 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - There are no files and no processes. A program that uses `std.sys.Fs`, for example, doesn't build. `std.sys.MemFs` works.
 - Sockets are for connecting to a server over TCP, as [TCP, Postgres and Redis](databases.md) describes. A Worker in Blood can't be the server: this library has
   nothing for Cloudflare's `connect` handler, which is in beta.
-- Some of it is large. Showing an `f64` as text adds about 18 KiB (compressed) to a Worker, `std.url.parse` 47 KiB, and the `regex` package 160 KiB.
-  `std.url.parse_view` is stricter and normalizes nothing, but adds only 6 KiB. `req.path()` and `req.query(…)` don't need `std.url`.
+- Some of it is large. Showing an `f64` as text adds about 18 KiB (compressed) to a Worker, `std.url.parse` 54 KiB, and the `regex` package 170 KiB.
+  `std.url.parse_view` is stricter and normalizes nothing, but adds only 7 KiB. `req.path()` and `req.query(…)` don't need `std.url`.
 
 ## Numbers
 

@@ -67,7 +67,7 @@ binding. Set it in the shell, because `cf dev` doesn't take it from a `.env` fil
 
 Two things to know:
 
-- The client adds about 310 KiB to the size of the compressed Worker.
+- The client adds about 490 KiB to the size of the compressed Worker.
 - Blood calls its own TLS an early, unaudited version, and so does this page. Don't use it to reach a database over the internet. Between the
   Worker and Hyperdrive it isn't needed, and Hyperdrive encrypts the rest of the way.
 

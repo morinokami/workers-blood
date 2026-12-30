@@ -204,9 +204,10 @@ test("ends with a trap", async (t) => {
     const run = await start(t, name);
     await run.until("State.Errored");
     assert.deepEqual(await run.notes(), ["attempt"]);
+    // The optimizer can put `trap` into `perform`, which calls it.
     assert.match(
       await run.status(),
-      /^State.Errored BloodTrap: bounds_check in workflows_fixture.trap/,
+      /^State.Errored BloodTrap: bounds_check in workflows_fixture\.(trap|perform)/,
     );
   }
 });

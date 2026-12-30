@@ -73,7 +73,7 @@ function compile(source, entry, output, dev, env) {
     "-o",
     output,
   ];
-  args.push(...(dev ? ["--dev"] : ["--opt", "z", "--lto", "full"]));
+  args.push(...(dev ? ["--dev"] : ["--opt", "s", "--lto", "full"]));
   // Blood stops a command when another one starts with the same cache. `cf dev` builds whenever a file changes, and
   // would get in the way of the editor, of `blood test`, and of the repository's other Workers.
   const slot = createHash("sha256").update(path.resolve(source)).digest("hex").slice(0, 8);

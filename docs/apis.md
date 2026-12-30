@@ -4,7 +4,7 @@ Blood comes with a package, [`http`](https://github.com/anomalyco/blood/tree/HEA
 service, streamed responses and an HTTP client. The package `workers.http` runs what you write with it on Workers. The same code still works in a
 server of its own, so you can move a program from one to the other, or share parts of it.
 
-For a few routes [`workers.on_fetch`](requests.md) is enough, and makes a smaller Worker: `http` adds 30 to 50 KiB after compression.
+For a few routes [`workers.on_fetch`](requests.md) is enough, and makes a smaller Worker: `http` adds 40 to 60 KiB after compression.
 
 ## Setup
 
