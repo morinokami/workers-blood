@@ -91,9 +91,11 @@ fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Err
 }
 ```
 
-`COUNTERS` are Durable Objects with the `add` from [Storage](storage.md). When many messages wait, Cloudflare handles several batches at once, unless the trigger has
-`maxConcurrency: 1`. An object counts them one after another. A number that the handler reads from Workers KV and writes back would miss some. A message that arrives twice
-counts twice, which does little harm here.
+`COUNTERS` are Durable Objects with the `add` from [Storage](storage.md). Leave out its `set_alarm_in` here, or the number starts again from zero after five seconds without a
+visit.
+
+When many messages wait, Cloudflare handles several batches at once, unless the trigger has `maxConcurrency: 1`. An object counts them one after another. A number that the
+handler reads from Workers KV and writes back would miss some. A message that arrives twice counts twice, which does little harm here.
 
 `batch.ack_all()` and `batch.retry_all()` decide about all messages that have no decision yet, whatever the handler does afterwards.
 
