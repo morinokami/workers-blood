@@ -148,9 +148,11 @@ class Network {
       });
     };
     /** @param {Request} request */
-    const fetch = ({ url, signal }) =>
+    const fetch = (request) =>
       new Promise((resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason));
+        const { url, signal } = request;
+        // This keeps the request, because Node 24 never aborts the signal of one that is garbage.
+        signal.addEventListener("abort", () => reject(request.signal.reason));
         respond(Number(new URL(url).pathname.slice(1)), signal).then(resolve, reject);
       });
     return fetcherWith(fetch, isBinding);
