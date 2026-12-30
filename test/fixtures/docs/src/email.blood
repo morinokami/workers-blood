@@ -13,7 +13,7 @@ fn send_invoice(to: str, pdf: Vec<u8>) needs { workers.Email } fails { workers.E
     )?
 }
 
-/// Sends every reader a mail of their own, and returns those whom Cloudflare sends none.
+/// Sends every reader a mail of their own, and returns those that Cloudflare refuses to write to.
 fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
     let lost: Vec<str> = []
     for reader in readers {

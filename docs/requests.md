@@ -34,8 +34,8 @@ pub fn main() {
   status of a response that is there already. A list that stands in the call needs its type: `workers.Response.json<Vec<str>>(["a", "b"])`.
 
 `.html(…)` is short for `workers.Response.html(…)`. It works wherever Blood knows that a response has to be there: as the result of a function or an arm of a `match`, after
-`return`, or as an argument. Two places need the full name: in front of `.with_header(…)`, and in the closure of `on_fetch`, which could also return a `Result`. On a line of
-its own below other code, write `return .html(…)`, because Blood takes a line that starts with a dot for the continuation of the line above.
+`return`, or as an argument. Two places need the full name: in front of a call such as `.with_header(…)`, and in the closure of `on_fetch`, which could also return a `Result`.
+On a line of its own below other code, write `return .html(…)`, because Blood takes a line that starts with a dot for the continuation of the line above.
 
 For more than a few paths, and for paths with an ID in them, there is a [router](routing.md). Its `get` also answers HEAD requests, which the `match` above doesn't.
 The same page is about cookies.

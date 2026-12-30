@@ -120,8 +120,8 @@ Whoever knows the ID of the instance can send one, with anything that has a JSON
 SIGNUPS.get(req.query("id") ?? "").send_event("confirmed", true)?
 ```
 
-To wait without an event, there is `run.sleep(name, duration)`, as in the example above, and `run.sleep_until(name, at)` for a certain time. That has to be in the future when the
-workflow first gets there.
+To wait without an event, there is `run.sleep(name, duration)`, as in the example above, and `run.sleep_until(name, at)`, which takes a date and time. That has to be in the
+future when the workflow first gets there.
 
 ## Looking after instances
 
