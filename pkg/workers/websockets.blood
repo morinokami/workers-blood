@@ -221,7 +221,7 @@ pub fn WebSocket.closed(s: WebSocket) -> Option<WebSocket.Close> needs { WebSock
 }
 
 /// Keeps `value` with a socket that a Durable Object accepted, in place of what was there. It stays for as long as the
-/// connection does, also while the object sleeps. It can have about 16 KB.
+/// connection does, also while the object sleeps. It can have about 16 KB, and even a small number can take nine bytes.
 pub fn WebSocket.attach<T: std.Json>(s: WebSocket, value: T) needs { WebSockets } fails { Error } {
     WebSockets.attach(s, std.json.encode(value))?
 }
@@ -360,6 +360,9 @@ priv fn WebSocket.peer(s: WebSocket) -> WebSocket { WebSocket { ref: Js.Ref { id
 ///
 /// Unlike in a Worker, `receive` and `closed` also work for a socket that a Durable Object accepted. So a test can give
 /// one to a function that has a conversation.
+///
+/// `attach` refuses more than 16 KB, as it does on Cloudflare. But a number can take more there than here, because V8
+/// remembers what the same field had in earlier objects. So leave room when there are many.
 pub layer WebSockets.Memory: WebSockets {
     let all: std.sync.Shared<std.sync.Mutex<Connections>> = std.sync.Shared.new_mutex<Connections>(Connections {})
 

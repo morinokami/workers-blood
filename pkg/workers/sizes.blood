@@ -5,6 +5,10 @@ namespace workers
 // https://github.com/v8/v8/blob/main/src/objects/value-serializer.cc. `sizes_tests.blood` has sizes that Cloudflare gave.
 
 /// How many bytes V8 writes for `value`, once it has seen others like it. For the first one, it can be less.
+///
+/// It can also be more. V8 remembers what a field had in all objects that it has seen: after a `0.5`, a small integer
+/// has nine bytes instead of two. Nobody can tell what a Worker has seen, and V8 also forgets, so this only looks at
+/// `value`.
 priv fn size_in_v8(value: std.json.Value) -> u64 {
     let shapes: Shapes = .{}
     shapes.learn(value)

@@ -126,7 +126,7 @@ For a second object, provide another `workers.Storage.Memory` inside.
 ## Good to know
 
 - A bare number needs a type when nothing else gives it one: `put<i64>("count", 0)`, `get<i64>("count")? ?? 0`.
-- A key and its value can have 8 MB together.
+- A key and its value can have 8 MB together. [With many numbers, leave room](limits.md#memory-and-size).
 - Values are stored as JavaScript's own, so a class can move from JavaScript to Blood, or back, and keep its data. In Blood, a `Date` that JavaScript stored is text,
   and a `Map` is `{}`.
 - When the client goes away, `on_fetch` of an object goes on to its end, unlike the handler of a Worker, and so does a method from `on_call`.

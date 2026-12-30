@@ -195,7 +195,8 @@ priv struct Storage.State {
 /// The storage of one object in memory, for tests. The alarm doesn't go off: call what handles it. A test with a
 /// second object provides another `workers.Storage.Memory` inside.
 ///
-/// It refuses more than 8 MB at a key, as a class with SQLite does. An older class refuses much less already.
+/// It refuses more than 8 MB at a key, as a class with SQLite does. An older class refuses much less already. A number
+/// can take more on Cloudflare than here, because V8 remembers what the same field had in earlier objects.
 pub layer Storage.Memory: Storage {
     let state: std.sync.Shared<std.sync.Mutex<Storage.State>> = std.sync.Shared.new_mutex<Storage.State>(.{})
 

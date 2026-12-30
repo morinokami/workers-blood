@@ -49,6 +49,9 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - A handler that waits for something that never comes keeps its memory, even when Cloudflare has given it up: a Worker's method half a minute after its caller has
   left, and a schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Until then, the object can't sleep, and
   costs money. Set the `timeout` of `workers.fetch`, `workers.connect`, `workers.connect_websocket` and `receive`. Calls of another Worker's methods have none.
+- What you attach to a WebSocket can have 16 KB, and what you store at a key of a Durable Object 8 MB. Cloudflare counts a small whole number as two or three
+  bytes, but as nine once the same field of another object had a number like `0.5`, even long before and in another value. So a value that just fits can be
+  refused later. `workers.Memory` only looks at the value itself. Leave room when yours has many numbers.
 
 ## Errors
 
