@@ -74,7 +74,7 @@ would wait on something that belongs to a different request, and Cloudflare ends
 one instance, where they fail. On Cloudflare's network, the answers were all right too. That was with an earlier version of Blood,
 which didn't notice yet when a program went on out of turn, so a shared instance gave wrong answers there.
 
-Every instance starts with little more than 256 KiB of memory for its stack. `--stack` changes that.
+Every instance starts with at least 320 KiB of memory. 256 KiB of that are its stack, unless `--stack` says otherwise.
 
 ## When something goes wrong
 
