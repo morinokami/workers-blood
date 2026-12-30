@@ -145,7 +145,9 @@ Cloudflare runs a Worker in many places at once, and stops it whenever it likes.
 - An object is good for the event that is being handled. The next event has none of them.
 - When JavaScript throws, the call fails with a `workers.Error` that has the error's name and message.
 - Where JavaScript has `null` or `undefined`, `call_ref`, `call_bytes` and `get_ref` fail. `call_json` and `get_json` give you a `.None` when you ask for an `Option`.
-- JavaScript can't call back into Blood. Functions that take a callback need code of their own in `src/runtime`.
+- JavaScript can't call back into Blood, so there is no way to pass a callback. Put what needs one into a
+  [Worker in JavaScript](existing-projects.md#a-front-end-or-a-worker-in-javascript), and [call its methods](classes.md#methods-that-other-workers-call). In this library, such
+  functions have [code of their own](how-it-works.md#callbacks).
 - Whole numbers past 2^53 lose digits in a `.Number(…)`, as they do in JavaScript. In JSON they stay exact, and a `BigInt` of JavaScript is one there.
 - In a test there is no JavaScript, and every call fails. Put these calls behind a service of your own to replace them there. See
   [testing](testing.md).
