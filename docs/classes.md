@@ -145,7 +145,8 @@ env: { COUNTERS: bindings.durableObject({ worker: "counters", exportName: "Count
 ```
 
 Besides methods and `on_fetch`, a class can have `on_start`, which runs for up to 30 seconds whenever Cloudflare starts an object, before anything else does.
-There are also `on_alarm`, and `on_websocket_message` and `on_websocket_close` for the clients of [WebSockets](websockets.md#in-a-durable-object).
+There are also `on_alarm` for the [alarm](storage.md#alarms), and `on_websocket_message`, `on_websocket_close` and `on_websocket_error` for the clients of
+[WebSockets](websockets.md#in-a-durable-object).
 
 **An object has no memory between two events.** Each event runs `main` again. What it should remember goes into its [storage](storage.md), which is fast,
 because it is in the same place.
