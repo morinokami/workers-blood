@@ -126,6 +126,7 @@ export default defineWranglerConfig({
     command: "npx --no workers-blood build . --entry hello.worker.main",
     watchDir: ["main.blood", "worker.blood", "package.blood", "workspace.blood"],
   },
+  minify: true,
 });
 ```
 
@@ -181,6 +182,7 @@ Wrangler, Cloudflare's older tool, can run and deploy a Worker in Blood too. It 
   "main": "build/index.js",
   "compatibility_date": "2026-12-17",
   "build": { "command": "npx --no workers-blood build", "watch_dir": ["src", "workspace.blood"] },
+  "minify": true,
 }
 ```
 

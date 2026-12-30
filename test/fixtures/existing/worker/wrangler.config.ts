@@ -5,4 +5,5 @@ export default defineWranglerConfig({
     command: "npx --no workers-blood build",
     watchDir: ["src", "../main.blood", "../package.blood", "../workspace.blood"],
   },
+  minify: true,
 });

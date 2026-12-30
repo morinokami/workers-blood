@@ -7,4 +7,6 @@ export default defineWranglerConfig({
     command: "npx --no workers-blood build",
     watchDir: ["src", "workspace.blood"],
   },
+  // This makes the JavaScript of the library smaller, which is a part of every Worker.
+  minify: true,
 });

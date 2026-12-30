@@ -60,6 +60,7 @@ async function readConfiguration() {
     ...rest,
     workflows: [...(rest.workflows ?? []), ...workflows],
     build: { command, watch_dir: wrangler.build.watchDir },
+    minify: wrangler.minify,
     ...(wrangler.assetsDirectory && { assets: { ...assets, directory: wrangler.assetsDirectory } }),
   };
 }

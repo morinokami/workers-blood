@@ -143,6 +143,7 @@ test("sets up every example like a new project", async () => {
       version,
       command,
       source: [watchDir].flat()[0],
+      minify: wrangler.minify,
     };
   };
   // `init` puts the version of the library in place of the star.
