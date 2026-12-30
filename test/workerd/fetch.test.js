@@ -244,6 +244,11 @@ test("gives up on what takes too long, the response and its body", async () => {
   assert.ok(performance.now() - started < 4000);
 });
 
+test("gets more responses while it holds on to others", async () => {
+  const response = await worker.getWorker().fetch("/held");
+  assert.equal(await response.text(), "19 ".repeat(100_000));
+});
+
 test("gives one body to two readers", async () => {
   const body = "to a client and to KV ".repeat(10_000);
   assert.equal((await get("/twice", post(body))).text, body);

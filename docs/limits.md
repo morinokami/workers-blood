@@ -16,10 +16,12 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - To wait for several things at once, use `workers.fetch_all`, or `start` them through [`workers.Js`](javascript.md). To limit how long a request takes, set
   the `timeout` option of `workers.fetch`.
 - **About eight responses can be open at a time** in one event, when they come from servers on Cloudflare's network, whose documentation doesn't mention it.
-  The next request waits until all of the body of one of them is there, and most of a large body only comes when somebody reads it. So when you send many
-  requests with `workers.fetch`, read each body, or `cancel()` it, before you send the next one. `workers.fetch_all` reads bodies ahead for that, up to 64 MB
-  in all. When they are larger, or never end, the requests that still wait fail once nothing has come for 30 seconds. The `timeout` option sets another
-  limit. You need it when bodies can go on forever and give something now and then, such as streams of events.
+  The next request waits until all of the body of one of them is there, and most of a large body only comes when somebody reads it. A WebSocket to such a
+  server counts for as long as it is open. All events of a Durable Object share the eight, but what your other Workers and objects answer doesn't count.
+- So while your program waits for `workers.fetch` or `workers.fetch_all`, this library reads bodies ahead that the program has but didn't use yet, up to 96 MB
+  in one event. That is most of the memory that a Worker has for all its events. So read each body, or `cancel()` it, before you send the next request.
+- When these bodies are larger, or never end, the request that waits fails once nothing has come for 30 seconds. The `timeout` option sets another limit. You
+  need it when you hold on to WebSockets, or to streams of events, which never end but give something now and then.
 
 ## Standard library
 

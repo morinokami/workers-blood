@@ -1,0 +1,523 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test, vi } from "vite-plus/test";
+import { fetching } from "../../src/runtime/bindings/fetch.js";
+import { stream } from "../../src/runtime/body.js";
+import { Event } from "../../src/runtime/event.js";
+import { readAheadOf } from "../../src/runtime/read-ahead.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  // Node has none, but its other one does the same here.
+  vi.stubGlobal("IdentityTransformStream", TransformStream);
+});
+
+// Without a limit, one that hangs would do so for minutes.
+vi.setConfig({ testTimeout: 5000 });
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/**
+ * What a server answers with: the parts of a body, or nothing for a response without one, which can take its time.
+ * @typedef {Iterator<unknown> | AsyncIterator<unknown> | Promise<void> | void} Answer
+ *
+ * @typedef {object} Options
+ * @property {(i: number) => number | undefined} [sizeOf] the sizes of the bodies that the servers name
+ * @property {number} [timeout]
+ * @property {Event} [event]
+ * @property {boolean} [isBinding] whether another Worker answers, and not a server on the internet
+ */
+
+/** @type {Event[]} */
+const allEvents = [];
+
+afterEach(() => {
+  // What one test left in memory would count in the next one.
+  for (const event of allEvents.splice(0)) event.end();
+});
+
+/** Lets the time pass until it is there. @template T @param {Promise<T>} promise @returns {Promise<T>} */
+async function inTime(promise) {
+  let isThere = false;
+  const done = () => (isThere = true);
+  promise.then(done, done);
+  for (let i = 0; i < 600 && !isThere; i++) await vi.advanceTimersByTimeAsync(100);
+  assert.ok(isThere, "it isn't there after a minute");
+  return promise;
+}
+
+/**
+ * Cloudflare's network, as an event sees it, or all events of a Durable Object. Eight responses can be open there, and
+ * the next one comes when the body of one of them has ended, which it only does when somebody reads it.
+ */
+class Network {
+  ctx = {};
+  event = this.newEvent();
+  open = 0;
+  /** @type {(() => void)[]} */
+  #waiting = [];
+
+  newEvent() {
+    const event = new Event("fetch", { owner: "", env: {}, ctx: this.ctx });
+    allEvents.push(event);
+    return event;
+  }
+
+  /**
+   * Sends requests, and returns the bodies that Blood gets, or the messages of the errors.
+   * @param {number} count
+   * @param {(i: number) => Answer} answer
+   * @param {Options} [options]
+   * @returns {Promise<any[]>}
+   */
+  async sendAll(count, answer, { sizeOf, timeout, event = this.event, isBinding } = {}) {
+    const fetcher = this.#fetcher(answer, sizeOf, isBinding);
+    const requests = Array.from({ length: count }, (_, i) => get(i));
+    const sent = await fetching.sendAll(event, fetcher, timeout, undefined, undefined, ...requests);
+    const answers = [];
+    while (sent.length > 0) {
+      // Whether there is a response. Then its status, how many headers it has, those, and the body. Or else the name of an
+      // error, its message, and two more.
+      const [isThere, , it] = sent;
+      answers.push(isThere ? sent.splice(0, 4 + 2 * Number(it)).at(-1) : sent.splice(0, 5)[2]);
+    }
+    assert.equal(answers.length, count);
+    return answers;
+  }
+
+  /** @param {Answer} answer @returns {Promise<any>} */
+  async send(answer) {
+    const fetcher = this.#fetcher(() => answer);
+    const sent = await fetching.send(this.event, fetcher, undefined, undefined, undefined, ...GET);
+    return sent.at(-1);
+  }
+
+  async connect({ isBinding = false } = {}) {
+    const webSocket = new EventTarget();
+    const fetch = async () => Object.assign(new Response(), { webSocket });
+    const fetcher = fetcherWith(fetch, isBinding);
+    await fetching.send(this.event, fetcher, undefined, undefined, undefined, ...GET);
+    return webSocket;
+  }
+
+  #close() {
+    this.open -= 1;
+    for (const goOn of this.#waiting.splice(0)) goOn();
+  }
+
+  /**
+   * @param {(i: number) => Answer} answer
+   * @param {(i: number) => number | undefined} [sizeOf]
+   * @param {boolean} [isBinding]
+   */
+  #fetcher(answer, sizeOf = () => undefined, isBinding) {
+    const respond = async (/** @type {number} */ i, /** @type {AbortSignal} */ signal) => {
+      while (this.open === 8)
+        await /** @type {Promise<void>} */ (new Promise((resolve) => this.#waiting.push(resolve)));
+      signal.throwIfAborted();
+      this.open += 1;
+      const parts = await answer(i);
+      if (!parts) {
+        this.#close();
+        return new Response(null, { status: 204 });
+      }
+      const pull = async (/** @type {ReadableStreamDefaultController} */ controller) => {
+        try {
+          const { done, value } = await parts.next();
+          if (!done) return controller.enqueue(new TextEncoder().encode(String(value)));
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+        this.#close();
+      };
+      const cancel = () => {
+        void parts.return?.();
+        this.#close();
+      };
+      const size = sizeOf(i);
+      return new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+        headers: size === undefined ? {} : { "content-length": `${size}` },
+      });
+    };
+    /** @param {Request} request */
+    const fetch = ({ url, signal }) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+        respond(Number(new URL(url).pathname.slice(1)), signal).then(resolve, reject);
+      });
+    return fetcherWith(fetch, isBinding);
+  }
+}
+
+/**
+ * @param {(request: Request) => Promise<any>} fetch
+ * @param {boolean} [isBinding]
+ * @returns {any}
+ */
+function fetcherWith(fetch, isBinding) {
+  if (isBinding) return { fetch };
+  // A call sends all of its requests before the next one can replace this.
+  vi.stubGlobal("fetch", fetch);
+  return globalThis;
+}
+
+/** @param {number} i @returns {[boolean, string, string, string[], null]} */
+const get = (i) => [false, "GET", `https://example.com/${i}`, [], null];
+
+const GET = get(0);
+
+/** What Blood does with a body. @param {any} body */
+const textOf = async (body) => new TextDecoder().decode(await stream.read(body));
+
+const MEGABYTE = "x".repeat(1024 * 1024);
+
+/** A body of so many megabytes. @param {number} size @param {(read: number) => void} [note] */
+function* megabytes(size, note = () => {}) {
+  for (let i = 1; i <= size; i++) {
+    note(i);
+    yield MEGABYTE;
+  }
+}
+
+/** A body of which nothing ever comes. */
+const silence = { next: () => new Promise(() => {}) };
+
+/** @param {number} ms @returns {Promise<void>} */
+const later = (ms) => new Promise((resolve) => void setTimeout(resolve, ms));
+
+test("reads bodies ahead, because other responses don't come before that", async () => {
+  const bodies = await new Network().sendAll(30, (i) => {
+    if (i === 8) return;
+    return (async function* () {
+      yield `${i} is `;
+      // Up to seven that never end leave room for the others.
+      if (i < 7) await new Promise(() => {});
+      if (i === 7) throw new Error("it broke off");
+      yield "whole";
+    })();
+  });
+  for (const [i, body] of bodies.slice(0, 7).entries())
+    assert.equal(new TextDecoder().decode((await stream.next(body)) ?? undefined), `${i} is `);
+  await assert.rejects(textOf(bodies[7]), /it broke off/);
+  assert.equal(bodies[8], undefined);
+  const texts = await Promise.all(bodies.slice(9).map(textOf));
+  assert.deepEqual(
+    texts,
+    texts.map((_, i) => `${i + 9} is whole`),
+  );
+});
+
+test("makes room for the next requests, too", async () => {
+  const network = new Network();
+  /** @param {string} name */
+  const parts = function* (name) {
+    yield name;
+    yield* megabytes(1);
+    yield "the end";
+  };
+  const held = await network.sendAll(3, (i) => parts(`${i}`));
+  held.push(...(await network.sendAll(9, (i) => parts(`${3 + i}`))));
+  for (let i = 12; i < 25; i++) held.push(await network.send(parts(`${i}`)));
+
+  // Whoever uses a body sees nothing of all this.
+  const uses = [
+    textOf,
+    async (/** @type {any} */ body) => {
+      let text = "";
+      for (let chunk; (chunk = await stream.next(body));) text += new TextDecoder().decode(chunk);
+      return text;
+    },
+    async (/** @type {any} */ body) => {
+      const [text, same] = await Promise.all(stream.tee(body).map(textOf));
+      assert.ok(text === same);
+      return text;
+    },
+    (/** @type {any} */ body) => new Response(stream.of(body)).text(),
+  ];
+  for (const [i, body] of held.entries()) {
+    if (i % 5 === 4) await stream.cancel(body);
+    else assert.ok((await uses[i % 5](body)) === [...parts(`${i}`)].join(""), `${i}`);
+  }
+  assert.equal(network.open, 0);
+});
+
+test("counts the responses of all events of a Durable Object, and WebSockets", async () => {
+  const object = new Network();
+  const events = [object.newEvent(), object.newEvent()];
+  await Promise.all(events.map((event) => object.sendAll(6, () => megabytes(2), { event })));
+
+  for (const [isBinding, isClosed] of [
+    [false, false],
+    [false, true],
+    [true, false],
+  ]) {
+    const isCounted = !isBinding && !isClosed;
+    const network = new Network();
+    for (let i = 0; i < 3; i++) {
+      const webSocket = await network.connect({ isBinding });
+      if (isClosed) webSocket.dispatchEvent(new CloseEvent("close"));
+      if (isCounted) network.open += 1;
+    }
+    let read = 0;
+    const answer = (/** @type {number} */ i) => (i ? megabytes(2, () => (read += 1)) : later(100));
+    const bodies = network.sendAll(6, answer);
+    await vi.advanceTimersByTimeAsync(200);
+    assert.equal((await bodies).length, 6);
+    assert.equal(read > 0, isCounted);
+  }
+});
+
+test("finds out that others are open of which it doesn't know", async () => {
+  const network = new Network();
+  // Such as bodies that are on their way to a client.
+  network.open = 3;
+  const bodies = network.sendAll(7, () => megabytes(2));
+  await vi.advanceTimersByTimeAsync(3000);
+  for (const body of await bodies) await stream.cancel(body);
+  // The next time, it doesn't expect that.
+  network.open = 0;
+  let read = 0;
+  void network.sendAll(7, (i) => (i ? megabytes(2, () => (read += 1)) : later(500)));
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(read, 0);
+});
+
+test("leaves what the program has as it is, unless there is no other way", async () => {
+  const network = new Network();
+  let read = 0;
+  const held = await network.sendAll(7, () => megabytes(200, () => (read += 1)));
+  for (const body of await network.sendAll(9, () => megabytes(3))) await stream.cancel(body);
+  assert.equal(read, 0);
+
+  // Now they have to go on. The program can take one in the same moment.
+  await network.send(silence);
+  void network.sendAll(1, () => later(1000));
+  const body = stream.of(held[0]);
+  await vi.advanceTimersByTimeAsync(1000);
+  assert.equal(body?.locked, false);
+  assert.ok(read > 0);
+});
+
+test("reads no more ahead than it has to", async () => {
+  /**
+   * How many megabytes of a long body get read while others take their time.
+   * @param {number} silent how many others have a body of which nothing comes
+   * @param {number} slow how many come later, without a body
+   * @param {number} [ms] how much later, and the last one waits for another one of these
+   * @param {number} [size] what the server says about its size
+   */
+  const readAhead = async (silent, slow, ms = 200, size) => {
+    let read = 0;
+    let isOpen = true;
+    const answer = (/** @type {number} */ i) => {
+      if (i > silent) return later(ms);
+      if (i > 0) return silence;
+      const parts = megabytes(150, (n) => (read = n));
+      return {
+        next: () => parts.next(),
+        return() {
+          isOpen = false;
+          return parts.return();
+        },
+      };
+    };
+    const bodies = new Network().sendAll(1 + silent + slow, answer, { sizeOf: () => size });
+    await vi.advanceTimersByTimeAsync(2 * ms);
+    const [body] = await bodies;
+    const atOnce = read;
+    await vi.advanceTimersByTimeAsync(1000);
+    // The last piece can have been on its way.
+    assert.ok(read <= atOnce + 1);
+    // Nobody else holds on to the body, or all that the program reads would stay in memory.
+    await stream.cancel(body);
+    assert.equal(isOpen, false);
+    return read;
+  };
+  // Either all are there, or so few that Cloudflare lets others come in any case.
+  assert.deepEqual([await readAhead(7, 0), await readAhead(4, 3)], [0, 0]);
+  // At first it takes less, because it may be that nothing holds the others back.
+  for (const [ms, most] of [
+    [200, 32],
+    [1200, 96],
+  ])
+    for (const size of [undefined, 10]) {
+      const read = await readAhead(5, 3, ms, size);
+      assert.ok(read >= most && read < most + 4, `read ${read} MB in ${ms} ms`);
+    }
+});
+
+test("takes no more memory at once when there are many events", async () => {
+  let read = 0;
+  const answer = () => megabytes(40, () => (read += 1));
+  const answers = Array.from({ length: 4 }, () => new Network().sendAll(9, answer));
+  await vi.advanceTimersByTimeAsync(500);
+  // Some more were on their way. Each event for itself would take more than 40.
+  assert.ok(read >= 32 && read < 100, `read ${read} MB`);
+  const all = await inTime(Promise.all(answers));
+  assert.ok(all.flat().every((body) => typeof body === "object"));
+});
+
+test("waits only once before it takes more memory", async () => {
+  const network = new Network();
+  const held = await inTime(network.sendAll(9, () => megabytes(30)));
+  // Here no time passes.
+  held.push(...(await network.sendAll(9, () => megabytes(1))));
+  // When the program has used all of them, it is careful again.
+  for (const body of held) await stream.cancel(body);
+  let read = 0;
+  void network.sendAll(9, () => megabytes(90, () => (read += 1)));
+  await vi.advanceTimersByTimeAsync(500);
+  assert.ok(read >= 32 && read <= 48, `read ${read} MB`);
+});
+
+test("reads whole bodies ahead rather than the beginnings of all", async () => {
+  const bodies = await new Network().sendAll(9, () => megabytes(9));
+  for (const body of bodies) assert.equal((await textOf(body)).length, 9 * MEGABYTE.length);
+  // Only one of these fits.
+  await inTime(new Network().sendAll(9, () => megabytes(60)));
+
+  // When it knows how large they are, it reads the smallest, and only as many as others wait.
+  const sizes = [200, 60, 50, 9, 9, 9, 9, 9, 9, 9];
+  const read = sizes.map(() => 0);
+  const answer = (/** @type {number} */ i) => megabytes(sizes[i], (n) => (read[i] = n));
+  const sizeOf = (/** @type {number} */ i) => sizes[i] * MEGABYTE.length;
+  await inTime(new Network().sendAll(10, answer, { sizeOf }));
+  assert.deepEqual(read, [0, 0, 0, 9, 9, 0, 0, 0, 0, 0]);
+});
+
+test("reads on when a body hardly gives anything", async () => {
+  const bodies = new Network().sendAll(12, (i) =>
+    (async function* () {
+      yield* megabytes(2);
+      while (i < 7) {
+        await later(500);
+        yield "still there";
+      }
+    })(),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  assert.equal((await bodies).length, 12);
+});
+
+test("fails what doesn't come because the other bodies are too long", async () => {
+  const answers = Promise.all([
+    new Network().sendAll(10, () => megabytes(100)),
+    new Network().sendAll(10, () => silence),
+    // Whoever says how long to wait gets that.
+    new Network().sendAll(10, () => megabytes(100), { timeout: 40_000 }),
+    // Nobody holds the last one back. It is only slow.
+    new Network().sendAll(8, (i) => (i < 7 ? silence : later(40_000))),
+  ]);
+  const problems = answers.then((all) =>
+    all.map((bodies) => bodies.filter((it) => typeof it === "string")),
+  );
+  await vi.advanceTimersByTimeAsync(45_000);
+  const heldBack =
+    "nothing came for 30 seconds, probably because Cloudflare holds this response back while 8 others are open, " +
+    "whose bodies don't end or don't fit into 96 MB: read or cancel the bodies that you have, or send fewer requests " +
+    "at once";
+  const late = "The operation was aborted due to timeout";
+  assert.deepEqual(await problems, [[heldBack, heldBack], [heldBack, heldBack], [late, late], []]);
+});
+
+test("waits for what is only slow", async () => {
+  const slow = () => later(40_000);
+  const answers = [];
+  // What comes from other Workers has nothing to do with the eight.
+  let read = 0;
+  for (const isBinding of [true, false]) {
+    const [one, other] = [new Network(), new Network()];
+    await one.sendAll(8, () => megabytes(200, () => (read += 1)), { isBinding });
+    answers.push(other.sendAll(1, slow, { event: one.event, isBinding: !isBinding }));
+  }
+  // Only the WebSockets of some servers do.
+  const network = new Network();
+  for (let i = 0; i < 8; i++) await network.connect();
+  answers.push(network.sendAll(1, slow));
+  await vi.advanceTimersByTimeAsync(1000);
+  assert.equal(read, 0);
+  await vi.advanceTimersByTimeAsync(44_000);
+  assert.deepEqual(await Promise.all(answers), [[undefined], [undefined], [undefined]]);
+});
+
+test("leaves alone what doesn't hold a request back", async () => {
+  let read = 0;
+  const small = () => megabytes(5, () => (read += 1));
+  // These don't fit into the memory.
+  const large = () => megabytes(200, () => (read += 1));
+  const sizeOf = () => 200 * MEGABYTE.length;
+  const slow = () => later(900);
+
+  // What other Workers answer doesn't count, and the only body from the internet has nothing to do with it.
+  let { event } = new Network();
+  await new Network().sendAll(8, small, { event, isBinding: true });
+  await new Network().sendAll(1, small, { event });
+  void new Network().sendAll(1, slow, { event });
+  await vi.advanceTimersByTimeAsync(900);
+  assert.equal(read, 0);
+
+  // Here nine from the internet are open, because one server isn't on Cloudflare's network. The request goes to a Worker.
+  ({ event } = new Network());
+  await new Network().sendAll(8, large, { event, sizeOf });
+  await new Network().sendAll(1, small, { event });
+  void new Network().sendAll(1, slow, { event, isBinding: true });
+  await vi.advanceTimersByTimeAsync(900);
+  assert.equal(read, 0);
+
+  // Only bodies from the internet hold this one back, and those don't fit.
+  ({ event } = new Network());
+  await new Network().sendAll(3, small, { event, isBinding: true });
+  void new Network().sendAll(9, large, { event, sizeOf });
+  await vi.advanceTimersByTimeAsync(900);
+  assert.equal(read, 0);
+});
+
+test("makes room for a server behind a binding, too", async () => {
+  // Such as one that wants a certificate.
+  const network = new Network();
+  const bodies = await network.sendAll(5, () => megabytes(2), { isBinding: true });
+  bodies.push(...(await inTime(network.sendAll(5, () => megabytes(2)))));
+  bodies.push(...(await inTime(network.sendAll(5, () => megabytes(2), { isBinding: true }))));
+  for (const body of bodies) assert.equal((await textOf(body)).length, 2 * MEGABYTE.length);
+});
+
+test("reads ahead for a binding only when nothing else helps", async () => {
+  let read = 0;
+  // Most bindings let any number in, but this one leads to a server on the internet.
+  const answer = () => megabytes(2, () => (read += 1));
+  const bodies = new Network().sendAll(12, answer, { isBinding: true });
+  await vi.advanceTimersByTimeAsync(1000);
+  assert.equal(read, 0);
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.equal((await bodies).length, 12);
+});
+
+test("has room again for what the program is done with", async () => {
+  const network = new Network();
+  const held = await inTime(network.sendAll(9, () => megabytes(60)));
+  const late = assert.rejects(network.send(megabytes(1)), /nothing came for 30 seconds/);
+  await vi.advanceTimersByTimeAsync(31_000);
+  await late;
+  for (const body of held) await stream.cancel(body);
+  await inTime(network.sendAll(9, () => megabytes(60)));
+});
+
+test("forgets the bodies of an event that is over", async () => {
+  const object = new Network();
+  const event = object.newEvent();
+  await object.sendAll(8, () => silence, { event });
+  event.end();
+  // One can come at the last moment.
+  const fetcher = /** @type {any} */ (globalThis);
+  for (let i = 0; i < 8; i++) readAheadOf(event).add(event, fetcher, new Response("late"));
+  object.open = 0;
+  // Otherwise this would count as held back.
+  const slow = object.sendAll(1, () => later(40_000), { event: object.newEvent() });
+  await vi.advanceTimersByTimeAsync(40_000);
+  assert.deepEqual(await slow, [undefined]);
+  // A timer would keep the object from sleeping.
+  assert.equal(vi.getTimerCount(), 0);
+});

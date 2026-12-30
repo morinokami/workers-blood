@@ -53,6 +53,45 @@ fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fail
     }
 }
 
+/// Keeps all responses while it asks for more, which only come when there is room for them. Then it uses the bodies, each
+/// in one of the ways that there are, and answers with the last one.
+fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
+    // As if the other Worker were a server on the internet. Unlike a real one, it knows how many bodies are open.
+    let upstream = workers.Js.env("UPSTREAM")?
+    let fetch = upstream.get_ref("fetch")?.call_ref("bind", [.Ref(upstream)])?
+    workers.Js.global("globalThis")?.set("fetch", .Ref(fetch))?
+
+    let limit = std.time.seconds(5)
+    let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..20]
+    let held: Vec<workers.Response> = []
+    for result in workers.fetch_all(requests[0..3], timeout: .Some(limit)) { held.push(result.clone()?) }
+    for result in workers.fetch_all(requests[3..12], timeout: .Some(limit)) { held.push(result.clone()?) }
+    for request in requests[12..20] { held.push(workers.fetch(request.clone(), timeout: .Some(limit))?) }
+    for i in 0..19 {
+        let body = held[i].body.clone()
+        let text = match i % 5 {
+            0 => body.text()?
+            1 => {
+                let bytes: Vec<u8> = []
+                body.each_chunk { chunk => bytes.push_bytes(chunk) }?
+                std.text.from_utf8_lossy(bytes)
+            }
+            2 => {
+                let (one, other) = body.tee()?
+                NOTES.put_body("held", one)?
+                other.text()?
+            }
+            3 => workers.fetch(.post("https://upstream/same", body))?.body.text()?
+            _ => {
+                body.cancel()
+                continue
+            }
+        }
+        if text != std.text.repeat("$i ", 100_000) { fail workers.Error { message: "body $i has ${text.len()} bytes" } }
+    }
+    workers.Response { body: held[19].body.clone() }
+}
+
 fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match (req.method, req.path()) {
         (.Get, "/") => .text("Hello from Blood!\n")
@@ -116,6 +155,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
             assert req.url == ""
         }?
         (_, "/on") => send_on(req)?
+        (_, "/held") => hold_many()?
         (_, "/nobody") => {
             let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
             let answers = workers.service_binding("NOBODY").fetch_all(requests)
