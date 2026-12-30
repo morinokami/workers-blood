@@ -132,7 +132,7 @@ export default defineWranglerConfig({
 
 When Git changes one of these files, as `git checkout`, `git pull` and `git stash` do, start `cf dev` again, because it can miss later changes of that file.
 
-These don't belong in Git, so add them to `.gitignore`:
+These don't belong in Git, so add them to `.gitignore`. The lines with a `!` keep examples that name the variables without their values:
 
 ```
 node_modules/
@@ -140,7 +140,9 @@ build/
 .cloudflare/
 .wrangler/
 .dev.vars*
+!.dev.vars.example
 .env*
+!.env.example
 ```
 
 Now `npm run dev` runs the Worker, `npm run deploy` [puts it on Cloudflare](deploying.md), and `blood run` still runs the program that was there before. After a `git clone`, run
