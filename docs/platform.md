@@ -80,7 +80,7 @@ project has it, and don't work in a [temporary account](deploying.md#without-an-
 
 It arrives as an object, `{ message: 'no rates', fields: { attempt: 1, why: '…' } }`, so you can search the logs for `fields.attempt`. A message without fields arrives as text.
 
-The fields only borrow their text. Put text that has a `$` in it into a `let` first, and give that name to `.Str`.
+The fields only borrow their text. When you put a value into a text, as in `"order $id"`, give the text a name with `let` first, and give that name to `.Str`.
 
 What a program prints goes to the log too. When a handler fails, the log has the failure without your doing anything.
 
