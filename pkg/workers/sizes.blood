@@ -4,34 +4,115 @@ namespace workers
 // Object and the attachments of its WebSockets are counted in the format of V8, Cloudflare's engine for JavaScript:
 // https://github.com/v8/v8/blob/main/src/objects/value-serializer.cc. `sizes_tests.blood` has sizes that Cloudflare gave.
 
-/// How many bytes V8 writes for `value`.
+/// How many bytes V8 writes for `value`, once it has seen others like it. For the first one, it can be less.
 priv fn size_in_v8(value: std.json.Value) -> u64 {
+    let shapes: Shapes = .{}
+    shapes.learn(value)
     // The version of the format comes first.
     let size: u64 = 2
-    add_in_v8(mut size, value)
+    add_in_v8(mut size, value, mut shapes)
     size
 }
 
-priv fn add_in_v8(mut size: u64, value: std.json.Value) {
+priv fn add_in_v8(mut size: u64, value: std.json.Value, mut shapes: Shapes) {
     match value {
         .Null | .Bool { .. } => size += 1
         .Number { value: number } => size += number_in_v8(number.text)
         .Str { value: text } => add_text_in_v8(mut size, text)
         .List { items } => {
             size += 1 + varint_len(items.len())
-            for i in 0..items.len() { add_in_v8(mut size, items.get(i)) }
+            let kind = Kind.Small
+            for i in 0..items.len() { kind = kind.with(items.get(i)) }
+            for i in 0..items.len() {
+                if kind == .Wide { size += 9 } else { add_in_v8(mut size, items.get(i), mut shapes) }
+            }
             size += 2 + varint_len(items.len())
         }
         .Object { keys, values } => {
             size += 1
-            for i in 0..keys.len() {
+            let fields = shapes.fields(keys.view_of())
+            // JavaScript has the places in a list first, in their order.
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            order.sort_by_key { i => index_of(keys.get(i)) }
+            for i in order {
                 let key = keys.get(i)
                 if is_index(key) { size += number_in_v8(key) } else { add_text_in_v8(mut size, key) }
-                add_in_v8(mut size, values.get(i))
+                let kind = shapes.kinds[fields[i]]
+                if kind == .Wide { size += 9 } else { add_in_v8(mut size, values.get(i), mut shapes) }
             }
             size += 1 + varint_len(keys.len())
         }
     }
+}
+
+/// How V8 keeps the values of a list, or those that a field has in all objects of the same shape.
+@derive(Copy, Eq)
+priv enum Kind {
+    /// All are small integers. Each takes up as much as it needs.
+    Small
+    /// All are numbers, and some of them aren't small integers. Each takes up nine bytes.
+    Wide
+    /// There is something else too. Each takes up what it would alone.
+    Mixed
+}
+
+/// The kind when `value` is there too.
+priv fn Kind.with(k: Kind, value: std.json.Value) -> Kind {
+    let .Number { value: number } = value else { return .Mixed }
+    // JavaScript has a long integer as a `BigInt`, which is no number.
+    if k == .Mixed || is_long_integer(number.text) { return .Mixed }
+    if k == .Wide || number_in_v8(number.text) == 9 { .Wide } else { .Small }
+}
+
+/// The shapes of all objects that are there. V8 remembers those that it has seen, also in other values. So a field with
+/// `0.5` in one object has nine bytes for a `1` in the next.
+priv struct Shapes {
+    /// Of each field. The first is for those that aren't part of a shape.
+    kinds: Vec<Kind> = [.Mixed]
+    /// The place of a field in `kinds`, by that of the one before it in the object, and its name.
+    places: Map<(u64, str), u64> = Map.new()
+}
+
+priv fn Shapes.learn(mut s: Shapes, value: std.json.Value) {
+    match value {
+        .List { items } => for i in 0..items.len() { s.learn(items.get(i)) }
+        .Object { keys, values } => {
+            let fields = s.fields(keys.view_of())
+            for i in 0..keys.len() {
+                s.kinds[fields[i]] = s.kinds[fields[i]].with(values.get(i))
+                s.learn(values.get(i))
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The places of an object's fields in `kinds`. Two objects share a field when both have as many fields in all, and the
+/// same ones before it.
+priv fn Shapes.fields(mut s: Shapes, keys: [str]) -> Vec<u64> {
+    let count = 0u64
+    for key in keys { if !is_index(key) { count += 1 } }
+    let last = s.field_after(0, "$count")
+    let fields: Vec<u64> = []
+    for key in keys {
+        // V8 has no shape for an object with more fields.
+        if is_index(key) || count > 252 {
+            fields.push(0)
+        } else {
+            last = s.field_after(last, key)
+            fields.push(last)
+        }
+    }
+    fields
+}
+
+priv fn Shapes.field_after(mut s: Shapes, place: u64, name: str) -> u64 {
+    let key = (place, name.clone())
+    if s.places.lookup(key) is .Some(found) { return found }
+    let new = s.kinds.len()
+    s.kinds.push(.Small)
+    s.places.insert(key, new)
+    new
 }
 
 /// A character takes one byte, but two as soon as one in the text is past U+00FF.
@@ -60,11 +141,16 @@ priv fn number_in_v8(text: str) -> u64 {
     1 + varint_len(if n < 0.0 { (-n).to_u64() * 2 - 1 } else { n.to_u64() * 2 })
 }
 
-/// Whether JavaScript takes the name of a field for a place in a list, which V8 writes as a number.
-priv fn is_index(name: str) -> bool {
-    let n = std.text.parse_u64(name) ?? return false
-    n < 4_294_967_295 && "$n" == name
+/// The place in a list that JavaScript takes the name of a field for, and that V8 writes as a number. Any other name has
+/// the first number that is too large for one.
+priv fn index_of(name: str) -> u64 {
+    let n = std.text.parse_u64(name) ?? return NO_INDEX
+    if n < NO_INDEX && "$n" == name { n } else { NO_INDEX }
 }
+
+priv const NO_INDEX: u64 = 4_294_967_295
+
+priv fn is_index(name: str) -> bool { index_of(name) < NO_INDEX }
 
 /// How many bytes `n` has with seven of its bits in each.
 priv fn varint_len(n: u64) -> u64 {

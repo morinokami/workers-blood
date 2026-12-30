@@ -409,7 +409,7 @@ test("explains limits, and an attachment that isn't as expected", async () => {
   assert.equal(await client.ask("limits-in-memory"), limits);
   assert.deepEqual(
     JSON.parse(limits).map((/** @type {string} */ answer) => answer === "fits"),
-    [true, false, true, false, false, false, false, false, false],
+    [true, false, true, false, false, false, false, false, false, false],
   );
   client.socket.send("attach text");
   assert.match(await client.ask("try who"), /^BadJson: the attachment isn't the expected JSON/);

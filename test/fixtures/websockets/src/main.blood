@@ -88,6 +88,7 @@ fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fa
         "[1073741823,1073741824,-1073741824,-1073741825,9007199254740993]"
         "[\"é\",\"語\",\"x🩸\",\"語\"]"
         "{\"a\":{\"7\":1,\"007\":[],\"語\":{}},\"4294967295\":\"\"}"
+        "[[0.5,1.0,2.0],[0.5,1.0,null],[{\"x\":0.5},{\"x\":1},{\"x\":2.0,\"y\":1}]]"
     ] {
         let text = "[\"${"x".repeat(16_384)}\",$json]"
         let value: std.json.Value = workers.WebSocket.Message.json(.Text(text))?

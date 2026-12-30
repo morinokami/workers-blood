@@ -1,7 +1,7 @@
 namespace workers
 
 test "counts a value as V8 writes it" {
-    // The sizes that Cloudflare named when it refused attachments with these values (December 2026).
+    // The sizes that Cloudflare named when it refused attachments with these values (December 2026), the second time.
     let sizes: Vec<(str, u64)> = [
         ("null", 3), ("true", 3), ("0", 4), ("63", 4), ("64", 5), ("-64", 4), ("-65", 5), ("1.0", 4), ("0.5", 11)
         ("-0.0", 11), ("1e400", 11), ("1073741823", 8), ("1073741824", 11), ("-1073741824", 8), ("-1073741825", 11)
@@ -12,6 +12,28 @@ test "counts a value as V8 writes it" {
         (r#"{"4294967294":1,"4294967295":1}"#, 30), (r#"{"a":{"b":[null,{"c":"語"}]}}"#, 31)
         // JavaScript has this one as a `BigInt`.
         ("9007199254740993", 12)
+        // One of the numbers in a list decides about all of them.
+        ("[1.0,2.0]", 11), ("[0.5,1]", 25), ("[1,-0.0]", 25), ("[1,1073741824]", 25), ("[[0.5,1],[1,2]]", 39)
+        ("[0.5${",1.0".repeat(1999)}]", 18_009), ("[0.5,\"a\",1]", 21), ("[0.5,null,1]", 19)
+        ("[0.5,1,9007199254740993]", 28)
+        // So does one in a field.
+        (r#"[{"s1":1},{"s1":0.5}]"#, 39), (r#"[{"s2":1},{"s2":0.5},{"s2":2}]"#, 55), (r#"[{"s3":0.5},{"s3":1,"t3":1}]"#, 38)
+        (r#"[{"s4":1,"t4":1},{"s4":1,"t4":0.5}]"#, 51), (r#"[{"s5":0.5},{"s5":null},{"s5":1}]"#, 40)
+        (r#"[{"s6":1},{"s6":"a"},{"s6":0.5}]"#, 42), (r#"[{"s7":0.5,"7":1},{"7":1,"s7":1}]"#, 47)
+        (r#"[{"s8":1},{"s8":9007199254740993}]"#, 33), (r#"[{"s9":0.5},{"s9":9007199254740993},{"s9":1}]"#, 49)
+        (r#"{"u1":0.5,"v1":{"u1":1}}"#, 31), (r#"[{"u3":[0.5]},{"u3":1},{"u3":0.5}]"#, 53), (r#"[{"u4":-0.0},{"u4":1}]"#, 39)
+        (r#"[{"a1":0.5,"b1":1},{"a1":1,"c1":1}]"#, 51), (r#"[{"a2":1,"b2":0.5},{"b2":1,"a2":1}]"#, 44)
+        (r#"[{"a3":0.5,"7":1},{"a3":1}]"#, 43), (r#"[{"a4":0.5,"7":1,"b4":1},{"a4":1,"b4":1}]"#, 55)
+        (r#"[{"a5":{"x5":0.5}},{"b5":{"x5":1}}]"#, 53), (r#"[{"a6":[0.5,1]},{"a6":[1,1]}]"#, 53)
+        (r#"[{"a7":1,"b7":1},{"a7":1,"b7":1e3},{"a7":0.5,"b7":1}]"#, 74)
+        (r#"{"list":[{"a8":1.5,"b8":"x","c8":2},{"a8":2,"b8":"y","c8":2.5},{"a8":3,"b8":"z","c8":3}]}"#, 124)
+        (twice(20), 407), (twice(130), 2929), (twice(260), 6042), (twice(1000), 25_802)
     ]
     for (json, size) in sizes { assert (json.clone(), size_in_v8(std.json.decode(json)?)) == (json.clone(), size) }
+}
+
+/// Two objects with `count` fields, of which only the very first has a fraction.
+priv fn twice(count: u64) -> str {
+    let rest = std.text.join([",\"w${count}_$i\":1" for i in 1..count], "")
+    "[{\"w${count}_0\":0.5$rest},{\"w${count}_0\":1$rest}]"
 }
