@@ -208,7 +208,7 @@ pub fn main() {
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `env.SIGNUPS.create({ id, params })`                                         | `SIGNUPS.create(order, id: .Some(id))?`                                                  |
 | `event.payload`, `event.instanceId`                                          | `run.params<Order>()?`, `run.id`                                                         |
-| `await step.do("charge", { retries: { limit: 3 }, timeout: "1 minute" }, …)` | `run.do("charge", retries: 3, timeout: std.time.seconds(60)) { try charge(order) }?`     |
+| `await step.do("charge", { timeout: "1 minute" }, …)`                        | `run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?`                 |
 | `await step.do("charge", { retries: { limit: 3, delay: "10 seconds" } }, …)` | `run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?` |
 | `await step.do("thank", …)`, which returns nothing                           | `run.command("thank") { try thank(receipt) }?`                                           |
 | `await step.sleep("a minute", "1 minute")`                                   | `run.sleep("a minute", std.time.seconds(60))?`                                           |

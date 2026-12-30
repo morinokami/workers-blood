@@ -283,7 +283,7 @@ fn start(order: Order, move id: str) needs { workers.Live } fails { workers.Erro
 
 fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let order = run.params<Order>()?
-    let receipt = run.do("charge", retries: 3, timeout: std.time.seconds(60)) { try charge(order) }?
+    let receipt = run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?
     let _ = run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?
     run.command("thank") { try thank(receipt) }?
     run.sleep("a minute", std.time.seconds(60))?
