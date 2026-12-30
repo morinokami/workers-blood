@@ -51,9 +51,9 @@ fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails 
 }
 ```
 
-Such a [suppression](https://developers.cloudflare.com/email-service/concepts/suppressions/) can end after a day, or never. A domain has the setting
-[Drop suppressed recipients](https://developers.cloudflare.com/email-service/configuration/domains/#drop-suppressed-recipients), which is off at first. When you turn it on,
-Cloudflare leaves these readers out instead of failing, and `lost` stays empty.
+Such a [suppression](https://developers.cloudflare.com/email-service/concepts/suppressions/) lasts for 24 hours, for seven days, or without an end, depending on the reason.
+A domain has the setting [Drop suppressed recipients](https://developers.cloudflare.com/email-service/configuration/domains/#drop-suppressed-recipients), which is off at
+first. When you turn it on, Cloudflare leaves these readers out instead of failing, and `lost` stays empty.
 
 ## Receiving mail
 
