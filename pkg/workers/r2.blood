@@ -146,8 +146,8 @@ pub fn R2.Bucket.get(bucket: R2.Bucket, key: str, options: R2.GetOptions = .{}) 
 ///     FILES.put("copy.png", logo.body, logo.metadata)?
 ///
 /// A body that JavaScript holds, such as the one of a request, goes straight to R2, which has to know its length
-/// beforehand. A request that doesn't say how long it is fails with status 411. `put_if` replaces an object only when
-/// something is true of it, such as that nobody has changed it since.
+/// beforehand. A request that doesn't say how long it is can fail with status 411. `put_if` replaces an object only
+/// when something is true of it, such as that nobody has changed it since.
 pub fn R2.Bucket.put(
     bucket: R2.Bucket, key: str, value: Body, metadata: R2.Metadata = .{},
 ) -> R2.Object needs { R2 } fails { Error } {
