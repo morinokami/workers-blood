@@ -8,6 +8,10 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
     // The first of its two changes doesn't stay.
     assert (try transfer("ada", "bob", 8)) == .Err(.Constraint)
     assert money()? == "ada7 bob3"
+    // Nor does one that has no counterpart.
+    assert (try transfer("ada", "eve", 1)) == .Err(.NotFound)
+    assert (try transfer("eve", "bob", 1)) == .Err(.NotFound)
+    assert money()? == "ada7 bob3"
 
     // Savepoints: one that is kept, one that isn't, and the transaction goes on after both.
     sql.tx_write(|mut tx: sql.Tx| -> () {

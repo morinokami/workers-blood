@@ -113,13 +113,13 @@ Batches work as they do in D1. An object has transactions as well, in which the 
 ```blood
 fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
     sql.tx(|mut tx: sql.Tx| -> () {
-        let _ = tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")?
-        let _ = tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")?
+        if tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")? == 0 { fail .NotFound }
+        if tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")? == 0 { fail .NotFound }
     })?
 }
 ```
 
-- When the closure fails, as it does here when there isn't enough money, nothing of the transaction stays. The same goes for a trap.
+- When the closure fails, as it does here without one of the accounts or without enough money, nothing of the transaction stays. The same goes for a trap.
 - The object takes no other event until the transaction is over. When that takes 30 seconds, everything is undone, and the handler fails. So don't wait for other servers
   inside.
 - To call a function that `needs { sql.Db }` inside, put `provide { sql.InTx(tx.id()) } { … }` around the call. A `sql.tx` in that function can then fail and be undone
