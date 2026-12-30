@@ -1,0 +1,86 @@
+name: Newest Blood
+
+# Every version of Blood may change the language. When there is a newer one than ours, this tries the library with it.
+# If that fails, GitHub tells whoever was the last to change the line with `cron`.
+
+on:
+  schedule:
+    # 6:17 in the morning in Japan
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to try, if it isn't the newest
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  find:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ours: ${{ steps.find.outputs.ours }}
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.version }}
+        run: |
+          ours=$(grep -oP 'toolchain: "\K[^"]+' workspace.blood)
+          version=${ASKED:-$(gh release view --repo anomalyco/blood --json tagName --jq '.tagName[1:]')}
+          if [ -z "$ASKED" ] && [ "$version" = "$ours" ]; then
+            echo "There is nothing newer than Blood $ours." >> "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+          printf 'ours=%s\nversion=%s\n' "$ours" "$version" >> "$GITHUB_OUTPUT"
+          echo "Trying Blood $version in place of $ours. The UPGRADE.md of" \
+            "[its release](https://github.com/anomalyco/blood/releases/tag/v$version) says what has changed." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  try:
+    needs: find
+    if: needs.find.outputs.version
+    name: Blood ${{ needs.find.outputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This also installs pnpm and the dependencies.
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
+        with:
+          node-version: 24
+          cache: true
+      - name: Name this version wherever ours is
+        env:
+          OURS: ${{ needs.find.outputs.ours }}
+          VERSION: ${{ needs.find.outputs.version }}
+        run: |
+          git grep -lF "$OURS" -- README.md docs .github '*workspace.blood' |
+            xargs perl -pi -e "s/\Q$OURS\E/$VERSION/g"
+      # This installs the version that workspace.blood names.
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - name: Start Postgres for the example that needs it
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "CREATE ROLE app LOGIN SUPERUSER PASSWORD 'secret'"
+          echo "DATABASE_URL=postgres://app:secret@127.0.0.1:5432/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Take the packages that come with this version
+        run: |
+          blood pkg update
+          # This one is a project of its own, and has the library where npm puts it.
+          cd test/fixtures/project
+          mkdir -p node_modules/workers-blood
+          cp -R ../../../pkg node_modules/workers-blood
+          blood pkg update
+          rm -r node_modules
+      - run: vp run check
+      - run: vp run test

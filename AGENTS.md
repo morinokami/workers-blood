@@ -10,6 +10,8 @@
 - One test of it: `vp test test/workerd/kv.test.js -t integer`
 - All tests in JavaScript: `vp test`. That takes several minutes, so begin with the files that your change can reach
 - After a change in the docs, or to something that is public: `vp test test/docs.test.js test/compat.test.js`
+- Move to another version of Blood: `.github/workflows/newest-blood.yml` has the commands. It tries the newest version with them every day. The `UPGRADE.md` of
+  [Blood's release](https://github.com/anomalyco/blood/releases) says what has changed
 - Blood is new, so look things up: `blood guide language`, `blood guide naming`, `blood map --sig 'std.Vec.*'`, `blood show --docs std.Vec.get`
 
 # Conventions
