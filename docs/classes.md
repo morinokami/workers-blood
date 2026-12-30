@@ -50,8 +50,17 @@ something, and `on_command` one that doesn't:
 workers.on_call("add") { call => try { add(call.arg(0)?, call.arg(1)?) } }
 ```
 
-Arguments and results are whatever has a JSON form. Reading an argument can fail too, when the caller sent something else, so the braces put it into the `try` as well. A
-method that fails with an error type of your own says what becomes of a wrong argument there:
+Arguments and results are whatever has a JSON form. Reading an argument can fail too, when the caller sent something else, so the braces put it into the `try` as well. That
+failure is a `workers.Error`. When the method fails with [an error type of your own](requests.md#failing), this type needs a place for it:
+
+```blood
+@derive(Show)
+enum ShopError { SoldOut, Worker(workers.Error) }
+
+impl workers.Status for ShopError {
+    fn status(e: Self) -> u16 { if e is .Worker(e) { e.status } else { 409 } }
+}
+```
 
 ```blood
 workers.on_call("reserve") { call => try { reserve(call.arg(0) catch { e => fail ShopError.Worker(e) })? } }
