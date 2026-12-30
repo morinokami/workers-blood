@@ -16,7 +16,7 @@ fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
 workers.on_scheduled { event => try tick(event) }
 ```
 
-With several schedules, `event.cron` says which one it is. `cf dev` runs none of them by itself. This runs the one for every hour:
+The hours of a schedule are in UTC. With several schedules, `event.cron` says which one it is. `cf dev` runs none of them by itself. This runs the one for every hour:
 
 ```bash
 curl 'http://localhost:8787/cdn-cgi/local/scheduled?cron=0+*+*+*+*'
