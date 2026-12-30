@@ -1,13 +1,15 @@
 # Commands
 
-- Set up a clone: `pnpm install && pnpm check`. The second command also downloads Blood's packages, and `blood map --sig 'workers.*'` and `test/compat.test.js` fail without them
-- Check all types, and the style of everything but Blood: `pnpm check`. Run it after every change, because `blood test` only compiles what the tests reach. The first time takes a minute, and later ones seconds
-- Correct the style: `pnpm vp check --fix`. `vp` is the command of [Vite+](https://viteplus.dev/guide/), and `vite.config.ts` its configuration
+- Set up a clone: `vp install && vp run check`. The second command also downloads Blood's packages, and `blood map --sig 'workers.*'` and `test/compat.test.js` fail without them
+- Check all types, and the style of everything but Blood: `vp run check`. Run it after every change, because `blood test` only compiles what the tests reach. The first time takes a minute, and later ones seconds
+- Correct the style: `vp check --fix`. `vp` is the command of [Vite+](https://viteplus.dev/guide/), and `vite.config.ts` its configuration
+- `vp check` and `vp test` leave out Blood. `vp run check` and `vp run test` are the scripts in `package.json`, and include it
+- Without a global `vp`: `pnpm install`, and then `pnpm exec vp` in place of `vp`
 - Tests in Blood: `blood test`, or some of them: `blood test pkg/workers -k form`
-- One test file in JavaScript: `pnpm vp test test/workerd/kv.test.js`
-- One test of it: `pnpm vp test test/workerd/kv.test.js -t integer`
-- All tests in JavaScript: `pnpm test:js`. That takes several minutes, so begin with the files that your change can reach
-- After a change in the docs, or to something that is public: `pnpm vp test test/docs.test.js test/compat.test.js`
+- One test file in JavaScript: `vp test test/workerd/kv.test.js`
+- One test of it: `vp test test/workerd/kv.test.js -t integer`
+- All tests in JavaScript: `vp test`. That takes several minutes, so begin with the files that your change can reach
+- After a change in the docs, or to something that is public: `vp test test/docs.test.js test/compat.test.js`
 - Blood is new, so look things up: `blood guide language`, `blood guide naming`, `blood map --sig 'std.Vec.*'`, `blood show --docs std.Vec.get`
 
 # Conventions
@@ -20,7 +22,7 @@
   service take the whole struct
 - A service has a layer that calls JavaScript and one that works in memory for tests. "Adding a binding" in `docs/how-it-works.md` has the steps, also for one more function
 - Code in `README.md` and `docs/` is a copy of code in `examples/`, `templates/` or `test/fixtures/`, where it compiles and runs. Change both
-- This repository uses pnpm. What is for users says `npm` and `npx`, because those come with Node.js: the examples, the template, and the docs other than "Development" in
+- This repository uses Vite+ with pnpm. What is for users says `npm` and `npx`, because those come with Node.js: the examples, the template, and the docs other than "Development" in
   `README.md` and `docs/how-it-works.md`
 - An error message begins in lower case, has no period at the end, and says what to do about it
 - The JavaScript in `src/` has no dependencies, and the packages in `pkg/` only have some that come with Blood. Keep it that way
@@ -39,7 +41,7 @@
 
 # Gotchas
 
-- `templates/default` and `test/fixtures/{existing,monorepo,project,same-package}` are projects of their own. Neither `pnpm check` nor `blood test` sees their Blood code, but
+- `templates/default` and `test/fixtures/{existing,monorepo,project,same-package}` are projects of their own. Neither `vp run check` nor `blood test` sees their Blood code, but
   `test/cli/project.test.js` does. That takes three minutes. For a change in the template, `-t "own tests|in workerd"` is enough
 - `templates/default/AGENTS.md` is for the projects that `workers-blood init` makes, and not for this repository
 - In `pkg/`, write `pub` or `priv` in front of every function and type: what has neither is public. The operations of services and layers do without. In a service,

@@ -32,7 +32,7 @@
   },
   "scripts": {
     "check": "vp check && blood check",
-    "test": "pnpm test:blood && pnpm test:js",
+    "test": "vp run test:blood && vp run test:js",
     "test:blood": "blood test",
     "test:js": "vp test"
   },

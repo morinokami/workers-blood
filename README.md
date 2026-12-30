@@ -151,18 +151,20 @@ cd examples/kv && npm install && npm run dev
 
 ## Development
 
-The repository uses [pnpm](https://pnpm.io/installation):
+The repository uses [Vite+](https://viteplus.dev/guide/), whose command `vp` also brings the right version of pnpm:
 
 ```bash
-pnpm install
+vp install
 ```
 
 ```bash
-pnpm check && pnpm test
+vp run check && vp run test
 ```
 
-`pnpm check` checks the types of the Blood and the JavaScript code, and the style of everything but Blood. `pnpm vp check --fix` corrects the style. `pnpm test` runs the
+`vp run check` checks the types of the Blood and the JavaScript code, and the style of everything but Blood. `vp check --fix` corrects the style. `vp run test` runs the
 Blood tests natively, and the others in workerd. [How it works](docs/how-it-works.md) explains the parts.
+
+Without a global `vp`, run `pnpm install`, and then `pnpm exec vp` in place of `vp`.
 
 ## License
 

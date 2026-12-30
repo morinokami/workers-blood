@@ -112,12 +112,12 @@ things out, so begin by trying in workerd what the functions do with odd input. 
 - add the JavaScript functions to `src/runtime/host.js`, and test in `test/runtime` what they decide by themselves
 - test the memory layer in `pkg/workers/<name>_tests.blood`
 - test the real thing in `test/workerd`, with a Worker in `test/fixtures` or `examples`. A new one goes into the `members` of
-  `workspace.blood` too: without that, it doesn't build, and `pnpm check` doesn't see it. KV and R2 have a `contract.blood`
+  `workspace.blood` too: without that, it doesn't build, and `vp run check` doesn't see it. KV and R2 have a `contract.blood`
   in theirs: it says what a binding does, and runs both in memory and in workerd
 - write a page in `docs`, and put the calls next to those of JavaScript in `docs/from-javascript.md`. The code on both comes
   from `test/fixtures/docs`, where it compiles
 - use all of it in `test/fixtures/compat`, with its options and without them. That tells when a later change would break the
-  programs of others. `pnpm vp test test/compat.test.js` names the functions, types, services and layers that are still missing
+  programs of others. `vp test test/compat.test.js` names the functions, types, services and layers that are still missing
   there. It doesn't look for fields, variants or operations
 
 One more function for a binding goes to the same places. Give its operation a body in the service, so that layers in the
