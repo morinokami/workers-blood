@@ -177,8 +177,8 @@ the only way to find out, and an object can't sleep as long as a handler goes on
 A body that comes from somewhere else, such as a file in R2 or the response of another server, needs none of this. Put it in the response, and it
 goes to the client without passing through your program: `workers.Response { body: upstream.body, ..upstream }`.
 
-When a response has the header `content-encoding: gzip`, the runtime compresses the body on its way out, so give it the plain text or bytes. What is compressed already
-belongs in [R2](r2.md): its files go out as they are.
+When a response has the header `content-encoding: gzip`, the runtime compresses the body on its way out, so give it the plain text or bytes. A body that is compressed already
+would be compressed twice. Keep such a file in [R2](r2.md#good-to-know), with its `content_encoding`, and `respond` sends it as it is.
 
 ## Going on after the answer
 
