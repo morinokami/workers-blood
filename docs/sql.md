@@ -190,8 +190,9 @@ Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Ran
 
 Then run `blood pkg lock` again. The first test takes about a minute to compile, and the next ones a few seconds.
 
-It differs from the databases on Cloudflare in a few ways. It has no limits, an `f64` takes 21.0, and `sql.tx` works even if your real database is a D1. A batch that fails
-keeps what its first statements did. Where that matters, test in the [real runtime](testing.md#in-the-real-runtime).
+It differs from the databases on Cloudflare in a few ways. It has no limits, an `f64` takes 21.0, and `sql.tx` works even if your real database is a D1. It takes parameters
+with names such as `:id`, which [the others refuse](#good-to-know). A batch that fails keeps what its first statements did. Where that matters, test in the
+[real runtime](testing.md#in-the-real-runtime).
 
 ## Good to know
 
