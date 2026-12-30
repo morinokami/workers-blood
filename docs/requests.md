@@ -40,8 +40,9 @@ its own below other code, write `return .html(…)`, because Blood takes a line 
 For more than a few paths, and for paths with an ID in them, there is a [router](routing.md). Its `get` also answers HEAD requests, which the `match` above doesn't.
 The same page is about cookies.
 
-`req.path()` is a view: it shows a part of the request instead of copying it. Pass it on as it is. To keep it, in a struct for example, write `req.path().to_owned()`. A
-function of yours that takes a `str` and keeps it copies it with `"$id"`. After `id.clone()`, Blood would refuse a caller that passes a view.
+`req.path()` is a view: it shows a part of the request instead of copying it. Pass it on as it is. To keep it, in a struct for example, write `req.path().to_owned()`. When a
+function of yours takes a `str` called `id` and keeps it, it should keep `"$id"`, which is a copy, and not `id.clone()`. The clone of a view is still a view, so Blood would
+refuse to call the function with `req.path()`.
 
 ## Failing
 
