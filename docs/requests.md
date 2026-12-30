@@ -133,15 +133,19 @@ fn from_server(req: workers.Request, secret: str) -> workers.Response needs { wo
 
 ```blood
 /// Answers with a file of another server, and keeps a copy of it.
-fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.R2, workers.Streams } fails { workers.Error } {
+fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.Kv, workers.Streams } fails { workers.Error } {
     let file = workers.fetch(.get("https://files.example.com/$path"))?
     if !file.is_ok() { return file }
     let (one, other) = file.body.tee()?
     let answer = workers.send(workers.Response { body: one, ..file })?
-    FILES.put(path, other)?
+    COPIES.put_body(path, other)?
     answer
 }
 ```
+
+`COPIES` is a namespace of [Workers KV](kv.md), which takes up to 25 MiB. [R2](r2.md#good-to-know) takes larger files, but only when their length is known beforehand. It
+isn't when the other server compresses a file, or sends it without a `content-length`. Then there is no copy, and only the log says so, because the client has its answer
+already.
 
 ## Streaming
 

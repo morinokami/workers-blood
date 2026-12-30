@@ -3,7 +3,7 @@ namespace docs_fixture.requests
 
 const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 const VISITS: workers.Kv.Namespace = workers.kv("VISITS")
-const FILES: workers.R2.Bucket = workers.r2("FILES")
+const COPIES: workers.Kv.Namespace = workers.kv("COPIES")
 
 @derive(std.Json)
 struct Note { title: str }
@@ -98,13 +98,31 @@ test "a note has to have the right signature" {
 }
 
 /// Answers with a file of another server, and keeps a copy of it.
-fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.R2, workers.Streams } fails { workers.Error } {
+fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.Kv, workers.Streams } fails { workers.Error } {
     let file = workers.fetch(.get("https://files.example.com/$path"))?
     if !file.is_ok() { return file }
     let (one, other) = file.body.tee()?
     let answer = workers.send(workers.Response { body: one, ..file })?
-    FILES.put(path, other)?
+    COPIES.put_body(path, other)?
     answer
+}
+
+/// Has one file.
+layer FileServer: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        if request.path() == "/tea.txt" { .text("green") } else { .text("no such file", status: 404) }
+    }
+}
+
+test "a file of another server is passed on and kept" {
+    provide { workers.Memory } {
+        provide { FileServer } {
+            assert mirror("tea.txt")?.status == 200
+            assert mirror("milk.txt")?.status == 404
+        }
+        assert COPIES.get("tea.txt")? == .Some("green")
+        assert COPIES.get("milk.txt")? is .None
+    }
 }
 
 /// The file that a form has in its field `photo`.
