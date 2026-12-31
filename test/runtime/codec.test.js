@@ -141,6 +141,24 @@ test("grows for what is large", () => {
   assert.deepEqual(decode(encode([text, bytes, 1, text]).hex), [[text, bytes, 1, text]]);
 });
 
+test("has room for the little that follows something large", () => {
+  for (const large of [new Uint8Array(300_000), "血".repeat(100_000)]) {
+    const writer = new Writer(() => 0);
+    // KV takes no metadata that is longer.
+    writer.value([large, "x".repeat(1024)]);
+    // It would have twice the size if it had to grow again.
+    assert.ok(writer.finish().buffer.byteLength < 310_000);
+  }
+});
+
+test("has no room behind each value of a long list", () => {
+  const writer = new Writer(() => 0);
+  writer.value(Array.from({ length: 64 }, () => new Uint8Array(4096)));
+  const { length, buffer } = writer.finish();
+  // From the size of the first value, doubling it leads to the size of them all. With room, it would miss that.
+  assert.ok(buffer.byteLength < 1.1 * length);
+});
+
 test("refuses what has no form in Blood", () => {
   assert.throws(() => encode(2n ** 63n), /9223372036854775808 does not fit in 64 bits/);
   assert.throws(() => encode([Symbol("x")]), /a symbol cannot be passed to Blood/);

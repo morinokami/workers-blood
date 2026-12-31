@@ -36,6 +36,15 @@ export const TAG_BODY = 15;
 /** How deeply lists and objects may nest on their way to Blood, whose stack is small. */
 export const MAX_DEPTH = 64;
 
+/**
+ * How much room there is behind something large. Something small often follows, and would have all of it copied again, to
+ * a buffer of twice the size. This is enough for the metadata of a value in KV: up to 1024 bytes, for which `Writer`
+ * reserves three times as many.
+ */
+const ROOM = 4096;
+/** What is large enough for that. In a long list, the buffer doubles again and again, and the room along with it. */
+const LARGE = 32 * 1024;
+
 const encoder = new TextEncoder();
 // Text that starts with U+FEFF keeps it.
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -198,7 +207,8 @@ export class Writer {
   #reserve(extra) {
     const want = this.#at + extra;
     if (want <= this.#bytes.length) return;
-    const grown = new Uint8Array(Math.max(want, this.#bytes.length * 2));
+    const room = extra < LARGE ? 0 : ROOM;
+    const grown = new Uint8Array(Math.max(want + room, this.#bytes.length * 2));
     grown.set(this.#bytes.subarray(0, this.#at));
     this.#bytes = grown;
     this.#view = new DataView(grown.buffer);
