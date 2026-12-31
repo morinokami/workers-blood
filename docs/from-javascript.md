@@ -233,6 +233,7 @@ pub fn main() {
 | In JavaScript                                           | In Blood                                                                      |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `console.log("an order", { id })`, `console.error`      | `std.Log.info("an order", [.Str("id", id)])`, `std.Log.error("no order", [])` |
+| `tracing.enterSpan("refresh", async (span) => { … })`   | `std.Log.with_span("refresh", [.Str("day", day)]) { … }?`                     |
 | `JSON.stringify(order)`, `JSON.parse(text)`             | `std.json.encode(order)`, `std.json.decode<Order>(text)?`                     |
 | `Date.now()`, `new Date().toISOString()`                | `std.sys.Clock.wall()`, `std.time.format_rfc3339(…)`                          |
 | `await scheduler.wait(1000)`, `setTimeout`              | `std.time.sleep(std.time.seconds(1))`                                         |

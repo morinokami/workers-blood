@@ -1,0 +1,76 @@
+/// A Worker that adds spans to Cloudflare's traces, for `test/workerd/spans.test.js`.
+namespace spans_fixture
+
+const STOCK: workers.Kv.Namespace = workers.kv("STOCK")
+
+/// Has spans inside each other, and calls KV in each of them and after them.
+fn order(tea: str) -> str needs { workers.Kv, std.Log } fails { workers.Error } {
+    let left = std.Log.with_span("order", [.Str("tea", tea), .Int("cups", 2), .Float("price", 2.5), .Bool("hot", true)]) {
+        STOCK.put(tea, "5")?
+        let left = std.Log.with_span("count") {
+            std.Log.info("counting")
+            STOCK.get(tea)?
+        }?
+        std.Log.info("counted")
+        left
+    }?
+    STOCK.delete(tea)?
+    left ?? "none"
+}
+
+/// Has spans that overlap. The last one names another as its parent, and so does an event in the log.
+fn overlap() needs { workers.Kv, std.Log } fails { workers.Error } {
+    let first = std.Log.span("first")
+    let second = std.Log.span("second")
+    let third = std.Log.span_at(.Debug, "shop", first.context(), "third")
+    std.Log.log(.Info, "", "about the first", [], first.context())
+    third.end()
+    first.end_with(.Ok, [.Str("result", "sold")])
+    let tea = try STOCK.get("green")
+    second.end()
+    let _ = tea?
+}
+
+fn sell() fails { workers.Error } { fail workers.Error { status: 409, message: "sold out" } }
+
+fn trap(teas: [str]) -> str { teas[teas.len()].clone() }
+
+fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    match req.path() {
+        "/order" => .text(order("green")?)
+        "/overlap" => {
+            overlap()?
+            workers.Response.empty(204)
+        }
+        "/fails" => {
+            std.Log.with_span("sell") { sell()? }?
+            workers.Response.empty(204)
+        }
+        "/traps" => .text(std.Log.with_span("trap") { trap([]) })
+        "/ask" => {
+            let url = req.query("url") ?? ""
+            let answers = std.Log.with_span("ask") { workers.fetch_all([.get(url), .get(url)]) }
+            workers.Response.text("${answers.len()}")
+        }
+        "/object" => {
+            std.Log.with_span("walk") { workers.durable_objects("SHOPS").get_by_name("ada").command("visit")? }?
+            workers.Response.empty(204)
+        }
+        "/context" => {
+            let span = std.Log.span("find me")
+            let context = span.context()
+            span.end()
+            workers.Response.text(if context is .Some(ctx) { ctx.to_traceparent() } else { "none" })
+        }
+        _ => .empty(404)
+    }
+}
+
+pub fn main() {
+    provide { workers.Live } {
+        workers.on_fetch { req => try handle(req) }
+        workers.define_durable_object("Shop") { shop =>
+            shop.on_command("visit") { _ => std.Log.with_span("visit") { std.Log.info("welcome") } }
+        }
+    }
+}

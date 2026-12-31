@@ -74,6 +74,8 @@ export class Instance {
   #interruption;
   /** Whether `main` only runs to tell what it handles. */
   #describing;
+  /** @type {import("./spans.js").Spans | undefined} */
+  #spans;
 
   /**
    * @param {WebAssembly.Module} module
@@ -160,8 +162,9 @@ export class Instance {
     return new WebAssembly.Suspending(fn);
   }
 
-  /** @param {{ env?: unknown, ctx?: unknown }} event */
+  /** @param {{ env?: unknown, ctx?: unknown, spans?: import("./spans.js").Spans }} event */
   #begin(event) {
+    this.#spans = event.spans;
     this.#nextRef = REF_FIRST_FREE;
     this.#refs = new Map(
       /** @type {[number, unknown][]} */ ([
@@ -293,7 +296,8 @@ export class Instance {
         binding: (name) => bindingOf(this.#refs.get(REF_ENV), this.#refs.get(REF_CTX), name),
         payload: bytes.subarray(payloadPtr >>> 0, (payloadPtr >>> 0) + (payloadLen >>> 0)),
       });
-      const result = operate(op, this.#deref(target >>> 0), name, args);
+      const act = () => operate(op, this.#deref(target >>> 0), name, args);
+      const result = this.#spans ? this.#spans.within(act) : act();
       if (op === OP_START) {
         const started = Promise.resolve(result);
         // Whoever waits for it sees the failure, and nobody has to.
@@ -521,12 +525,17 @@ function describe(value) {
 /** Hands out instances so that no two events ever share one. */
 export class Pool {
   #module;
+  #tracing;
   /** @type {Instance[]} */
   #idle = [];
 
-  /** @param {WebAssembly.Module} module */
-  constructor(module) {
+  /**
+   * @param {WebAssembly.Module} module
+   * @param {Tracing} [tracing]
+   */
+  constructor(module, tracing) {
     this.#module = module;
+    this.#tracing = tracing;
   }
 
   /**
@@ -549,7 +558,7 @@ export class Pool {
    * @param {import("./event.js").Event} event
    */
   async #run(instance, event) {
-    event.begin();
+    event.begin(this.#tracing);
     event.interrupt = (error) => instance.interrupt(error);
     event.cancel = (reason) => instance.cancel(reason);
     const leave = () => (event.answered ? event.wrapUp() : event.cancel(event.signal?.reason));

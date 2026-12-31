@@ -113,7 +113,7 @@ The names are those of Cloudflare's JavaScript API in Blood's spelling. If you k
 | Cron triggers, tail Workers, Workers RPC                      | `workers.on_scheduled`, `workers.on_tail`, `workers.on_call`                 | [Schedules, entrypoints and Durable Objects](docs/classes.md)                 |
 | Durable Objects                                               | `workers.define_durable_object`                                              | [Schedules, entrypoints and Durable Objects](docs/classes.md#durable-objects) |
 | What Durable Objects store                                    | `workers.Storage`                                                            | [Storage of Durable Objects](docs/storage.md)                                 |
-| Variables, secrets, logs, clock, random bytes                 | `std.sys.Env`, `std.Log`, `std.time`, `std.sys.Random`                       | [Variables, logs and time](docs/platform.md)                                  |
+| Variables, secrets, logs, traces, clock, random bytes         | `std.sys.Env`, `std.Log`, `std.time`, `std.sys.Random`                       | [Variables, logs and time](docs/platform.md)                                  |
 | Workers AI, Analytics Engine, rate limits and everything else | `workers.Js`                                                                 | [Using the rest of JavaScript](docs/javascript.md)                            |
 
 More pages: [existing projects](docs/existing-projects.md), [testing](docs/testing.md), [deploying](docs/deploying.md), [limits](docs/limits.md), and

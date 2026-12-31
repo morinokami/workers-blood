@@ -34,6 +34,16 @@ fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env,
     rates()?
 }
 
+const RATES: workers.Kv.Namespace = workers.kv("RATES")
+
+/// Stores the rates of a day.
+fn refresh(day: str) needs { workers.Live } fails { workers.Error } {
+    std.Log.with_span("refresh", [.Str("day", day)]) {
+        let found = patient_rates()?
+        RATES.put_json(day, found)?
+    }?
+}
+
 /// Something that nobody can guess, such as the name of a session.
 fn token() -> str needs { std.sys.Random } fails { workers.Error } {
     let bytes = std.sys.Random.bytes(16) catch { _ => fail workers.Error { message: "there are no random bytes" } }

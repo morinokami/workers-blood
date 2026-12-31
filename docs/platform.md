@@ -84,6 +84,29 @@ The fields only borrow their text. When you put a value into a text, as in `"ord
 
 What a program prints goes to the log too. When a handler fails, the log has the failure without your doing anything.
 
+## Traces
+
+A [trace](https://developers.cloudflare.com/workers/observability/traces/) shows what the Worker did for one event, and how long each request to another server and each call of
+a binding took. `std.Log.with_span` puts those that belong together under a name of your own:
+
+```blood
+/// Stores the rates of a day.
+fn refresh(day: str) needs { workers.Live } fails { workers.Error } {
+    std.Log.with_span("refresh", [.Str("day", day)]) {
+        let found = patient_rates()?
+        RATES.put_json(day, found)?
+    }?
+}
+```
+
+In the trace, all requests for the rates and the call of KV are inside `refresh` then, and so is what `patient_rates` logs. The fields are attributes of the span. Spans can
+be inside each other, and work in Durable Objects too. One that fails is marked as an error, which Cloudflare's dashboard
+[doesn't show yet](https://developers.cloudflare.com/workers/observability/traces/custom-spans/#spansetstatusstatus).
+
+`cf dev` always keeps traces, and shows them at `http://localhost:8787/cdn-cgi/local/explorer`. Your own spans are among them if the project has version 4.159.0 of `wrangler` or
+a later one. On Cloudflare, traces need `observability: { enabled: true, traces: { enabled: true } }` in the configuration. Where nothing is traced, `with_span` just does what is
+inside.
+
 ## Time and random bytes
 
 `std.sys.Clock.wall()` tells the time, and `std.time.sleep` waits. While one event sleeps, the Worker handles others:

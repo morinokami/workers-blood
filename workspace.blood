@@ -28,6 +28,7 @@ Workspace {
         "test/fixtures/readme/src"
         "test/fixtures/routing/src"
         "test/fixtures/sockets/src"
+        "test/fixtures/spans/src"
         "test/fixtures/sql/src"
         "test/fixtures/storage/src"
         "test/fixtures/tail/src"

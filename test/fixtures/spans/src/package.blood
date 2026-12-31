@@ -1,0 +1,7 @@
+Package {
+    name: "spans_fixture"
+    entry: "spans_fixture.main"
+    deps: [
+        Dep { name: "workers", caps: [.Clock], allow_ffi: true }
+    ]
+}

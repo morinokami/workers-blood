@@ -1,4 +1,5 @@
 import { BloodError } from "./error.js";
+import { Spans } from "./spans.js";
 
 // What woke the Worker. Blood refers to the current event as `EVENT` and calls these methods.
 
@@ -27,6 +28,7 @@ export class Event {
   answered = false;
   /** What the handler failed with. @type {Error | undefined} */
   failure;
+  spans = new Spans();
   /** @type {Set<() => unknown>} */
   #cleanups = new Set();
   #isOver = false;
@@ -160,14 +162,19 @@ export class Event {
     this.limit("the handler went on for 30 seconds after the answer");
   }
 
-  /** A program starts to run for the event. For a batch of messages, several can do that, one after the other. */
-  begin() {
+  /**
+   * A program starts to run for the event. For a batch of messages, several can do that, one after the other.
+   * @param {Tracing} [tracing]
+   */
+  begin(tracing) {
     this.#isOver = false;
+    this.spans = new Spans(tracing);
   }
 
   /** The program is done. Runs the cleanups. */
   end() {
     this.#isOver = true;
+    this.spans.endAll();
     const cleanups = [...this.#cleanups];
     this.#cleanups.clear();
     for (const cleanup of cleanups) attempt(cleanup);

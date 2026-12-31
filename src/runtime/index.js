@@ -1,7 +1,7 @@
 // The JavaScript half of a Worker written in Blood. `workers-blood build` writes a module that imports
 // this and the compiled program.
 
-import { DurableObject, WorkerEntrypoint, WorkflowEntrypoint } from "cloudflare:workers";
+import { DurableObject, tracing, WorkerEntrypoint, WorkflowEntrypoint } from "cloudflare:workers";
 import { Event } from "./event.js";
 import { call } from "./events/call.js";
 import { email } from "./events/email.js";
@@ -61,7 +61,7 @@ const BASES = {
  * @param {DescribedWorker} description
  */
 export function createWorker(module, { handlers, methods, classes }) {
-  const pool = new Pool(module);
+  const pool = new Pool(module, tracing);
   return {
     // Only a class can have methods.
     default:

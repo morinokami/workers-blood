@@ -113,33 +113,57 @@ pub layer Platform.Memory: Platform {
 
 /// `std.Log` and standard output on the Worker's console, which `cf dev`, `cf observability tail` and the Workers Logs
 /// show. An event with fields is logged as an object that has them under `fields`, so that you can search the logs by
-/// field.
+/// field. Spans go to Cloudflare's traces, with their fields as attributes.
 pub layer Console: std.Log, std.sys.Stdio needs { Js } {
     fn enabled(level: std.log.Level, _target: str) -> bool { level > .Trace }
 
-    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         let method = match level {
             .Trace | .Debug => "debug"
             .Info => "info"
             .Warn => "warn"
             .Error => "error"
         }
-        let args = args().text(method).text(msg)
+        // Without a context, the event belongs to the innermost span.
+        let (name, args) = match ctx {
+            .Some(span) => ("console.logWithin", args().ref(EVENT).text(span.span_id.to_hex()))
+            .None => ("console.log", args())
+        }
+        args = args.text(method).text(msg)
         if target != "" || !fields.is_empty() {
             let entries: Vec<(str, Js.Value)> = []
             if target != "" { entries.push(("target", .Text(target.clone()))) }
             entries.push(("fields", .Object([field_entry(field) for field in fields])))
             args = args.value(.Object(entries))
         }
-        tell_host("console.log", args) ?? ()
+        tell_host(name, args) ?? ()
     }
 
     fn begin_span(
-        _level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field],
-    ) -> Option<std.log.SpanOpen> { .None }
+        _level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> {
+        let attributes = [field_entry(field) for field in fields]
+        if target != "" { attributes.push(("target", .Text(target.clone()))) }
+        let args = args().text(name).value(.Object(attributes)).option_text(parent.map { move span => span.span_id.to_hex() })
+        let reply = Js.send(.Call, EVENT, "spans.begin", args.out, [], .Value) ?? return .None
+        // There is nothing when Cloudflare doesn't trace this event.
+        let r = reader_of(bytes_in(reply)?)
+        let trace_id = std.log.TraceId.from_hex(r.text())?
+        let span_id = std.log.SpanId.from_hex(r.text())?
+        let ctx = std.log.SpanContext { trace_id, span_id, flags: r.int().to_u8() }
+        let parent_id = r.option_text().and_then { move id => std.log.SpanId.from_hex(id) }
+        .Some(std.log.SpanOpen.new(ctx, parent_id, r.timestamp().ns.to_u64()))
+    }
 
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
-        let _ = open.into_parts()
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let (ctx, _, _) = open.into_parts()
+        let code = match status {
+            .Unset => "unset"
+            .Ok => "ok"
+            .Error => "error"
+        }
+        let args = args().text(ctx.span_id.to_hex()).value(.Object([field_entry(field) for field in fields])).text(code)
+        let _ = Js.send(.Call, EVENT, "spans.end", args.out, [], .Nothing) ?? return
     }
 
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }

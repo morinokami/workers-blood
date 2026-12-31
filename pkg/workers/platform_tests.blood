@@ -34,6 +34,15 @@ test "has log fields that survive as JSON" {
     assert field_entry(.Uint("order", 18_446_744_073_709_551_615)) == ("order", .Text("18446744073709551615"))
 }
 
+test "does what is in a span where there are no traces" {
+    provide { Js.Denied, Platform.Memory } {
+        provide { Console } {
+            assert std.Log.with_span<i64>("order", [.Str("tea", "green")]) { 5 } == 5
+            assert (try std.Log.with_span<str>("order") { secret("KEY")? }) is .Err(_)
+        }
+    }
+}
+
 test "has other random bytes for every call, and the same ones in every run" {
     provide { Memory } {
         let first = std.sys.Random.bytes(16)?
