@@ -16,7 +16,10 @@ export function fetch(pool, scope, request) {
   const event = new FetchEvent(scope, request);
   if (!scope.ctx.storage) warnOfOldDate();
   pool.run(event).then(
-    () => event.giveUp(new Error("the handler returned without answering the request")),
+    () => {
+      if (!event.answered)
+        event.giveUp(new Error("the handler returned without answering the request"));
+    },
     (error) => {
       // After the response there is nobody left to tell but the log, which has this among the exceptions then.
       if (event.answered) scope.ctx.waitUntil(Promise.reject(error));
