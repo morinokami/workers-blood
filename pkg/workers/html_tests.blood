@@ -1,7 +1,7 @@
 namespace workers.html_tests
 
 /// Marks a link that leads to another site.
-fn mark(mut link: workers.Element) {
+priv fn mark(mut link: workers.Element) {
     if (link.attribute("href") ?? "").starts_with("https://") {
         link.set_attribute("rel", "nofollow")
         link.after(.Text(" (another site)"))
@@ -44,7 +44,7 @@ test "a value can go from one attribute to another" {
     assert image.attribute("src") == .Some("https://example.com/cat.png")
 }
 
-fn link(req: workers.Request) -> workers.Element {
+priv fn link(req: workers.Request) -> workers.Element {
     let link = workers.Element.new(req.path(), req.path(), req.headers.entries())
     link.set_attribute(req.path(), req.path())
     link

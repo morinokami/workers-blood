@@ -1,7 +1,7 @@
 namespace workers
 
 /// Values and the bytes they cross as, in both directions. `test/runtime/codec.test.js` has the same bytes.
-fn values() -> Vec<(Js.Value, str)> {
+priv fn values() -> Vec<(Js.Value, str)> {
     [
         (.Undefined, "00")
         (.Null, "01")
@@ -31,13 +31,13 @@ fn values() -> Vec<(Js.Value, str)> {
     ]
 }
 
-fn bytes_of(hex: str) -> Vec<u8> fails { Malformed } {
+priv fn bytes_of(hex: str) -> Vec<u8> fails { Malformed } {
     let bytes = std.bytes.Bytes.new()
     let _ = bytes.push_hex_decoded(hex.replace(" ", ""))?
     bytes.into_vec()
 }
 
-fn encoded(value: Js.Value) -> Vec<u8> {
+priv fn encoded(value: Js.Value) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     encode_value(mut out, value)
     out.into_vec()

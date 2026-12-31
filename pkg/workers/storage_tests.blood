@@ -1,31 +1,31 @@
 namespace workers.storage_tests
 
 @derive(std.Json, Eq, Show)
-struct Note { title: str, done: bool = false }
+priv struct Note { title: str, done: bool = false }
 
 /// What a failing test sees of an error.
-fn text_of<T>(result: Result<T, workers.Error>) -> str {
+priv fn text_of<T>(result: Result<T, workers.Error>) -> str {
     match result {
         .Ok(_) => "ok"
         .Err(e) => "$e"
     }
 }
 
-fn keys(options: workers.Storage.ListOptions = .{}) -> str needs { workers.Storage } fails { workers.Error } {
+priv fn keys(options: workers.Storage.ListOptions = .{}) -> str needs { workers.Storage } fails { workers.Error } {
     std.text.join([key.clone() for (key, _) in workers.Storage.list_values(options)?], " ")
 }
 
 // A key can be a part of a request, and what comes back can still be returned.
 
-fn note(req: workers.Request) -> Option<Note> needs { workers.Storage } fails { workers.Error } {
+priv fn note(req: workers.Request) -> Option<Note> needs { workers.Storage } fails { workers.Error } {
     workers.Storage.get(req.path())?
 }
 
-fn bytes(req: workers.Request) -> Option<Vec<u8>> needs { workers.Storage } fails { workers.Error } {
+priv fn bytes(req: workers.Request) -> Option<Vec<u8>> needs { workers.Storage } fails { workers.Error } {
     workers.Storage.get_bytes(req.path())?
 }
 
-fn delete(req: workers.Request) -> bool needs { workers.Storage } fails { workers.Error } {
+priv fn delete(req: workers.Request) -> bool needs { workers.Storage } fails { workers.Error } {
     workers.Storage.delete(req.path())?
 }
 
@@ -124,7 +124,7 @@ test "keeps one alarm, and deletes everything" {
 }
 
 /// Fails after it has written.
-fn move_all(from: str, to: str) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn move_all(from: str, to: str) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     workers.Storage.transaction() {
         let there = workers.Storage.get<i64>(to)? ?? 0
         workers.Storage.put(to, there + (workers.Storage.get<i64>(from)? ?? 0))?
@@ -146,9 +146,10 @@ test "undoes a transaction that fails" {
     }
 }
 
-enum Refusal { TooLittle }
+@derive(Copy)
+priv enum Refusal { TooLittle }
 
-fn spend(amount: i64) needs { workers.Storage } fails { workers.Error, Refusal } {
+priv fn spend(amount: i64) needs { workers.Storage } fails { workers.Error, Refusal } {
     workers.Storage.transaction() {
         let rest = (workers.Storage.get<i64>("purse")? ?? 0) - amount
         workers.Storage.put("purse", rest)?

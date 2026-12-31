@@ -1,19 +1,19 @@
 namespace workers.http.serve_tests
 
 /// Remembers what an exchange was told.
-service Journal {
+priv service Journal {
     fn note(line: str)
     fn lines() -> str
 }
 
-layer InMemory: Journal {
+priv layer InMemory: Journal {
     let text: Mutex<str> = Mutex.new("")
     fn note(line: str) { Mutex.with(text) { mut text => text.push("$line\n") } }
     fn lines() -> str { Mutex.with(text) { mut text => std.mem.replace<str>(mut text, "") } }
 }
 
 /// Does what the path of a request says.
-layer Probe: http.Exchange needs { Journal } {
+priv layer Probe: http.Exchange needs { Journal } {
     let pulls: Mutex<u64> = Mutex.new(0)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -68,7 +68,7 @@ layer Probe: http.Exchange needs { Journal } {
 }
 
 /// Everything about a request that a server tells the application.
-fn describe(meta: http.RequestMeta, req: http.Request, body: http.CompletedBody) -> str {
+priv fn describe(meta: http.RequestMeta, req: http.Request, body: http.CompletedBody) -> str {
     let kind = match body {
         .Empty => "empty"
         .Buffered => "buffered"
@@ -80,11 +80,11 @@ fn describe(meta: http.RequestMeta, req: http.Request, body: http.CompletedBody)
     "${req.head.method} $target $kind ${req.body_bytes().len()} ${req.header("host") ?? "-"} $route"
 }
 
-fn raw(headers: str) -> http.Response {
+priv fn raw(headers: str) -> http.Response {
     http.Response { status: 200, content_type: "", headers: headers.clone(), body: .Text("body") }
 }
 
-fn reply(case: str) -> http.Response {
+priv fn reply(case: str) -> http.Response {
     match case {
         "cookies" => http.Response.ok("hi")
             .with_added_header("Set-Cookie", "a=1")
@@ -109,7 +109,7 @@ fn reply(case: str) -> http.Response {
 }
 
 /// `Probe` as far as an app can do the same.
-layer Plain: http.App {
+priv layer Plain: http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/reply/{case}", 0)?
         b.add(.Post, "/small", 1, http.RoutePolicy { max_body: .Some(8) })?
@@ -122,7 +122,7 @@ layer Plain: http.App {
 }
 
 /// What a native server and `ours` say to the same request, in the same form.
-fn both(req: workers.Request, native: http.TestReq -> http.TestRes, ours: workers.Request -> workers.Response fails E) -> (str, str)
+priv fn both(req: workers.Request, native: http.TestReq -> http.TestRes, ours: workers.Request -> workers.Response fails E) -> (str, str)
     needs { Journal, workers.Streams } fails { workers.Error, E } {
     let _ = Journal.lines()
     let target = if req.query_string() == "" { req.path().to_owned() } else { "${req.path()}?${req.query_string()}" }
@@ -141,7 +141,7 @@ fn both(req: workers.Request, native: http.TestReq -> http.TestRes, ours: worker
     (expected, show(req.method, answer.status, answer.headers, answer.body.text()?, Journal.lines()))
 }
 
-fn show(method: workers.Method, status: u16, headers: workers.Headers, body: str, journal: str) -> str {
+priv fn show(method: workers.Method, status: u16, headers: workers.Headers, body: str, journal: str) -> str {
     let lines: Vec<str> = []
     for (name, value) in headers.entries() {
         // What the platform adds. The length of a body that `HEAD` leaves out isn't among that.
@@ -154,20 +154,20 @@ fn show(method: workers.Method, status: u16, headers: workers.Headers, body: str
 }
 
 /// Checks that an exchange answers `req` on Workers as it does on a native server.
-fn check_exchange(req: workers.Request)
+priv fn check_exchange(req: workers.Request)
     needs { http.Exchange, Journal, workers.Streams, workers.Fetch, std.sys.Clock } fails { workers.Error } {
     let (native, ours) = both(req, { req => http.call_exchange(req) }, { req => workers.http.answer_exchange(req)? })?
     assert "${req.method} ${req.url} ${req.headers} $ours" == "${req.method} ${req.url} ${req.headers} $native"
 }
 
 /// The same for an app.
-fn check_app(req: workers.Request) needs { http.App, Journal, workers.Streams } fails { workers.Error } {
+priv fn check_app(req: workers.Request) needs { http.App, Journal, workers.Streams } fails { workers.Error } {
     let (native, ours) = both(req, { req => http.call_req(req) }, { req => workers.http.answer(req)? })?
     assert "${req.method} ${req.url} $ours" == "${req.method} ${req.url} $native"
 }
 
 /// Everything that `reply` knows.
-const REPLIES: [str; 14] = [
+priv const REPLIES: [str; 14] = [
     "cookies", "framing", "types", "malformed", "empty", "empty-text", "bytes", "no-content", "reset", "same",
     "bad-type", "unicode", "sized-zero", "teapot",
 ]
@@ -274,7 +274,7 @@ test "tells the length of a body that is only there for GET" {
 }
 
 /// Answers what `Probe` pipes from.
-layer Upstream: workers.Fetch {
+priv layer Upstream: workers.Fetch {
     fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         let text = request.path()[1..].clone()
         match text {
@@ -322,7 +322,7 @@ test "lets an exchange end a pipe before its source does" {
 }
 
 /// Has one number for two routes.
-layer Conflicting: http.App {
+priv layer Conflicting: http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/a", 1)?
         b.add(.Get, "/b", 1)?

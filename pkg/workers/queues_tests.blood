@@ -1,31 +1,31 @@
 namespace workers.queues_tests
 
-const ORDERS: workers.Queue = workers.queue("ORDERS")
-const OTHERS: workers.Queue = workers.queue("OTHERS")
+priv const ORDERS: workers.Queue = workers.queue("ORDERS")
+priv const OTHERS: workers.Queue = workers.queue("OTHERS")
 
 @derive(std.Json, Eq, Show)
-struct Order { id: str, total: i64 }
+priv struct Order { id: str, total: i64 }
 
-@derive(std.Json, Eq, Show)
-enum Size { Small, Large }
+@derive(Copy, std.Json, Eq, Show)
+priv enum Size { Small, Large }
 
-fn message(move body: workers.Queue.Message.Body) -> workers.Queue.Message { workers.Queue.Message { id: "7", body } }
+priv fn message(move body: workers.Queue.Message.Body) -> workers.Queue.Message { workers.Queue.Message { id: "7", body } }
 
 // Text can be a part of a request or of a batch, and what comes back can still be returned.
 
-fn queue_of(req: workers.Request) -> workers.Queue { workers.queue(req.path()) }
+priv fn queue_of(req: workers.Request) -> workers.Queue { workers.queue(req.path()) }
 
-fn send_path(req: workers.Request) needs { workers.Queues } fails { workers.Error } {
+priv fn send_path(req: workers.Request) needs { workers.Queues } fails { workers.Error } {
     ORDERS.send(req.path())?
     ORDERS.send_json(req.path().to_owned())?
     ORDERS.send_bytes(req.path())?
 }
 
-fn first_text(batch: workers.Queue.Batch) -> str { batch.messages[0].text() }
+priv fn first_text(batch: workers.Queue.Batch) -> str { batch.messages[0].text() }
 
-fn first_bytes(batch: workers.Queue.Batch) -> Vec<u8> { batch.messages[0].bytes() }
+priv fn first_bytes(batch: workers.Queue.Batch) -> Vec<u8> { batch.messages[0].bytes() }
 
-fn first_json(batch: workers.Queue.Batch) -> str fails { workers.Error } { batch.messages[0].json()? }
+priv fn first_json(batch: workers.Queue.Batch) -> str fails { workers.Error } { batch.messages[0].json()? }
 
 test "keeps text that belongs to a request or to a batch" {
     provide { workers.Memory } {
@@ -119,7 +119,7 @@ test "knows a JSON string from JSON in a text" {
 }
 
 /// What `Queue.Message.json` says about a message that isn't an order.
-fn complaint(move body: workers.Queue.Message.Body) -> str {
+priv fn complaint(move body: workers.Queue.Message.Body) -> str {
     match try message(body).json<Order>() {
         .Ok(order) => "$order"
         .Err(e) => "$e"
@@ -134,7 +134,7 @@ test "says which message isn't the expected JSON" {
 }
 
 /// Does what the message says.
-fn work(message: workers.Queue.Message) needs { workers.Queues } fails { workers.Error } {
+priv fn work(message: workers.Queue.Message) needs { workers.Queues } fails { workers.Error } {
     match message.text() {
         "ack" => message.ack()
         "retry" => message.retry(delay: .Some(std.time.seconds(9)))

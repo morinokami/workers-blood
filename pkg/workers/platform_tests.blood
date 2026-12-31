@@ -1,10 +1,10 @@
 namespace workers
 
 @derive(std.Json, Eq)
-struct Place { country: Option<str> = .None, city: Option<str> = .None }
+priv struct Place { country: Option<str> = .None, city: Option<str> = .None }
 
 /// A client in Tokyo, and one secret.
-layer InTokyo: Platform {
+priv layer InTokyo: Platform {
     fn cf_properties() -> str fails { Error } { r#"{"country":"JP","city":"Tokyo"}"# }
     fn secret(binding: str) -> str fails { Error } { "the secret $binding" }
 }

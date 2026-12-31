@@ -1,7 +1,7 @@
 namespace workers.http.fetch_tests
 
 /// Answers as the path of a request says, or else with what it was asked for.
-layer Echo: workers.Fetch {
+priv layer Echo: workers.Fetch {
     fn fetch(to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         match request.path() {
             "/hello" => .text("hello")
@@ -28,11 +28,11 @@ layer Echo: workers.Fetch {
     }
 }
 
-fn text(req: http.ClientRequest) -> str needs { http.Client } fails { http.ClientError } {
+priv fn text(req: http.ClientRequest) -> str needs { http.Client } fails { http.ClientError } {
     std.text.from_utf8_lossy(http.Client.execute(req)?.body)
 }
 
-fn error(req: http.ClientRequest) -> str needs { http.Client } {
+priv fn error(req: http.ClientRequest) -> str needs { http.Client } {
     text(req) catch { e => "$e" }
 }
 
@@ -90,7 +90,7 @@ test "reads a body in pieces that aren't too large" {
 }
 
 /// Which requests are sent together, when each has its number as its path and one of `timeouts` in all.
-fn groups(timeouts: [u64], at_once: u64) -> Vec<str> needs { http.Client } fails { http.ClientError } {
+priv fn groups(timeouts: [u64], at_once: u64) -> Vec<str> needs { http.Client } fails { http.ClientError } {
     let reqs = [http.ClientRequest.get("http://a/$i") for i in 0..timeouts.len()]
     for i in 0..timeouts.len() { reqs[i].timeout = http.ClientTimeout { connect_ms: i, total_ms: timeouts[i] } }
     let texts: Vec<str> = []

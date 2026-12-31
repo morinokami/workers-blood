@@ -1,20 +1,20 @@
 namespace workers.kv_tests
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
 
 @derive(std.Json, Eq, Show)
-struct Note { title: str, done: bool = false }
+priv struct Note { title: str, done: bool = false }
 
 // A key can be a part of a request, and what comes back can still be returned.
 
-fn text(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } { NOTES.get(req.path())? ?? "" }
+priv fn text(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } { NOTES.get(req.path())? ?? "" }
 
-fn note(req: workers.Request) -> Option<Note> needs { workers.Kv } fails { workers.Error } { NOTES.get_json(req.path())? }
+priv fn note(req: workers.Request) -> Option<Note> needs { workers.Kv } fails { workers.Error } { NOTES.get_json(req.path())? }
 
-fn body(req: workers.Request) -> Option<workers.Body> needs { workers.Kv } fails { workers.Error } { NOTES.get_body(req.path())? }
+priv fn body(req: workers.Request) -> Option<workers.Body> needs { workers.Kv } fails { workers.Error } { NOTES.get_body(req.path())? }
 
-fn entry(req: workers.Request) -> Option<workers.Kv.Entry> needs { workers.Kv } fails { workers.Error } { NOTES.get_with_metadata(req.path())? }
+priv fn entry(req: workers.Request) -> Option<workers.Kv.Entry> needs { workers.Kv } fails { workers.Error } { NOTES.get_with_metadata(req.path())? }
 
 test "takes the path of a request for a key" {
     provide { workers.Memory } {

@@ -1,14 +1,14 @@
 namespace workers.workflows_tests
 
-const ORDERS: workers.Workflow = workers.workflow("ORDERS")
-const PARCELS: workers.Workflow = workers.workflow("PARCELS")
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const ORDERS: workers.Workflow = workers.workflow("ORDERS")
+priv const PARCELS: workers.Workflow = workers.workflow("PARCELS")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(std.Json, Eq, Show)
-struct Order { item: str, price: i64 }
+priv struct Order { item: str, price: i64 }
 
 /// The run of the only order.
-fn the_run() -> workers.Workflow.Run needs { workers.Workflows.TestControl } { workers.Workflows.Memory.created(ORDERS)[0].clone() }
+priv fn the_run() -> workers.Workflow.Run needs { workers.Workflows.TestControl } { workers.Workflows.Memory.created(ORDERS)[0].clone() }
 
 test "creates instances, each with an ID of its own" {
     provide { workers.Memory } {
@@ -44,7 +44,7 @@ test "refuses the IDs that Cloudflare refuses" {
 }
 
 /// Asks whether the tea is wanted, and notes what comes of it.
-fn sell(run: workers.Workflow.Run) needs { workers.Workflows, workers.Kv } fails { workers.Error } {
+priv fn sell(run: workers.Workflow.Run) needs { workers.Workflows, workers.Kv } fails { workers.Error } {
     let order: Order = run.params()?
     run.command("offer") { try NOTES.put(run.id, "offered") }?
     run.sleep("a day", std.time.seconds(86_400))?
@@ -54,7 +54,7 @@ fn sell(run: workers.Workflow.Run) needs { workers.Workflows, workers.Kv } fails
     run.set_output("$answer, $total")?
 }
 
-fn add_tax(order: Order, answer: str) -> i64 fails { workers.Error } {
+priv fn add_tax(order: Order, answer: str) -> i64 fails { workers.Error } {
     if answer != "yes" { fail workers.Error { message: "there is nothing to pay after $answer" } }
     order.price * 2
 }
@@ -88,13 +88,13 @@ test "goes on without an event, and fails with a step" {
 }
 
 /// Fails until it was called for the `n`th time.
-fn work_at_call(n: i64, mut calls: i64) -> i64 fails { workers.Error } {
+priv fn work_at_call(n: i64, mut calls: i64) -> i64 fails { workers.Error } {
     calls += 1
     if calls < n { fail workers.Error { name: "Busy", message: "call $calls" } }
     calls
 }
 
-fn give_up(mut calls: i64) fails { workers.Error } {
+priv fn give_up(mut calls: i64) fails { workers.Error } {
     calls += 1
     fail workers.Error.non_retryable("call $calls")
 }
@@ -185,19 +185,19 @@ test "tells when it can't know whose run it is" {
 
 // A part of a request can be a name or an ID, and what comes back can still be returned.
 
-fn instance(req: workers.Request) -> workers.Workflow.Instance { ORDERS.get(req.path()) }
+priv fn instance(req: workers.Request) -> workers.Workflow.Instance { ORDERS.get(req.path()) }
 
-fn status(req: workers.Request) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
+priv fn status(req: workers.Request) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
     ORDERS.get(req.path()).status()?
 }
 
-fn status_of(i: workers.Workflow.Instance) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
+priv fn status_of(i: workers.Workflow.Instance) -> workers.Workflow.Instance.Status needs { workers.Workflows } fails { workers.Error } {
     i.status()?
 }
 
-fn hopeless(req: workers.Request) -> workers.Error { workers.Error.non_retryable(req.path()) }
+priv fn hopeless(req: workers.Request) -> workers.Error { workers.Error.non_retryable(req.path()) }
 
-fn steps(req: workers.Request, run: workers.Workflow.Run) -> (str, str) needs { workers.Workflows } fails { workers.Error } {
+priv fn steps(req: workers.Request, run: workers.Workflow.Run) -> (str, str) needs { workers.Workflows } fails { workers.Error } {
     run.command(req.path()) {}?
     run.sleep(req.path(), std.time.seconds(1))?
     run.sleep_until(req.path(), std.time.Timestamp { ns: 0 })?

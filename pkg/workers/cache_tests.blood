@@ -1,20 +1,20 @@
 namespace workers.cache_tests
 
-const PAGES: workers.Cache = workers.cache("pages")
+priv const PAGES: workers.Cache = workers.cache("pages")
 
-fn page(text: str) -> workers.Response { workers.Response.text(text).with_header("cache-control", "max-age=60") }
+priv fn page(text: str) -> workers.Response { workers.Response.text(text).with_header("cache-control", "max-age=60") }
 
-fn request(method: workers.Method) -> workers.Request { workers.Request.new(method, "https://x/a") }
+priv fn request(method: workers.Method) -> workers.Request { workers.Request.new(method, "https://x/a") }
 
 // A request can be a part of something else, and what comes back can still be returned.
 
-fn cache_of(req: workers.Request) -> workers.Cache { workers.cache(req.path()) }
+priv fn cache_of(req: workers.Request) -> workers.Cache { workers.cache(req.path()) }
 
-fn first_stored(requests: [workers.Request]) -> Option<workers.Response> needs { workers.Caches } fails { workers.Error } {
+priv fn first_stored(requests: [workers.Request]) -> Option<workers.Response> needs { workers.Caches } fails { workers.Error } {
     workers.cache(requests[0].path()).get(requests[0])?
 }
 
-fn answer_first(requests: [workers.Request]) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
+priv fn answer_first(requests: [workers.Request]) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
     workers.cache(requests[0].path()).respond(requests[0]) { page(requests[0].path()) }?
 }
 

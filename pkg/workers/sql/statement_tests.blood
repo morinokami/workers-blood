@@ -1,7 +1,7 @@
 namespace workers.sql
 
 /// `statement` the way it is sent when `params` are its parameters.
-fn sent(statement: str, params: [sql.Val]) -> str fails { workers.Error } {
+priv fn sent(statement: str, params: [sql.Val]) -> str fails { workers.Error } {
     with_casts(statement, integer_placeholders(statement, params)?)
 }
 

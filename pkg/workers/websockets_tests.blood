@@ -1,6 +1,6 @@
 namespace workers.websockets_tests
 
-fn upgrade(url: str) -> workers.Request { workers.Request.get(url).with_header("Upgrade", "WebSocket") }
+priv fn upgrade(url: str) -> workers.Request { workers.Request.get(url).with_header("Upgrade", "WebSocket") }
 
 test "holds a conversation in memory" {
     provide { workers.Memory } {
@@ -55,7 +55,7 @@ test "waits no longer than it should" {
     }
 }
 
-fn greet(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn greet(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     workers.websocket(req) { socket =>
         socket.send("hello ${req.query("name") ?? fail workers.Error { status: 400, message: "who are you?" }}")?
     }?
@@ -136,7 +136,7 @@ test "refuses what Cloudflare refuses" {
 }
 
 @derive(std.Json, Eq, Show)
-struct Member { name: str }
+priv struct Member { name: str }
 
 test "keeps something with a socket" {
     provide { workers.Memory } {
@@ -162,7 +162,7 @@ test "decodes messages" {
 }
 
 /// A server that says what it was asked for, and refuses everything on its second host.
-layer Server: workers.Fetch needs { workers.WebSockets } {
+priv layer Server: workers.Fetch needs { workers.WebSockets } {
     fn fetch(
         _to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions,
     ) -> workers.Response fails { workers.Error } {
@@ -188,16 +188,16 @@ test "lets a test answer for a server" {
 
 // A tag and a protocol can come from a request, and what comes back can still be returned.
 
-fn tagged(req: workers.Request) -> Vec<workers.WebSocket> needs { workers.WebSockets } fails { workers.Error } {
+priv fn tagged(req: workers.Request) -> Vec<workers.WebSocket> needs { workers.WebSockets } fails { workers.Error } {
     workers.websockets(tag: .Some(req.path().to_owned()))?
 }
 
-fn enter(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn enter(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     let (_, response) = workers.accept_websocket(req, tags: [req.path().to_owned()])?
     response
 }
 
-fn agree(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn agree(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     workers.websocket(req, protocol: .Some(req.path().to_owned())) { _ => }?
 }
 

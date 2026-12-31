@@ -1,7 +1,7 @@
 namespace workers.router_tests
 
 /// What `x` stands for in `pattern` when a client asks for `path`.
-fn find(pattern: str, path: str) -> Option<str> {
+priv fn find(pattern: str, path: str) -> Option<str> {
     let r = workers.router(.get("https://example.com$path"))
     r.get(pattern) { path => .text(path.get("x")) }
     let answer = r.finish()
@@ -11,7 +11,7 @@ fn find(pattern: str, path: str) -> Option<str> {
     }
 }
 
-fn matches(pattern: str, path: str) -> bool {
+priv fn matches(pattern: str, path: str) -> bool {
     let r = workers.router(.get("https://example.com$path"))
     r.get(pattern) { _ => .empty(204) }
     r.finish().status == 204
@@ -97,7 +97,7 @@ test "an answer can be made from a part of the path" {
     assert r.finish().body == .Text("green tea")
 }
 
-fn echo(req: workers.Request) -> workers.Response {
+priv fn echo(req: workers.Request) -> workers.Response {
     let r = workers.router(req)
     r.get(req.path()) { _ => .text(req.query_string()) }
     r.finish()
@@ -120,7 +120,7 @@ test "the first route that matches answers" {
 }
 
 /// What a Worker with routes for every kind of method answers.
-fn answer(method: workers.Method) -> workers.Response {
+priv fn answer(method: workers.Method) -> workers.Response {
     let r = workers.router(.new(method, "/x"))
     r.get("/x") { _ => .text("get") }
     r.post("/x") { _ => .text("post") }
@@ -153,7 +153,7 @@ test "only a path that no route has is not found" {
     assert r.finish() == .text("not found\n", status: 404)
 }
 
-fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
+priv fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
     if req.header("authorization") is .None { fail workers.Error { status: 401, message: "who are you?" } }
     let r = workers.router(req)
     r.get("/admin") { _ => .text("overview") }
@@ -161,7 +161,7 @@ fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
     r.finish()
 }
 
-fn handle(req: workers.Request) -> workers.Response fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response fails { workers.Error } {
     let r = workers.router(req)
     r.any("/admin/*") { _ => admin(req)? }?
     r.get("/") { _ => .text("home") }

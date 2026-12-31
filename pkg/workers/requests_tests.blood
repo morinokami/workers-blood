@@ -58,10 +58,10 @@ test "makes a request for each method, and reads its body" {
     }
 }
 
-@derive(std.Json, Eq, Show)
-struct Point { x: i64, y: i64 }
+@derive(Copy, std.Json, Eq, Show)
+priv struct Point { x: i64, y: i64 }
 
-fn refusal(json: str) -> workers.Error needs { workers.Streams } {
+priv fn refusal(json: str) -> workers.Error needs { workers.Streams } {
     match try workers.Request.post("/", .Text(json.clone())).json<Point>() {
         .Ok(point) => workers.Error { message: "took $point" }
         .Err(e) => e.clone()
@@ -86,7 +86,7 @@ test "answers 400 to JSON that doesn't fit" {
 }
 
 /// Whatever is made of a view is there to stay, for each function that keeps some text.
-fn keeps(req: workers.Request) -> (workers.Request, workers.Response, workers.Fetcher, workers.Method) {
+priv fn keeps(req: workers.Request) -> (workers.Request, workers.Response, workers.Fetcher, workers.Method) {
     let headers = workers.Headers.new()
     headers.append("x-path", req.path())
     (
@@ -97,20 +97,20 @@ fn keeps(req: workers.Request) -> (workers.Request, workers.Response, workers.Fe
     )
 }
 
-fn answers(req: workers.Request) -> [workers.Response; 3] {
+priv fn answers(req: workers.Request) -> [workers.Response; 3] {
     [.text(req.path()), .html(req.path()), .json(req.path().to_owned())]
 }
 
-fn leads(req: workers.Request) -> [workers.Fetcher; 3] {
+priv fn leads(req: workers.Request) -> [workers.Fetcher; 3] {
     let objects = workers.durable_objects("O")
     [workers.service_binding(req.path()), objects.get_by_id(req.path()), objects.get_by_name(req.path())]
 }
 
-fn asks(req: workers.Request) -> workers.Request { .get(req.path()) }
+priv fn asks(req: workers.Request) -> workers.Request { .get(req.path()) }
 
-fn stores(req: workers.Request) -> workers.Kv.Namespace { workers.kv(req.path()) }
+priv fn stores(req: workers.Request) -> workers.Kv.Namespace { workers.kv(req.path()) }
 
-fn passes(req: workers.Request) -> workers.Js.Value { .text(req.path()) }
+priv fn passes(req: workers.Request) -> workers.Js.Value { .text(req.path()) }
 
 test "keeps text that belongs to a request" {
     let (request, response, _, method) = keeps(.get("https://x/a?b"))
@@ -140,7 +140,7 @@ test "gives a test the whole response, however it was sent" {
     }
 }
 
-fn announce(length: u64, bytes: [u8]) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+priv fn announce(length: u64, bytes: [u8]) -> workers.Response needs { workers.Streams } fails { workers.Error } {
     workers.stream(.empty(200), length: .Some(length)) { out => out.write_bytes(bytes)? }?
 }
 

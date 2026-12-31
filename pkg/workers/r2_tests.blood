@@ -2,29 +2,29 @@ namespace workers.r2_tests
 
 // `test/fixtures/r2/src/contract.blood` has the tests that also run on `workers.R2.Live`.
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
 
 // A key can be a part of a request, and what comes back can still be returned.
 
-fn bucket(req: workers.Request) -> workers.R2.Bucket { workers.r2(req.path()) }
+priv fn bucket(req: workers.Request) -> workers.R2.Bucket { workers.r2(req.path()) }
 
-fn head(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.head(req.path())? }
+priv fn head(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.head(req.path())? }
 
-fn get(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.get(req.path())? }
+priv fn get(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } { FILES.get(req.path())? }
 
-fn put(req: workers.Request) -> workers.R2.Object needs { workers.R2 } fails { workers.Error } { FILES.put(req.path(), .Empty)? }
+priv fn put(req: workers.Request) -> workers.R2.Object needs { workers.R2 } fails { workers.Error } { FILES.put(req.path(), .Empty)? }
 
-fn put_if(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } {
+priv fn put_if(req: workers.Request) -> Option<workers.R2.Object> needs { workers.R2 } fails { workers.Error } {
     FILES.put_if(req.path(), .Empty, etag_matches: .Some("*"))?
 }
 
-fn upload(req: workers.Request) -> workers.R2.MultipartUpload needs { workers.R2 } fails { workers.Error } {
+priv fn upload(req: workers.Request) -> workers.R2.MultipartUpload needs { workers.R2 } fails { workers.Error } {
     FILES.create_multipart_upload(req.path())?
 }
 
-fn resume(req: workers.Request) -> workers.R2.MultipartUpload { FILES.resume_multipart_upload(req.path(), req.path()) }
+priv fn resume(req: workers.Request) -> workers.R2.MultipartUpload { FILES.resume_multipart_upload(req.path(), req.path()) }
 
-fn respond(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn respond(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
     FILES.respond(req, req.path())?
 }
 
@@ -43,7 +43,7 @@ test "takes the path of a request for a key" {
 }
 
 /// The status with which an object of ten bytes, uploaded at 08:49:37, answers a request that has this header.
-fn status(name: str, value: str) -> u16 needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn status(name: str, value: str) -> u16 needs { workers.R2, workers.Streams } fails { workers.Error } {
     FILES.respond(workers.Request.get("https://x").with_header(name, value), "digits")?.status
 }
 
@@ -133,7 +133,7 @@ test "the parts of an upload look like JavaScript's in JSON" {
 }
 
 /// A bucket that knows about its objects, and fails to read them.
-layer Broken: workers.R2 {
+priv layer Broken: workers.R2 {
     fn head(_binding: str, key: str) -> Option<workers.R2.Object> fails { workers.Error } {
         let uploaded = std.time.Timestamp { ns: 0 }
         .Some(workers.R2.Object { key: key.clone(), size: 10, etag: "e", version: "v", uploaded })
@@ -154,7 +154,7 @@ layer Broken: workers.R2 {
     fn abort_multipart_upload(_binding: str, _key: str, _upload_id: str) fails { workers.Error } { fail broken() }
 }
 
-fn broken() -> workers.Error {
+priv fn broken() -> workers.Error {
     workers.Error { message: "get: We encountered an internal error. Please try again. (10001)" }
 }
 

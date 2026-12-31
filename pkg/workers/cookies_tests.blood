@@ -1,13 +1,13 @@
 namespace workers
 
 /// The `set-cookie` header for a cookie called `a`.
-fn header(value: str, options: CookieOptions = .{}) -> str {
+priv fn header(value: str, options: CookieOptions = .{}) -> str {
     let response = Response.empty(204).with_cookie("a", value, options)
     response.header("set-cookie") ?? ""
 }
 
 /// A request that brings the cookie of `header(value)` back.
-fn echo(value: str) -> Request {
+priv fn echo(value: str) -> Request {
     let set = header(value)
     let pair = set.split(";")[0].clone()
     Request.get("/").with_header("cookie", pair)
@@ -45,11 +45,11 @@ test "any text comes back as it was" {
     }
 }
 
-fn remember(req: Request) -> Response {
+priv fn remember(req: Request) -> Response {
     Response.empty(204).with_cookie(req.query_string(), req.path())
 }
 
-fn recall(req: Request) -> Option<str> { req.cookie(req.query_string()) }
+priv fn recall(req: Request) -> Option<str> { req.cookie(req.query_string()) }
 
 test "a cookie can be a part of a request" {
     assert remember(.get("/a?last")).header("set-cookie") == .Some("last=%2Fa; Path=/; SameSite=Lax; Secure; HttpOnly")
