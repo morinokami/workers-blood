@@ -1,8 +1,9 @@
 // Bodies that nobody has read yet can keep other responses from coming, so this reads them ahead.
 
-import { stream, streamOf } from "./body.js";
+import { readerOf, stream, streamOf } from "./body.js";
 
 /** @typedef {import("./event.js").Event} Event */
+/** @typedef {import("./body.js").BodyReader} BodyReader */
 /** @typedef {import("./body.js").BodySource} BodySource */
 
 /**
@@ -43,7 +44,7 @@ class ResponseBody {
   #uses;
   /** What still has all of the body, once somebody has read ahead. @type {ReadableStream<Uint8Array> | undefined} */
   #whole;
-  /** Of a copy, for whoever reads ahead. @type {ReturnType<typeof readerOf> | undefined} */
+  /** Of a copy, for whoever reads ahead. @type {BodyReader | undefined} */
   reader;
   /** How many bytes are in memory. */
   kept = 0;
@@ -62,7 +63,7 @@ class ResponseBody {
    * @typedef {object} Uses
    * @property {() => void} take
    * @property {() => void} give
-   * @property {(reader: ReadableStreamDefaultReader<Uint8Array>) => void} read
+   * @property {(reader: BodyReader) => void} read
    * @property {(half: ReadableStream<Uint8Array>) => ResponseBody} hold
    *
    * @param {BodySource} source
@@ -105,7 +106,7 @@ class ResponseBody {
   }
 
   getReader() {
-    const reader = this.take().getReader();
+    const reader = readerOf(this.take());
     this.#uses.read(reader);
     return reader;
   }
@@ -514,18 +515,5 @@ function split(stream) {
   } catch (error) {
     const failed = () => new ReadableStream({ start: (controller) => controller.error(error) });
     return [failed(), failed()];
-  }
-}
-
-/**
- * A reader that fills what it is given takes half the time, but not every stream that JavaScript made has one. The other
- * kind brings its own.
- * @param {ReadableStream<Uint8Array>} stream
- */
-function readerOf(stream) {
-  try {
-    return stream.getReader({ mode: "byob" });
-  } catch {
-    return stream.getReader();
   }
 }

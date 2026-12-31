@@ -1,5 +1,7 @@
 // Bodies: what a request, a response or a stored object carries.
 
+import { Event } from "./event.js";
+
 /**
  * A body that Blood holds a reference to: a stream, or anything that has one, such as a request, a
  * response or an R2 object.
@@ -8,14 +10,27 @@
  *
  * One from `read-ahead.js`, which has to know what the program does with it.
  * @typedef {HasBody & {
- *   getReader(): ReadableStreamDefaultReader<Uint8Array>,
+ *   getReader(): BodyReader,
  *   tee(): BodySource[],
  *   cancel(): Promise<void>,
  * }} WatchedBody
+ *
+ * @typedef {ReturnType<typeof readerOf>} BodyReader
  */
 
-/** Readers of the bodies Blood takes piece by piece. @type {WeakMap<object, ReadableStreamDefaultReader<Uint8Array>>} */
-const readers = new WeakMap();
+/**
+ * How many bytes of a body Blood takes at a time at first, and at most. Whenever so many were there, the next piece can
+ * have four times as many. With a large buffer from the start, a small body would take longer.
+ */
+const FIRST_PIECE = 4 * 1024;
+const LARGEST_PIECE = 64 * 1024;
+
+/**
+ * The bodies Blood takes piece by piece: the reader, how large the next piece can be, and the buffer for it, if there is
+ * one. Blood copies a piece before it asks for the next one, which can have the same buffer then.
+ * @type {WeakMap<object, { reader: BodyReader, size: number, space: Uint8Array | undefined }>}
+ */
+const begun = new WeakMap();
 
 /** How the bodies are compressed that `tee` made of compressed ones. @type {WeakMap<object, string>} */
 const encodings = new WeakMap();
@@ -27,6 +42,27 @@ export function streamOf(source) {
 
 /** What to read piece by piece, to split or to cancel. @param {BodySource} source */
 const readableOf = (source) => ("getReader" in source ? source : source.body);
+
+/**
+ * Whether a body is one of a request or of an object in R2, which come from Cloudflare. Others can be from JavaScript that
+ * the program called, with a stream that counts on its `autoAllocateChunkSize`. A reader that brings a buffer of its own
+ * overrides that.
+ * @param {BodySource} source
+ */
+const isFromCloudflare = (source) => source instanceof Event || "httpMetadata" in source;
+
+/**
+ * A reader that fills what it is given takes half the time, but not every stream that JavaScript made has one. The other
+ * kind brings its own.
+ * @param {ReadableStream<Uint8Array>} stream
+ */
+export function readerOf(stream) {
+  try {
+    return stream.getReader({ mode: "byob" });
+  } catch {
+    return stream.getReader();
+  }
+}
 
 /**
  * How the bytes of a body are compressed, if they are. Then a response has to send them as they are, or workerd
@@ -51,15 +87,31 @@ export const stream = {
 
   /** @param {BodySource} source */
   async next(source) {
-    let reader = readers.get(source);
-    if (!reader) {
-      const body = readableOf(source);
-      if (!body) return null;
-      reader = body.getReader();
-      readers.set(source, reader);
+    let body = begun.get(source);
+    if (!body) {
+      const readable = readableOf(source);
+      if (!readable) return null;
+      const reader =
+        readable instanceof ReadableStream && isFromCloudflare(source)
+          ? readerOf(readable)
+          : readable.getReader();
+      body = { reader, size: FIRST_PIECE, space: undefined };
+      begun.set(source, body);
     }
-    const { done, value } = await reader.read();
-    return done ? null : value;
+    if (!(body.reader instanceof ReadableStreamBYOBReader)) {
+      const { done, value } = await body.reader.read();
+      return done ? null : value;
+    }
+    // Reading takes the buffer away. It only comes back with a piece, and a program can read on after the end, or after a
+    // failure.
+    const space = body.space ?? new Uint8Array(body.size);
+    const { length } = space;
+    body.space = undefined;
+    const { done, value } = await body.reader.read(space);
+    if (done) return null;
+    if (value.length === length && length < LARGEST_PIECE) body.size = length * 4;
+    else body.space = new Uint8Array(value.buffer);
+    return value;
   },
 
   /** @param {BodySource} source */
@@ -72,6 +124,6 @@ export const stream = {
 
   /** @param {BodySource} source */
   cancel(source) {
-    return (readers.get(source) ?? readableOf(source))?.cancel();
+    return (begun.get(source)?.reader ?? readableOf(source))?.cancel();
   },
 };

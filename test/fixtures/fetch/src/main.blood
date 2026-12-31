@@ -187,6 +187,12 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
         (_, "/upper") => workers.stream(.text("")) { out =>
             req.body.each_chunk { chunk => out.write(std.text.from_utf8_lossy(chunk).ascii_upper_str())? }?
         }?
+        (_, "/again") => {
+            let (first, second): (u64, u64) = (0, 0)
+            req.body.each_chunk { chunk => first += chunk.len() }?
+            req.body.each_chunk { chunk => second += chunk.len() }?
+            workers.Response.text("$first, then $second")
+        }
         (_, "/breaks-off") => workers.stream(.text("")) { out =>
             out.write("one ")?
             fail workers.Error { message: "in the middle" }

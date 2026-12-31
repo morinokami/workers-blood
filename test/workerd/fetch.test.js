@@ -300,6 +300,10 @@ test("streams from a stream, and breaks off when the handler fails", async () =>
   assert.equal((await get("/")).status, 200);
 });
 
+test("finds nothing more in a body that it has read to the end", async () => {
+  assert.equal((await get("/again", post("x".repeat(10_000)))).text, "10000, then 0");
+});
+
 test("goes on after it answered", async () => {
   const value = crypto.randomUUID();
   const started = performance.now();
