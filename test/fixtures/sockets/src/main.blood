@@ -38,7 +38,7 @@ fn poll(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails
     let buffer = std.bytes.Bytes.new()
 
     let early = try std.sys.Net.recv_upto(fd, mut buffer, 100)
-    steps.push(if early is .Err(e) && e.kind is .WouldBlock { "nothing yet" } else { "something" })
+    steps.push(if early is .Err(e) && e.kind == .WouldBlock { "nothing yet" } else { "something" })
     steps.push("${std.sys.Poll.wait(mut poller, mut events, .Some(20_000_000))?} events")
     std.sys.Net.send(fd, "later")?
     steps.push("${std.sys.Poll.wait(mut poller, mut events, .None)?} events")
@@ -62,7 +62,7 @@ fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fa
     while all.len() < 7 {
         let read = try std.sys.Net.recv_upto(fd, mut all, 2)
         if read is .Err(e) {
-            if !(e.kind is .WouldBlock) { fail e.clone() }
+            if e.kind != .WouldBlock { fail e.clone() }
             std.time.sleep(std.time.millis(1))
         }
     }

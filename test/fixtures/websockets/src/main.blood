@@ -256,7 +256,7 @@ fn enter(req: workers.Request) -> workers.Response needs { workers.Live } fails 
 /// Tells the others who left, and how.
 fn say_goodbye(from: workers.WebSocket, how: str) needs { workers.Live } fails { workers.Error } {
     let tags = from.tags()?
-    let who = if tags.len() > 0 { "${names_of([from])?} with $tags: " } else { "" }
+    let who = if tags.is_empty() { "" } else { "${names_of([from])?} with $tags: " }
     tell_all("$who$how")?
 }
 

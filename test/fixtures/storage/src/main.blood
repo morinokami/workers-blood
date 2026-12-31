@@ -65,7 +65,7 @@ fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { worker
 
     workers.Storage.set_alarm_in(std.time.seconds(1000))?
     let first = workers.Storage.alarm()?
-    workers.Storage.set_alarm(std.time.Timestamp { ns: 4000000000000999999 })?
+    workers.Storage.set_alarm(std.time.Timestamp { ns: 4_000_000_000_000_999_999 })?
     out.push("moved: ${first is .Some(_)} ${workers.Storage.alarm()?}")
     workers.Storage.delete_alarm()?
     workers.Storage.delete_alarm()?
@@ -95,7 +95,7 @@ fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { worker
 
 /// Stores something of each kind, and says what JavaScript finds there.
 fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
-    workers.Storage.put("thing", Thing { name: "é", small: -5, large: 9007199254740993, ratio: 0.5, tags: ["a"] })?
+    workers.Storage.put("thing", Thing { name: "é", small: -5, large: 9_007_199_254_740_993, ratio: 0.5, tags: ["a"] })?
     workers.Storage.put("text", "hello")?
     workers.Storage.put("yes", true)?
     workers.Storage.put<f64>("float", 1e300)?
@@ -112,7 +112,7 @@ fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fail
 fn read_from_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
     let context = workers.Js.context()
     let thing: Vec<(str, workers.Js.Value)> = [
-        ("name", .Text("ada")), ("small", .Number(1.0)), ("large", .BigInt(-9223372036854775808))
+        ("name", .Text("ada")), ("small", .Number(1.0)), ("large", .BigInt(std.i64.MIN))
         ("ratio", .Number(1e21)), ("next", .Undefined), ("extra", .Null)
     ]
     context.call("storage.put", [.Text("thing"), .Object(thing)])?

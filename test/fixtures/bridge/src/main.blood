@@ -86,12 +86,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
         "/ask" => .text(ask("What is Blood?")?)
         "/ask-all" => .json(ask_all(["one", "two", "three"])?)
         "/tell" => tell("one two three")?
-        "/zipped" => {
-            if req.body is .Stream(stream) {
-                return workers.Response { body: .Stream(zipped(stream)?) }
-            }
-            workers.Response.empty(400)
-        }
+        "/zipped" => if req.body is .Stream(stream) { workers.Response { body: .Stream(zipped(stream)?) } } else { .empty(400) }
         "/title" => .text(settings()?.title)
         "/version" => .text("${workers.Js.env("VERSION")?.get("id")?.as_str() is .Some(_)}")
         _ => workers.service_binding("ASSETS").fetch(req)?

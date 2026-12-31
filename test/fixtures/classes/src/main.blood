@@ -117,7 +117,7 @@ fn ask(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
     answer ?? "-"
 }
 
-fn traps(call: workers.Call) needs { workers.Js } fails { workers.Error } {
+fn traps(call: workers.Call) fails { workers.Error } {
     let items: Vec<u8> = []
     if items[call.method.len()] == 0 { fail workers.Error { message: "not here" } }
 }
@@ -161,7 +161,7 @@ pub fn main() {
             echo.on_call("whichId") { _ => try workers.durable_object_id() }
             echo.on_call("whichName") { _ => try workers.durable_object_name() }
             echo.on_call("asks") { call => try { ask(call.arg(0)?)? } }
-            echo.on_call("breaks") { _ => try { if true { fail workers.Error { name: "Broken", message: "it broke" } }; "" } }
+            echo.on_call("breaks") { _ => Result<str, workers.Error>.Err(.{ name: "Broken", message: "it broke" }) }
             echo.on_command("traps") { call => try traps(call) }
             echo.on_command("sell") { call => try { let _ = sell(call.arg(0)?)? } }
         }

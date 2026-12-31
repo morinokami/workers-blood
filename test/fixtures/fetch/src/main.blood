@@ -14,7 +14,12 @@ struct Place { country: Option<str> = .None, city: Option<str> = .None }
 enum ShopError { SoldOut, Db }
 
 impl workers.Status for ShopError {
-    fn status(e: Self) -> u16 { if e is .SoldOut { 409 } else { 500 } }
+    fn status(e: Self) -> u16 {
+        match e {
+            .SoldOut => 409
+            .Db => 500
+        }
+    }
 }
 
 const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
@@ -253,7 +258,9 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
             workers.Response.empty(204)
         }
         (_, "/big-numbers") => {
-            let sent = Numbers { small: 5, exact: 9007199254740991, large: 9007199254740993, least: std.i64.MIN, float: 1e18 }
+            let sent = Numbers {
+                small: 5, exact: 9_007_199_254_740_991, large: 9_007_199_254_740_993, least: std.i64.MIN, float: 1e18
+            }
             let back: Numbers = workers.Js.global("Object")?.call_json("assign", [.Object([]), .json(sent)])?
             let values = workers.Js.global("Object")?.call("values", [.json(sent)])?
             workers.Response.text("${back == sent} $values")

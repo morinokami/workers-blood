@@ -19,7 +19,7 @@ fn keep(traces: [workers.Trace]) needs { workers.Kv } fails { workers.Error } {
         }
         for log in trace.logs { FAILURES.put("${trace.outcome} ${log.level}", log.message)? }
         if trace.event is .Some(event) {
-            let request = std.json.decode<Request>(event) ?? Request {}
+            let request = std.json.decode<Request>(event) ?? .{}
             if request.response is .Some(answer) { FAILURES.put("status", "${answer.status}")? }
         }
     }

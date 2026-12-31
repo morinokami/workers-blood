@@ -13,8 +13,8 @@ namespace r2_fixture.contract
 const FILES: workers.R2.Bucket = workers.r2("FILES")
 const OTHER: workers.R2.Bucket = workers.r2("OTHER")
 
-fn there(object: Option<workers.R2.Object>) -> workers.R2.Object fails { workers.Error } {
-    object.clone() ?? fail workers.Error { message: "there is no object" }
+fn there(move object: Option<workers.R2.Object>) -> workers.R2.Object fails { workers.Error } {
+    object ?? fail workers.Error { message: "there is no object" }
 }
 
 fn error(message: str) -> workers.Error { workers.Error { message: message.clone() } }
@@ -331,7 +331,7 @@ pub fn responds() needs { workers.R2, workers.Streams } fails { workers.Error } 
         ([("range", "bytes=10-"), ("if-match", "\"x\"")], 412, "")
     ]
     for (headers, status, text) in requests {
-        let req = workers.Request { url: "https://example.com", headers: workers.Headers.from_pairs(headers) }
+        let req = workers.Request { url: "https://example.com", headers: .from_pairs(headers) }
         let response = FILES.respond(req, "a.txt")?
         assert response.status == status
         assert response.body.text()? == text
