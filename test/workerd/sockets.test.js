@@ -40,11 +40,17 @@ const counting = net.createServer({ allowHalfOpen: true }, (socket) => {
   socket.on("error", () => {});
   socket.pipe(socket);
 });
+/** Much more than what comes at once. */
+const speech = Array.from({ length: 50_000 }, (_, i) => `${i},`).join("");
+const talkative = net.createServer((socket) => {
+  socket.on("error", () => {});
+  socket.end(speech);
+});
 const encrypted = tls.createServer({ ...certificate, allowHalfOpen: true }, (socket) => {
   socket.on("error", () => {});
   socket.pipe(socket);
 });
-const servers = [echo, rude, cautious, overheard, silent, counting, encrypted];
+const servers = [echo, rude, cautious, overheard, silent, counting, talkative, encrypted];
 
 beforeAll(async () => {
   for (const server of servers) await once(server.listen(0, "localhost"), "listening");
@@ -76,6 +82,11 @@ test("waits for sockets with a queue", async () => {
     await ask("/poll", echo),
     "nothing yet, 0 events, 1 events, 7 true false, 5 bytes, later, 8 false true",
   );
+});
+
+test("reads a lot of bytes in their order, with a queue or without", async () => {
+  for (const path of ["/listen", "/listen-with-queue"])
+    assert.ok((await ask(path, talkative)) === speech, path);
 });
 
 test("gets what came without a queue too", async () => {

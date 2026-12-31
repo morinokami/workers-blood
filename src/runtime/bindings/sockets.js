@@ -1,11 +1,13 @@
+import { Pieces, readerOf } from "../body.js";
+
 /** A socket, and what came from the server that nobody has read yet. */
 class Connection {
   /** Whether reading waits for the server. */
   isBlocking = true;
   /** @type {Socket} */
   #socket;
-  /** @type {ReadableStreamDefaultReader<Uint8Array>} */
-  #reader;
+  /** @type {Pieces} */
+  #pieces;
   /** @type {WritableStreamDefaultWriter<Uint8Array>} */
   #writer;
   /** @type {Uint8Array} */
@@ -23,7 +25,7 @@ class Connection {
    */
   constructor(socket, event) {
     this.#socket = socket;
-    this.#reader = socket.readable.getReader();
+    this.#pieces = new Pieces(readerOf(socket.readable));
     this.#writer = socket.writable.getWriter();
     // A Durable Object would keep the connection of an event that traps, and the server its transaction.
     this.#forget = event.atEnd(() => this.close());
@@ -43,18 +45,23 @@ class Connection {
     return this.#unread.length > 0 || this.#hasEnded || this.#failure !== undefined;
   }
 
-  /** Resolves when the connection is readable. */
+  /**
+   * Resolves when the connection is readable. Only a call from Blood begins to read: that uses the buffer again of what
+   * came before, and by then Blood has a copy.
+   */
   async receive() {
-    while (!this.isReadable) await (this.#receiving ??= this.#receive());
+    if (!this.isReadable) await (this.#receiving ??= this.#receive());
   }
 
   async #receive() {
-    try {
-      const { done, value } = await this.#reader.read();
-      this.#hasEnded = done;
-      this.#unread = value ?? this.#unread;
-    } catch (error) {
-      this.#failure = error;
+    while (!this.isReadable) {
+      try {
+        const piece = await this.#pieces.next();
+        this.#hasEnded = piece === null;
+        this.#unread = piece ?? new Uint8Array(0);
+      } catch (error) {
+        this.#failure = error;
+      }
     }
     this.#receiving = undefined;
   }
@@ -88,10 +95,10 @@ class Connection {
     // That read would take the first encrypted bytes for itself.
     if (this.#receiving)
       throw new Error("the encryption can't begin while a read still waits for the server");
-    this.#reader.releaseLock();
+    this.#pieces.release();
     this.#writer.releaseLock();
     this.#socket = this.#socket.startTls();
-    this.#reader = this.#socket.readable.getReader();
+    this.#pieces = new Pieces(readerOf(this.#socket.readable));
     this.#writer = this.#socket.writable.getWriter();
   }
 
@@ -101,7 +108,7 @@ class Connection {
   }
 }
 
-/** `Sockets.Live` in `pkg/workers/sockets.blood` calls these. */
+/** `Sockets.Live` in `pkg/workers/sockets.blood` calls these. What is here already comes without a promise to wait for. */
 export const sockets = {
   /**
    * @param {import("../event.js").Event} event
@@ -138,15 +145,17 @@ export const sockets = {
    * @param {Connection} connection
    * @param {number} max
    */
-  async read(connection, max) {
-    await settles(connection.receive(), connection.isBlocking ? undefined : 0);
-    return connection.take(max);
+  read(connection, max) {
+    const take = () => connection.take(max);
+    if (connection.isReadable) return take();
+    return settles(connection.receive(), connection.isBlocking ? undefined : 0).then(take);
   },
 
   /** @param {Connection} connection */
-  async unread(connection) {
-    await settles(connection.receive(), 0);
-    return [connection.unread];
+  unread(connection) {
+    const count = () => [connection.unread];
+    if (connection.isReadable) return count();
+    return settles(connection.receive(), 0).then(count);
   },
 
   /**
@@ -154,11 +163,11 @@ export const sockets = {
    * @param {number | undefined} timeout in milliseconds
    * @param {Connection[]} connections
    */
-  async wait(timeout, ...connections) {
-    if (timeout !== 0 && !connections.some((connection) => connection.isReadable)) {
-      await settles(Promise.race(connections.map((connection) => connection.receive())), timeout);
-    }
-    return connections.map((connection) => connection.isReadable);
+  wait(timeout, ...connections) {
+    const check = () => connections.map((connection) => connection.isReadable);
+    if (timeout === 0 || check().includes(true)) return check();
+    const received = Promise.race(connections.map((connection) => connection.receive()));
+    return settles(received, timeout).then(check);
   },
 
   /**

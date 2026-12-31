@@ -72,6 +72,29 @@ priv fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock
     std.text.from_utf8_lossy(all)
 }
 
+/// All that a server says until it hangs up.
+priv fn listen(port: u16, with_queue: bool = false) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, with_queue)?
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, .of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let all = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut all, 10_000) {
+            .Ok(0) => break
+            .Ok(_) => {}
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e.clone() }
+                let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+            }
+        }
+    }
+    std.text.from_utf8_lossy(all)
+}
+
 /// Never closes its connection.
 priv fn hold(port: u16, then: str) -> str needs { workers.Live } fails { std.sys.IoError } {
     let fd = workers.connect("localhost", port, tls: .Off)?
@@ -119,6 +142,8 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
             "/echo" => echo(port, req.query("host") ?? "localhost")?
             "/poll" => poll(port)?
             "/insist" => insist(port)?
+            "/listen" => listen(port)?
+            "/listen-with-queue" => listen(port, true)?
             "/hold" => hold(port, req.query("then") ?? "")?
             "/encrypted" => encrypted(port)?
             "/upgrade-early" => upgrade(port, true)?

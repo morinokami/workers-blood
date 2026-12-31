@@ -25,11 +25,51 @@ import { Event } from "./event.js";
 const FIRST_PIECE = 4 * 1024;
 const LARGEST_PIECE = 64 * 1024;
 
-/**
- * The bodies Blood takes piece by piece: the reader, how large the next piece can be, and the buffer for it, if there is
- * one. Blood copies a piece before it asks for the next one, which can have the same buffer then.
- * @type {WeakMap<object, { reader: BodyReader, size: number, space: Uint8Array | undefined }>}
- */
+/** What a reader takes from a stream piece by piece. */
+export class Pieces {
+  #reader;
+  /** How large the next piece can be. */
+  #size = FIRST_PIECE;
+  /** The buffer for it, if there is one. @type {Uint8Array | undefined} */
+  #space;
+
+  /** @param {BodyReader} reader */
+  constructor(reader) {
+    this.#reader = reader;
+  }
+
+  /**
+   * The next piece, or null at the end. The one after it can have the same buffer, so Blood has to have a copy by then.
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async next() {
+    if (!(this.#reader instanceof ReadableStreamBYOBReader)) {
+      const { done, value } = await this.#reader.read();
+      return done ? null : value;
+    }
+    // Reading takes the buffer away. It only comes back with a piece, and a program can read on after the end, or after a
+    // failure.
+    const space = this.#space ?? new Uint8Array(this.#size);
+    const { length } = space;
+    this.#space = undefined;
+    const { done, value } = await this.#reader.read(space);
+    if (done) return null;
+    if (value.length === length && length < LARGEST_PIECE) this.#size = length * 4;
+    else this.#space = new Uint8Array(value.buffer);
+    return value;
+  }
+
+  cancel() {
+    return this.#reader.cancel();
+  }
+
+  /** Leaves the rest of the stream to somebody else. */
+  release() {
+    this.#reader.releaseLock();
+  }
+}
+
+/** The bodies that Blood has begun to take. @type {WeakMap<object, Pieces>} */
 const begun = new WeakMap();
 
 /** How the bodies are compressed that `tee` made of compressed ones. @type {WeakMap<object, string>} */
@@ -87,31 +127,18 @@ export const stream = {
 
   /** @param {BodySource} source */
   async next(source) {
-    let body = begun.get(source);
-    if (!body) {
+    let pieces = begun.get(source);
+    if (!pieces) {
       const readable = readableOf(source);
       if (!readable) return null;
       const reader =
         readable instanceof ReadableStream && isFromCloudflare(source)
           ? readerOf(readable)
           : readable.getReader();
-      body = { reader, size: FIRST_PIECE, space: undefined };
-      begun.set(source, body);
+      pieces = new Pieces(reader);
+      begun.set(source, pieces);
     }
-    if (!(body.reader instanceof ReadableStreamBYOBReader)) {
-      const { done, value } = await body.reader.read();
-      return done ? null : value;
-    }
-    // Reading takes the buffer away. It only comes back with a piece, and a program can read on after the end, or after a
-    // failure.
-    const space = body.space ?? new Uint8Array(body.size);
-    const { length } = space;
-    body.space = undefined;
-    const { done, value } = await body.reader.read(space);
-    if (done) return null;
-    if (value.length === length && length < LARGEST_PIECE) body.size = length * 4;
-    else body.space = new Uint8Array(value.buffer);
-    return value;
+    return pieces.next();
   },
 
   /** @param {BodySource} source */
@@ -124,6 +151,6 @@ export const stream = {
 
   /** @param {BodySource} source */
   cancel(source) {
-    return (begun.get(source)?.reader ?? readableOf(source))?.cancel();
+    return (begun.get(source) ?? readableOf(source))?.cancel();
   },
 };
