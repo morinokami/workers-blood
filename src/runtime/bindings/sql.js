@@ -53,6 +53,9 @@ export const sql = {
   },
 };
 
+/** Statements that set what `changes()` gives. After any other, it can be the number of an earlier one. */
+const CHANGES = /^\s*(?:insert|update|delete|replace)\b/i;
+
 /**
  * @param {SqlStorage} database
  * @param {Statement} statement
@@ -63,12 +66,15 @@ function execute(database, ...[wantsRows, statement, params]) {
     const cursor = database.exec(statement, ...params);
     return [cursor.columnNames, [...cursor.raw()]];
   }
-  const counts = () => [...database.exec("SELECT total_changes(), changes()").raw()][0];
-  const [before] = counts();
+  const before = CHANGES.test(statement) ? undefined : countsOf(database).total;
   database.exec(statement, ...params).toArray();
-  const [after, changed] = counts();
-  // SQLite goes on giving the number of the last statement that could change something.
-  return after === before ? 0 : Number(changed);
+  const { total, last } = countsOf(database);
+  return total === before ? 0 : Number(last);
+}
+
+/** How many rows all statements have changed so far, and the last one that could. @param {SqlStorage} database */
+function countsOf(database) {
+  return database.exec("SELECT total_changes() AS total, changes() AS last").one();
 }
 
 /**

@@ -120,6 +120,8 @@ priv fn changes() needs { sql.Db } fails { sql.Error } {
     assert sql"INSERT INTO stock VALUES (${"salt"}, 1) RETURNING name".exec()? == 1
     assert sql"DELETE FROM stock WHERE amount > 1".exec()? == 2
     assert sql"DELETE FROM stock".exec()? == 1
+    assert sql"REPLACE INTO stock VALUES (${"rice"}, 2)".exec()? == 1
+    assert sql"/* again */ REPLACE INTO stock VALUES (${"rice"}, 3)".exec()? == 1
 }
 
 priv fn batches() needs { sql.Db } fails { sql.Error } {
@@ -198,7 +200,10 @@ priv fn limits() needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO pairs VALUES (${"a"}, ${most + 2}), (${"b"}, $most)".exec()?
     // These change nothing, whatever came before.
     assert sql"SELECT * FROM pairs".exec()? == 0
+    assert sql"SELECT replace(name, 'a', 'c') FROM pairs".exec()? == 0
+    assert sql"WITH new (a) AS (VALUES (3)) SELECT a FROM new".exec()? == 0
     assert sql"CREATE TABLE more (a)".exec()? == 0
+    assert sql"WITH new (a) AS (VALUES (1), (2)) INSERT INTO more SELECT a FROM new".exec()? == 2
     // JavaScript rounds the first one, so it is refused.
     assert (try sql"SELECT n FROM pairs WHERE name = 'a'".scalar<i64>()) == .Err(.Decode)
     assert sql"SELECT CAST(n AS TEXT) FROM pairs WHERE name = 'a'".scalar<str>()? == "9007199254740993"
