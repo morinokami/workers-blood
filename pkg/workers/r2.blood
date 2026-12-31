@@ -490,8 +490,8 @@ priv fn read_object(move r: workers.internal.Reader) -> Option<R2.Object> {
 
 /// R2 doesn't take a body of unknown length. If it is the one of the request, only the client can do something about
 /// that.
-priv fn refused_body(e: Error, value: Body) -> Error {
-    if !e.message.contains("must have a known length") { return e.clone() }
+priv fn refused_body(move e: Error, value: Body) -> Error {
+    if !e.message.contains("must have a known length") { return e }
     if value == .Stream(Stream { source: EVENT }) {
         return Error { status: 411, message: "the request has to say how long it is, in a content-length header" }
     }

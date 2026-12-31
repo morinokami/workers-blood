@@ -333,9 +333,9 @@ priv struct End {
     attachment: Option<Vec<u8>> = .None
 }
 
-priv fn Connections.connect(mut c: Connections, tags: Option<Vec<str>>) -> (WebSocket, Response) {
+priv fn Connections.connect(mut c: Connections, move tags: Option<Vec<str>>) -> (WebSocket, Response) {
     let socket = WebSocket { ref: Js.Ref { id: c.ends.len().to_u32() } }
-    c.ends.push(End { tags: tags.clone() })
+    c.ends.push(End { tags })
     c.ends.push(End {})
     (socket, Response { status: 101, body: .Stream(Stream { source: socket.peer().ref }) })
 }
@@ -378,7 +378,7 @@ pub layer WebSockets.Memory: WebSockets {
             if tag.len() > 256 { fail Error { message: "\"$tag\" is longer than the max tag length (256 characters)." } }
             if !distinct.contains(tag) { distinct.push(tag.clone()) }
         }
-        Shared.with_mutex(all) { mut c => c.connect(.Some(distinct.clone())) }
+        Shared.with_mutex(all) { mut c => c.connect(.Some(distinct)) }
     }
 
     fn connect(response: Response) -> WebSocket fails { Error } {

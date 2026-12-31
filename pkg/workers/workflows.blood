@@ -488,8 +488,7 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
             fail Error { name: "TypeError", message }
         }
         // As in a Worker, `null` is no output.
-        let kept: Option<str> = if value is .Null { .None } else { .Some(output.clone()) }
-        Shared.with_mutex(all) { mut all => all[at].output = kept.clone() }
+        Shared.with_mutex(all) { mut all => all[at].output = if value is .Null { .None } else { .Some(output.clone()) } }
     }
 
     fn created(binding: str) -> Vec<Workflow.Run> {
