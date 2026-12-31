@@ -146,16 +146,15 @@ export const sockets = {
    * @param {number} max
    */
   read(connection, max) {
-    const take = () => connection.take(max);
-    if (connection.isReadable) return take();
-    return settles(connection.receive(), connection.isBlocking ? undefined : 0).then(take);
+    if (connection.isReadable) return connection.take(max);
+    const received = settles(connection.receive(), connection.isBlocking ? undefined : 0);
+    return received.then(() => connection.take(max));
   },
 
   /** @param {Connection} connection */
   unread(connection) {
-    const count = () => [connection.unread];
-    if (connection.isReadable) return count();
-    return settles(connection.receive(), 0).then(count);
+    if (connection.isReadable) return [connection.unread];
+    return settles(connection.receive(), 0).then(() => [connection.unread]);
   },
 
   /**
@@ -164,10 +163,10 @@ export const sockets = {
    * @param {Connection[]} connections
    */
   wait(timeout, ...connections) {
-    const check = () => connections.map((connection) => connection.isReadable);
-    if (timeout === 0 || check().includes(true)) return check();
+    const readable = areReadable(connections);
+    if (timeout === 0 || readable.includes(true)) return readable;
     const received = Promise.race(connections.map((connection) => connection.receive()));
-    return settles(received, timeout).then(check);
+    return settles(received, timeout).then(() => areReadable(connections));
   },
 
   /**
@@ -193,6 +192,11 @@ export const sockets = {
     connection.close();
   },
 };
+
+/** @param {Connection[]} connections */
+function areReadable(connections) {
+  return connections.map((connection) => connection.isReadable);
+}
 
 /**
  * Waits for a promise, and says whether it settled in time.

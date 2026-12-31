@@ -240,6 +240,20 @@ test("doesn't hand on an instance that was cancelled after its last wait", async
   assert.equal(instances, 2);
 });
 
+test("leaves the instance alone once the event is over", async () => {
+  const pool = new Pool(program);
+  const first = eventThat(() => {});
+  await pool.run(first);
+  for (const late of /** @type {const} */ (["cancel", "interrupt"])) {
+    const next = eventThat(async () => {
+      await waiting();
+      first[late](new Error("this is for the first event"));
+    });
+    await pool.run(next);
+  }
+  assert.equal(instances, 1);
+});
+
 test("cleans up whatever became of the event, and keeps it alive without failing twice", async () => {
   const pool = new Pool(program);
   let cleanups = 0;

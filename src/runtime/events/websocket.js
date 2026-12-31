@@ -18,8 +18,11 @@ const queues = new WeakMap();
  * @param {unknown[]} details
  */
 function handle(pool, scope, kind, socket, ...details) {
-  const run = () => pool.run(new Event(kind, scope, [socket, ...details]));
-  const done = (queues.get(socket) ?? Promise.resolve()).then(run, run);
+  const event = new Event(kind, scope, [socket, ...details]);
+  const done = (queues.get(socket) ?? Promise.resolve()).then(
+    () => pool.run(event),
+    () => pool.run(event),
+  );
   queues.set(socket, done);
   return done;
 }

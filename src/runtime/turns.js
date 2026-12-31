@@ -63,14 +63,19 @@ export class Turns {
   #called(args) {
     if (this.#isOver) return Promise.resolve();
     const answer = Promise.withResolvers();
-    const start = () => {
-      this.args = args;
-      this.#answer = answer;
-      this.#next.resolve(true);
-    };
-    if (this.#answer) this.#waiting.push(start);
-    else start();
+    if (this.#answer) this.#waiting.push(() => this.#start(args, answer));
+    else this.#start(args, answer);
     return answer.promise;
+  }
+
+  /**
+   * @param {any[]} args
+   * @param {PromiseWithResolvers<unknown>} answer
+   */
+  #start(args, answer) {
+    this.args = args;
+    this.#answer = answer;
+    this.#next.resolve(true);
   }
 
   /**

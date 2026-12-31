@@ -20,12 +20,8 @@ export class Event {
   #details;
   /** Aborts when nobody waits for the answer any more. @type {AbortSignal | undefined} */
   signal;
-  /** `Instance.interrupt` of the instance that handles this event. @type {(error?: Error) => void} */
-  interrupt = () => {};
-  /** `Instance.cancel` of that instance. @type {(reason: unknown) => void} */
-  cancel = () => {};
-  /** `Instance.whenWaiting` of that instance. @type {(act: () => void) => void} */
-  whenWaiting = (act) => act();
+  /** What runs the program for this event, for as long as it does. @type {import("./instance.js").Instance | undefined} */
+  #instance;
   /** Whether the answer is out. From then on the handler doesn't stop because the client leaves. */
   answered = false;
   /** What the handler failed with. @type {Error | undefined} */
@@ -156,6 +152,28 @@ export class Event {
     return this.expectUnanswered(...response);
   }
 
+  /** Does what `Instance.interrupt` says, while the program runs. @param {Error} [error] */
+  interrupt(error) {
+    this.#instance?.interrupt(error);
+  }
+
+  /** Does what `Instance.cancel` says, while the program runs. @param {unknown} reason */
+  cancel(reason) {
+    this.#instance?.cancel(reason);
+  }
+
+  /** Does `act` when `Instance.whenWaiting` says, and not at all once the event is over. @param {() => void} act */
+  whenWaiting(act) {
+    if (this.#instance) this.#instance.whenWaiting(act);
+    else if (!this.#isOver) act();
+  }
+
+  /** Nobody waits for the answer any more. */
+  leave() {
+    if (this.answered) this.wrapUp();
+    else this.cancel(this.signal?.reason);
+  }
+
   /** The client has its answer, or is gone. */
   wrapUp() {
     // A Durable Object can go on for as long as it likes.
@@ -166,15 +184,18 @@ export class Event {
 
   /**
    * A program starts to run for the event. For a batch of messages, several can do that, one after the other.
+   * @param {import("./instance.js").Instance} instance
    * @param {Tracing} [tracing]
    */
-  begin(tracing) {
+  begin(instance, tracing) {
+    this.#instance = instance;
     this.#isOver = false;
     this.spans = new Spans(tracing);
   }
 
-  /** The program is done. Runs the cleanups. */
+  /** The program is done, and the instance can have another event. Runs the cleanups. */
   end() {
+    this.#instance = undefined;
     this.#isOver = true;
     this.spans.endAll();
     const cleanups = [...this.#cleanups];

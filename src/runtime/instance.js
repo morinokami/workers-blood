@@ -9,6 +9,7 @@ import { asBytes, decodeText, encodeText, Reader, Writer } from "./codec.js";
 import { describeError } from "./error.js";
 import { host } from "./host.js";
 import { json } from "./json.js";
+import { Spans } from "./spans.js";
 import { explainTrap } from "./trap.js";
 
 /** The module name of every import. The number goes up when the imports or the encoding change. */
@@ -84,8 +85,7 @@ export class Instance {
   #interruption;
   /** Whether `main` only runs to tell what it handles. */
   #describing;
-  /** @type {import("./spans.js").Spans | undefined} */
-  #spans;
+  #spans = new Spans();
 
   /**
    * @param {WebAssembly.Module} module
@@ -173,7 +173,7 @@ export class Instance {
 
   /** @param {{ env?: unknown, ctx?: unknown, spans?: import("./spans.js").Spans }} event */
   #begin(event) {
-    this.#spans = event.spans;
+    this.#spans = event.spans ?? new Spans();
     this.#nextRef = REF_FIRST_FREE;
     this.#refs = new Map(
       /** @type {[number, unknown][]} */ ([
@@ -317,8 +317,8 @@ export class Instance {
         payloadPtr >>> 0,
         (payloadPtr >>> 0) + (payloadLen >>> 0),
       );
-      const act = () => operate(op, this.#deref(target >>> 0), name, args);
-      const result = this.#spans ? this.#spans.within(act) : act();
+      // Without a name, because a bundle of Wrangler sets that each time (`keep_names`), which takes 0.12 µs.
+      const result = this.#spans.within(() => operate(op, this.#deref(target >>> 0), name, args));
       if (op === OP_START) {
         const started = Promise.resolve(result);
         // Whoever waits for it sees the failure, and nobody has to.
@@ -580,28 +580,23 @@ export class Pool {
    * @param {import("./event.js").Event} event
    */
   async #run(instance, event) {
-    event.begin(this.#tracing);
-    event.interrupt = (error) => instance.interrupt(error);
-    event.cancel = (reason) => instance.cancel(reason);
-    event.whenWaiting = (act) => instance.whenWaiting(act);
+    event.begin(instance, this.#tracing);
     const { signal } = event;
-    const leave = () => (event.answered ? event.wrapUp() : event.cancel(signal?.reason));
-    let isListening = false;
-    if (signal?.aborted) leave();
+    /** @type {(() => void) | undefined} */
+    let leave;
+    if (signal?.aborted) event.leave();
     else if (signal)
       instance.whenWaiting(() => {
         // Something that the program called can have aborted it.
-        if (signal.aborted) return leave();
-        isListening = true;
+        if (signal.aborted) return event.leave();
+        leave = event.leave.bind(event);
         signal.addEventListener("abort", leave);
       });
     try {
       // When this throws, the instance is left to the garbage collector.
       await instance.run(event);
     } finally {
-      // From here on, the instance can have another event.
-      event.interrupt = event.cancel = event.whenWaiting = () => {};
-      if (isListening) signal?.removeEventListener("abort", leave);
+      if (leave) signal?.removeEventListener("abort", leave);
       event.end();
     }
     if (instance.isReusable && this.#idle.length < MAX_IDLE_INSTANCES) this.#idle.push(instance);

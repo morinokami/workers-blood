@@ -46,8 +46,10 @@ export const sql = {
    */
   storage(event, statements) {
     const storage = storageOf(event);
-    const run = () => statements.map((statement) => execute(storage.sql, ...statement));
-    return statements.length === 1 ? run() : storage.transactionSync(run);
+    if (statements.length === 1) return [execute(storage.sql, ...statements[0])];
+    return storage.transactionSync(() =>
+      statements.map((statement) => execute(storage.sql, ...statement)),
+    );
   },
 };
 
