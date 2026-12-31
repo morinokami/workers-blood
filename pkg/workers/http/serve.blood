@@ -97,20 +97,19 @@ priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http
         rx.push_str(req.query_string())
     }
     let target = std.bytes.Span { off: 0, len: rx.len().to_u32() }
-    let fields = req.headers.clone()
+    let header_count = req.headers.len()
+    for (name, value) in req.headers.entries() { push_header(mut rx, name, value)? }
     // Requests from other Workers have none, and a native server lets none through without it.
-    if !fields.contains("host") { fields.append("host", host(req.url)) }
-    for (name, value) in fields.entries() {
-        // The application would take what comes after a line break for another header.
-        if breaks_line(name) || breaks_line(value) { fail Refused { status: 400 } }
-        rx.push_str("$name: $value\r\n")
+    if !req.headers.contains("host") {
+        push_header(mut rx, "host", host(req.url))?
+        header_count += 1
     }
     let headers = std.bytes.Span { off: target.len, len: rx.len().to_u32() - target.len }
     let length = req.headers.get("content-length")
     let request = http.Request {
         head: http.RequestHead {
             method, target, path_len, minor: 1, headers,
-            header_count: fields.len().to_u32(),
+            header_count: header_count.to_u32(),
             content_length: (length ?? "").parse_u64() ?? 0,
             chunked: length is .None && !(req.body is .Empty),
             keep_alive: true,
@@ -120,6 +119,15 @@ priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http
     }
     let policy = route(router, mut request)?
     (request, policy)
+}
+
+priv fn push_header(mut rx: std.bytes.Bytes, name: str, value: str) fails { Refused } {
+    // The application would take what comes after a line break for another header.
+    if breaks_line(name) || breaks_line(value) { fail Refused { status: 400 } }
+    rx.push_str(name)
+    rx.push_str(": ")
+    rx.push_str(value)
+    rx.push_str("\r\n")
 }
 
 priv fn breaks_line(text: str) -> bool { text.find_byte_from(0, { b => b is '\r' | '\n' }) is .Some(_) }

@@ -77,7 +77,8 @@ priv fn describe(meta: http.RequestMeta, req: http.Request, body: http.Completed
     let path = std.text.from_utf8_lossy(req.path())
     let target = "$path ${req.param(0) ?? "-"} ${req.param(1) ?? "-"} ${std.text.from_utf8_lossy(req.query())}"
     let route = "${req.route_pattern() ?? "-"} ${meta.match_status} ${meta.route_id}"
-    "${req.head.method} $target $kind ${req.body_bytes().len()} ${req.header("host") ?? "-"} $route"
+    let headers = "${req.head.header_count} ${req.header("host") ?? "-"}"
+    "${req.head.method} $target $kind ${req.body_bytes().len()} $headers $route"
 }
 
 priv fn raw(headers: str) -> http.Response {
@@ -239,8 +240,10 @@ test "takes the host from the URL when no header names it" {
         provide { Probe } {
             for (url, host) in [("http://a:81/files/b", "a:81"), ("/files/http://a/b", "")] {
                 let text = workers.http.answer_exchange(.get(url))?.body.text()?
-                assert text.contains("empty 0 $host /files/*rest")
+                assert text.contains("empty 0 1 $host /files/*rest")
             }
+            let named = workers.Request.get("http://a:81/files/b").with_header("Host", "b")
+            assert workers.http.answer_exchange(named)?.body.text()?.contains("empty 0 1 b /files/*rest")
         }
     }
 }
