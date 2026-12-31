@@ -47,8 +47,9 @@
 - `templates/default` and `test/fixtures/{existing,monorepo,project,same-package}` are projects of their own. Neither `vp run check` nor `blood test` sees their Blood code, but
   `test/cli/project.test.js` does. That takes three minutes. For a change in the template, `-t "own tests|in workerd"` is enough
 - `templates/default/AGENTS.md` is for the projects that `workers-blood init` makes, and not for this repository
-- In `pkg/`, write `pub` or `priv` in front of every function and type: what has neither is public. The operations of services and layers do without. In a service,
-  `priv` seals an operation: nobody else can call it then, or write a layer for it
+- Write `pub` or `priv` in front of every function, type and constant, also in the examples and the docs. What has neither is public today, and a later Blood will
+  hide it. `test/fixtures/compat` does without, because it stands for the programs of others, and so do the operations of services and layers. In a service, `priv`
+  seals an operation: nobody else can call it then, or write a layer for it
 - When a function keeps a `str` that it gets, or hands it to a service whose result can hold text, write `copy_of(name)` and not `name.clone()`. Otherwise a function that
   passes on a `str` of its own can't return the result when it is called with a view such as `req.path()`. Test it with such a function
 - What a closure fails with goes to whoever wrote the closure. If your function has to know, take one that returns a `Result`, as `workers.on_fetch` does
