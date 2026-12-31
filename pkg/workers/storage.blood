@@ -83,7 +83,7 @@ pub fn Storage.get_bytes(key: str) -> Option<Vec<u8>> needs { Storage } fails { 
 
 /// Stores bytes, which JavaScript reads as a `Uint8Array`.
 pub fn Storage.put_bytes(key: str, value: [u8]) needs { Storage } fails { Error } {
-    Storage.put_value(key, .Bytes(std.slice.to_vec(value)))?
+    Storage.put_value(key, .Bytes(value.to_vec()))?
 }
 
 /// Deletes `key`, and says whether it was there.

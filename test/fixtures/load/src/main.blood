@@ -60,11 +60,11 @@ fn answer(req: workers.Request, path: str) -> workers.Response needs { workers.L
     let key = req.query("key") ?? ""
     match path {
         "/climb" => {
-            let seed = std.num.parse_u64(req.query("seed") ?? "1") ?? 1
+            let seed = (req.query("seed") ?? "").parse_u64() ?? 1
             workers.Response.text(climb(6, mut seed))
         }
         "/wait" => {
-            let ms = std.num.parse_u64(req.query("ms") ?? "0") ?? 0
+            let ms = (req.query("ms") ?? "").parse_u64() ?? 0
             std.time.sleep(std.time.millis(ms.to_i64()))
             workers.Response.text("waited")
         }

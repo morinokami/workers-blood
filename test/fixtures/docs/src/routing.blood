@@ -70,7 +70,7 @@ fn log_out(req: workers.Request) -> workers.Response needs { workers.Kv } fails 
 test "a session starts and ends" {
     provide { workers.Memory } {
         let set = log_in("Ada")?.header("set-cookie") ?? ""
-        let req = workers.Request.get("/admin").with_header("cookie", std.text.split(set, ";")[0].clone())
+        let req = workers.Request.get("/admin").with_header("cookie", set.split(";")[0].clone())
         assert handle(req)?.body == .Text("Hello, Ada!")
         assert (log_out(req)?.header("set-cookie") ?? "").contains("Max-Age=0")
         assert (try handle(req)) == .Err(workers.Error { status: 401, message: "log in again" })

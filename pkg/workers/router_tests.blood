@@ -93,7 +93,7 @@ test "a route can have several names" {
 
 test "an answer can be made from a part of the path" {
     let r = workers.router(.get("/green-tea"))
-    r.get("/:name") { path => .text(std.text.replace(path.get("name"), "-", " ")) }
+    r.get("/:name") { path => .text(path.get("name").replace("-", " ")) }
     assert r.finish().body == .Text("green tea")
 }
 

@@ -61,7 +61,7 @@ fn upload(req: workers.Request, key: str) -> workers.Response needs { workers.R2
     }
     let upload = FILES.resume_multipart_upload(key, upload_id)
     if req.query("partNumber") is .Some(text) {
-        let part_number = std.text.parse_u64(text) catch {
+        let part_number = text.parse_u64() catch {
             _ => fail workers.Error { status: 400, message: "$text is no number" }
         }
         return .json(upload.upload_part(part_number, req.body)?)

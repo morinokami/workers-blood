@@ -44,7 +44,7 @@ priv fn integer_placeholders(statement: str, params: [sql.Val]) -> Vec<(u64, u64
             '?' => {
                 // A bare `?` has the number after the largest so far.
                 let digits = statement[start + 1..end]
-                let number = if digits.is_empty() { largest + 1 } else { std.text.parse_u64(digits) ?? 0 }
+                let number = if digits.is_empty() { largest + 1 } else { digits.parse_u64() ?? 0 }
                 // The database has something to say about a parameter that isn't there.
                 if number == 0 || number > params.len() { return [] }
                 largest = std.num.max(largest, number)
@@ -98,7 +98,7 @@ priv enum Place {
 }
 
 priv fn Place.after(place: Place, token: str) -> Place {
-    match (place, std.text.ascii_upper_str(token)) {
+    match (place, token.ascii_upper_str()) {
         (.Before, "CREATE") => .Create
         (.Create, "TEMP" | "TEMPORARY") => .Create
         (.Create, "TRIGGER") => .Trigger
@@ -110,7 +110,7 @@ priv fn Place.after(place: Place, token: str) -> Place {
 }
 
 priv fn is_blank(token: str) -> bool {
-    std.text.trim_view(token) == "" || token.starts_with("--") || token.starts_with("/*")
+    token.trim_view() == "" || token.starts_with("--") || token.starts_with("/*")
 }
 
 /// Where the token that starts at `start` ends: a string, a quoted name, a comment, a parameter, a word, or a single
@@ -124,16 +124,16 @@ priv fn token_end(text: str, start: u64) -> u64 {
         '[' => after(text, start + 1, "]")
         '-' if next == '-' => after(text, start, "\n")
         '/' if next == '*' => after(text, start + 2, "*/")
-        '?' => std.text.skip_bytes(text, start + 1, { b => std.text.is_ascii_digit(b) })
-        ':' | '@' | '$' => std.text.skip_bytes(text, start + 1, { b => is_word_byte(b) })
-        b if is_word_byte(b) => std.text.skip_bytes(text, start + 1, { b => is_word_byte(b) })
+        '?' => text.skip_bytes(start + 1, { b => std.text.is_ascii_digit(b) })
+        ':' | '@' | '$' => text.skip_bytes(start + 1, { b => is_word_byte(b) })
+        b if is_word_byte(b) => text.skip_bytes(start + 1, { b => is_word_byte(b) })
         _ => start + 1
     }
 }
 
 /// The end of the first `closing` from `start` on.
 priv fn after(text: str, start: u64, closing: str) -> u64 {
-    let found = std.text.find_from(text, closing, start) ?? return text.len()
+    let found = text.find_from(closing, start) ?? return text.len()
     found + closing.len()
 }
 

@@ -33,7 +33,7 @@ fn values() -> Vec<(Js.Value, str)> {
 
 fn bytes_of(hex: str) -> Vec<u8> fails { Malformed } {
     let bytes = std.bytes.Bytes.new()
-    let _ = bytes.push_hex_decoded(std.text.replace(hex, " ", ""))?
+    let _ = bytes.push_hex_decoded(hex.replace(" ", ""))?
     bytes.into_vec()
 }
 

@@ -18,7 +18,7 @@ fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { w
         .Bytes(bytes) => return socket.send_bytes(bytes)?
         .Text(text) => text
     }
-    let words = std.text.split_once(text, " ") ?? std.text.Pair { before: text.clone(), after: "" }
+    let words = text.split_once(" ") ?? std.text.Pair { before: text.clone(), after: "" }
     let rest = words.after
     match words.before {
         "echo" => socket.send(rest)?

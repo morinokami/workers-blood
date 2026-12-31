@@ -45,7 +45,7 @@ fn beginning(url: str) -> str needs { http.Client, std.sys.Clock } fails { http.
 
 /// Sends a request to every URL in `urls`, at most three at a time.
 fn all(urls: str) -> str needs { http.Client } {
-    let reqs = [impatient(url) for url in std.text.split(urls, ",")]
+    let reqs = [impatient(url) for url in urls.split(",")]
     let text = ""
     for result in http.Client.execute_all(reqs, 3) { text.push("${outcome(result)}\n") }
     text

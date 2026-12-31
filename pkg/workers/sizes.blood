@@ -148,7 +148,7 @@ priv fn number_in_v8(text: str) -> u64 {
 /// The place in a list that JavaScript takes the name of a field for, and that V8 writes as a number. Any other name has
 /// the first number that is too large for one.
 priv fn index_of(name: str) -> u64 {
-    let n = std.text.parse_u64(name) ?? return NO_INDEX
+    let n = name.parse_u64() ?? return NO_INDEX
     if n < NO_INDEX && "$n" == name { n } else { NO_INDEX }
 }
 

@@ -40,7 +40,7 @@ fn note_failure<T>(run: workers.Workflow.Run, outcome: Result<T, workers.Error>)
 /// Notes another attempt, and returns how many there were.
 fn attempt(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
     note(run, "attempt")?
-    std.text.count(NOTES.get(run.id)? ?? "", "attempt\n")
+    (NOTES.get(run.id)? ?? "").count("attempt\n")
 }
 
 /// Works at the third attempt.
@@ -211,9 +211,9 @@ fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
         }
         "goes to the limits" => {
             // With its quotes, this is 1 MiB as JSON.
-            let large = run.do(std.text.repeat("x", 256)) { Result<str, str>.Ok(std.text.repeat("x", 1_048_574)) }?
+            let large = run.do("x".repeat(256)) { Result<str, str>.Ok("x".repeat(1_048_574)) }?
             note(run, "${large.len()}")?
-            run.command(std.text.repeat("x", 257)) { try note(run, "runs") }?
+            run.command("x".repeat(257)) { try note(run, "runs") }?
         }
         _ => fail workers.Error { message: "there is no case ${params.case}" }
     }
@@ -231,7 +231,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
     let instance = CASES.get(req.query("id") ?? "")
     match req.path() {
         "/create" => {
-            let nap = std.text.parse_i64(req.query("nap") ?? "") ?? 0
+            let nap = (req.query("nap") ?? "").parse_i64() ?? 0
             let params = Params { case: req.query("case") ?? "", nap, order: ORDER_ID }
             workers.Response.text(CASES.create(params, id: req.query("id"))?.id)
         }

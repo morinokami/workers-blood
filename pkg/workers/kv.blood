@@ -370,7 +370,7 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
             fail Error { message: "KV PUT failed: 413 Value length of ${value.len()} exceeds limit of $limit." }
         }
         let expires_at = expiration(options, std.sys.Clock.wall())?
-        let entry = Kv.Entry { value: std.slice.to_vec(value), metadata: checked_metadata(options.metadata)? }
+        let entry = Kv.Entry { value: value.to_vec(), metadata: checked_metadata(options.metadata)? }
         Shared.with_mutex(data) { mut m =>
             m.insert((binding.clone(), key.clone()), Kv.Stored { entry, expires_at })
         }

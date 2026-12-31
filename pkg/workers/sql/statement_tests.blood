@@ -51,11 +51,11 @@ test "a position in what was sent is found again in the original" {
     let statement = "SELECT ?, 'ä' + ? FORM t"
     let sent = sent(statement, params)?
     for word in ["SELECT", ", 'ä'", "FORM", "t"] {
-        assert original_position(statement, params, std.text.rfind(sent, word)?) == std.text.rfind(statement, word)?
+        assert original_position(statement, params, sent.rfind(word)?) == statement.rfind(word)?
     }
     // All of the cast stands for the placeholder.
-    assert original_position(statement, params, std.text.find(sent, "+CAST")?) == 7
-    assert original_position(statement, params, std.text.find(sent, "INTEGER")?) == 7
+    assert original_position(statement, params, sent.find("+CAST")?) == 7
+    assert original_position(statement, params, sent.find("INTEGER")?) == 7
 }
 
 test "a script falls into its statements" {

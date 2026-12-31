@@ -9,7 +9,7 @@ fn header(value: str, options: CookieOptions = .{}) -> str {
 /// A request that brings the cookie of `header(value)` back.
 fn echo(value: str) -> Request {
     let set = header(value)
-    let pair = std.text.split(set, ";")[0].clone()
+    let pair = set.split(";")[0].clone()
     Request.get("/").with_header("cookie", pair)
 }
 
@@ -30,15 +30,15 @@ test "only a time of zero deletes a cookie" {
 test "a response can have several cookies" {
     let response = Response.text("").with_cookie("a", "1").with_cookie("b", "2")
     let cookies = response.headers.get_all("set-cookie")
-    assert [std.text.split(cookie, ";")[0].clone() for cookie in cookies] == ["a=1", "b=2"]
+    assert [cookie.split(";")[0].clone() for cookie in cookies] == ["a=1", "b=2"]
 }
 
 test "any text comes back as it was" {
     let text = ""
-    for c in 0u32..0x3000 { std.text.push_scalar(mut text, c) }
-    std.text.push_scalar(mut text, 0xFFFF)
-    std.text.push_scalar(mut text, 0x1FA78)
-    std.text.push_scalar(mut text, 0x10FFFF)
+    for c in 0u32..0x3000 { text.push_scalar(c) }
+    text.push_scalar(0xFFFF)
+    text.push_scalar(0x1FA78)
+    text.push_scalar(0x10FFFF)
     assert echo(text).cookie("a") == .Some(text)
     for value in ["", " ", "\"\"", "\"a\"", "a=b", "100%", "%41", "a+b"] {
         assert echo(value).cookie("a") == .Some(value.clone())

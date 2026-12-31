@@ -32,8 +32,8 @@ test "creates instances, each with an ID of its own" {
 
 test "refuses the IDs that Cloudflare refuses" {
     provide { workers.Memory } {
-        let _ = ORDERS.create("", id: .Some(std.text.repeat("x", 100)))?
-        for id in ["", "-a", "a b", "ada@example.com", "ü", std.text.repeat("x", 101)] {
+        let _ = ORDERS.create("", id: .Some("x".repeat(100)))?
+        for id in ["", "-a", "a b", "ada@example.com", "ü", "x".repeat(101)] {
             assert (try ORDERS.create("", id: .Some(id.clone()))) is .Err(workers.Error { status: 400, .. })
         }
         let _ = ORDERS.create("", id: .Some("one"))?

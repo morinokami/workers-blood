@@ -39,7 +39,7 @@ test "an attribute has one name in any case, and its last value" {
 test "a value can go from one attribute to another" {
     let image = workers.Element.new("img", "img", [("alt", "a cat"), ("src", "http://example.com/cat.png")])
     image.set_attribute("title", image.attribute("alt") ?? "")
-    if image.attribute("src") is .Some(src) { image.set_attribute("src", std.text.replace(src, "http:", "https:")) }
+    if image.attribute("src") is .Some(src) { image.set_attribute("src", src.replace("http:", "https:")) }
     assert image.attribute("title") == .Some("a cat")
     assert image.attribute("src") == .Some("https://example.com/cat.png")
 }

@@ -57,7 +57,7 @@ Keys are in the order of their bytes. There, `10` comes before `9`, so numbers i
 fn say(message: Message) needs { workers.Storage } fails { workers.Error } {
     let number = (workers.Storage.get<u64>("last")? ?? 0) + 1
     let key = "message/"
-    std.text.push_u64_pad_start(mut key, number, 9, std.text.Char('0'))
+    key.push_u64_pad_start(number, 9, std.text.Char('0'))
     workers.Storage.put(key, message)?
     workers.Storage.put("last", number)?
 }

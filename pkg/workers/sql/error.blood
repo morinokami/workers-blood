@@ -55,12 +55,12 @@ priv fn in_original(move e: workers.Error, statement: str, params: [sql.Val]) ->
 /// The number in `near "x": syntax error at offset 7: SQLITE_ERROR`, or 0.
 priv fn offset(message: str) -> u64 {
     let (start, end) = offset_digits(message)
-    std.text.parse_u64(message[start..end]) ?? 0
+    message[start..end].parse_u64() ?? 0
 }
 
 priv fn offset_digits(message: str) -> (u64, u64) {
-    let start = (std.text.rfind(message, "at offset ") ?? return (0, 0)) + 10
-    (start, std.text.skip_bytes(message, start, { b => std.text.is_ascii_digit(b) }))
+    let start = (message.rfind("at offset ") ?? return (0, 0)) + 10
+    (start, message.skip_bytes(start, { b => std.text.is_ascii_digit(b) }))
 }
 
 /// What the log says about `e`.

@@ -21,7 +21,7 @@ enum News {
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
-    let room = std.text.strip_prefix(req.path(), "/rooms/") ?? return .empty(404)
+    let room = req.path().strip_prefix("/rooms/") ?? return .empty(404)
     ROOMS.get_by_name(room).fetch(req)?
 }
 

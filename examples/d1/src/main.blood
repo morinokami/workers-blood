@@ -39,8 +39,8 @@ fn answer(req: workers.Request, text: str) -> workers.Response needs { sql.Db } 
         (.Post, "/notes") => .json(write(text)?, status: 201)
         (.Get, "/trash") => .json(sql"SELECT * FROM trash ORDER BY id DESC".query_as<Note>()?)
         (.Delete, path) => {
-            let id = std.text.strip_prefix(path, "/notes/") ?? fail .NotFound
-            throw_away(std.text.parse_i64(id) ?? fail .NotFound)?
+            let id = path.strip_prefix("/notes/") ?? fail .NotFound
+            throw_away(id.parse_i64() ?? fail .NotFound)?
             workers.Response.empty(204)
         }
         _ => .empty(404)

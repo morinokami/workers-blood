@@ -153,7 +153,7 @@ pub fn main() {
             echo.on_fetch { req =>
                 if req.path() == "/upper" {
                     return try workers.stream(.text("")) { out =>
-                        req.body.each_chunk { chunk => out.write(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))? }?
+                        req.body.each_chunk { chunk => out.write(std.text.from_utf8_lossy(chunk).ascii_upper_str())? }?
                     }
                 }
                 try { workers.Response.text("object ${workers.durable_object_name()? ?? "-"}") }

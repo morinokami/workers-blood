@@ -42,7 +42,7 @@ fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fail
             workers.Response.text(std.text.join(texts, "\n"))
         }
         "several, limited" => {
-            let requests = [workers.Request.get("https://upstream$path") for path in std.text.split(req.query("to") ?? "/", ",")]
+            let requests = [workers.Request.get("https://upstream$path") for path in (req.query("to") ?? "/").split(",")]
             let texts = [match result {
                 .Ok(response) => response.body.text() catch { e => "its body: $e" }
                 .Err(e) => "$e"
@@ -92,12 +92,12 @@ fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error 
                 continue
             }
         }
-        if text != std.text.repeat("$i ", 100_000) { fail workers.Error { message: "body $i has ${text.len()} bytes" } }
+        if text != "$i ".repeat(100_000) { fail workers.Error { message: "body $i has ${text.len()} bytes" } }
     }
     for i in 0..8 {
         let (one, other) = halves[i].clone()
-        if i % 2 == 0 { one.cancel() } else { assert one.text()? == std.text.repeat("$i ", 100_000) }
-        assert other.text()? == std.text.repeat("$i ", 100_000)
+        if i % 2 == 0 { one.cancel() } else { assert one.text()? == "$i ".repeat(100_000) }
+        assert other.text()? == "$i ".repeat(100_000)
     }
     // The other half ends with the event, and this one goes on.
     let (answer, _) = held[19].body.tee()?
@@ -150,7 +150,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
         (_, "/missing") => fail workers.Error { status: 404, message: "no such note" }
         (_, "/broken") => fail workers.Error { message: "a secret detail" }
         (_, "/status") => fail workers.Error {
-            status: (std.num.parse_u64(req.query("is") ?? "") ?? 500).to_u16(), message: "another server's answer",
+            status: ((req.query("is") ?? "").parse_u64() ?? 500).to_u16(), message: "another server's answer",
         }
         (_, "/trap") => {
             let items: Vec<u8> = [1]
@@ -173,14 +173,14 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
             out.write("12345")?
         }?
         (_, "/sized") => {
-            let length = std.num.parse_u64(req.query("length") ?? "") ?? 5
+            let length = (req.query("length") ?? "").parse_u64() ?? 5
             workers.stream(workers.Response.text("").with_header("Content-Length", "999"), length: .Some(length)) { out =>
                 out.write("12")?
                 out.write("345")?
             }?
         }
         (_, "/upper") => workers.stream(.text("")) { out =>
-            req.body.each_chunk { chunk => out.write(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))? }?
+            req.body.each_chunk { chunk => out.write(std.text.from_utf8_lossy(chunk).ascii_upper_str())? }?
         }?
         (_, "/breaks-off") => workers.stream(.text("")) { out =>
             out.write("one ")?

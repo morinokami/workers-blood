@@ -341,7 +341,7 @@ pub fn responds() needs { workers.R2, workers.Streams } fails { workers.Error } 
     assert head.header("content-length") == .Some("10")
     assert FILES.respond(.delete("https://example.com"), "a.txt")?.status == 405
 
-    let longest = std.text.repeat("é", 512)
+    let longest = "é".repeat(512)
     FILES.put(longest, .Empty)?
     assert FILES.respond(.get("https://example.com"), longest)?.status == 200
     for key in ["missing", "", "$longest."] {

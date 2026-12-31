@@ -168,7 +168,7 @@ priv fn take_request() -> Request needs { Js } fails { Error } {
 
 priv fn next_line(text: str, mut at: u64) -> str {
     let start = at
-    let end = std.text.find_byte_from(text, start, { b => b == '\n' }) ?? text.len()
+    let end = text.find_byte_from(start, { b => b == '\n' }) ?? text.len()
     at = end + 1
     text[start..end].clone()
 }

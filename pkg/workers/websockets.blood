@@ -126,7 +126,7 @@ pub fn accept_websocket(
 }
 
 priv fn expect_upgrade(req: Request) fails { Error } {
-    if std.text.eq_ignore_ascii_case(req.header("upgrade") ?? "", "websocket") { return }
+    if (req.header("upgrade") ?? "").eq_ignore_ascii_case("websocket") { return }
     fail Error { status: 426, message: "there is a WebSocket here, and the request has no header `Upgrade: websocket`" }
 }
 
@@ -376,7 +376,7 @@ pub layer WebSockets.Memory: WebSockets {
         for tag in options.tags {
             if distinct.len() == 10 { fail Error { message: "a Hibernatable WebSocket cannot have more than 10 tags" } }
             if tag.len() > 256 { fail Error { message: "\"$tag\" is longer than the max tag length (256 characters)." } }
-            if !std.slice.any(distinct, { known => known == tag }) { distinct.push(tag.clone()) }
+            if !distinct.contains(tag) { distinct.push(tag.clone()) }
         }
         Shared.with_mutex(all) { mut c => c.connect(.Some(distinct.clone())) }
     }
@@ -405,7 +405,7 @@ pub layer WebSockets.Memory: WebSockets {
     }
 
     fn send_bytes(socket: WebSocket, bytes: [u8]) fails { Error } {
-        Shared.with_mutex(all) { mut c => c.send(socket, .Bytes(std.slice.to_vec(bytes))) }
+        Shared.with_mutex(all) { mut c => c.send(socket, .Bytes(bytes.to_vec())) }
     }
 
     fn close(socket: WebSocket, options: WebSocket.CloseOptions) fails { Error } {
@@ -467,7 +467,7 @@ pub layer WebSockets.Memory: WebSockets {
     fn set_auto_response(request: str, response: str) fails { Error } {
         for (what, text) in [("Request", request.clone()), ("Response", response.clone())] {
             if text.len() > 2048 {
-                let size = "A ${std.text.ascii_lower_str(what)} of size ${text.len()} was provided."
+                let size = "A ${what.ascii_lower_str()} of size ${text.len()} was provided."
                 fail Error { name: "RangeError", message: "$what cannot be larger than 2048 bytes. $size" }
             }
         }

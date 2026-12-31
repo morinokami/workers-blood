@@ -250,7 +250,7 @@ fn define_starter(starter: workers.DurableObject) needs { workers.Live } {
     starter.on_command("setAlarmIn") { call => try { set_alarm_in(call.arg(0)?)? } }
 }
 
-fn number(req: workers.Request, name: str) -> i64 { std.text.parse_i64(req.query(name) ?? "") ?? 0 }
+fn number(req: workers.Request, name: str) -> i64 { (req.query(name) ?? "").parse_i64() ?? 0 }
 
 /// `/outside` uses storage where there is none. Any other request goes on to an object, which has as long as
 /// `patience` to answer.

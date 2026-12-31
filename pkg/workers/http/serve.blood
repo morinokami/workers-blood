@@ -111,7 +111,7 @@ priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http
         head: http.RequestHead {
             method, target, path_len, minor: 1, headers,
             header_count: fields.len().to_u32(),
-            content_length: std.text.parse_u64(length ?? "") ?? 0,
+            content_length: (length ?? "").parse_u64() ?? 0,
             chunked: length is .None && !(req.body is .Empty),
             keep_alive: true,
         }
@@ -122,14 +122,14 @@ priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http
     (request, policy)
 }
 
-priv fn breaks_line(text: str) -> bool { std.text.find_byte_from(text, 0, { b => b == '\r' || b == '\n' }) is .Some(_) }
+priv fn breaks_line(text: str) -> bool { text.find_byte_from(0, { b => b == '\r' || b == '\n' }) is .Some(_) }
 
 /// The host in `url`, with its port if that is there. `/go/https://example.com` has none.
 priv fn host(url: str) -> str {
-    let scheme = std.text.find_byte_from(url, 0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let scheme = url.find_byte_from(0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
     if !url[scheme..].starts_with("://") { return "" }
     let start = scheme + 3
-    let end = std.text.find_byte_from(url, start, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let end = url.find_byte_from(start, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
     url[start..end].clone()
 }
 
@@ -185,10 +185,10 @@ priv fn receive(mut req: http.Request, body: workers.Body, policy: http.PolicySu
 priv fn head_of(answer: http.Response) -> http.ResponseHead {
     let headers = http.ClientHeaders.new()
     if answer.content_type != "" { headers.append("content-type", answer.content_type) ?? () }
-    let lines = std.text.split(answer.headers, "\r\n")
+    let lines = answer.headers.split("\r\n")
     for line in lines[0..lines.len() - 1] {
-        let std.text.Pair { before, after } = std.text.split_once(line, ":") ?? continue
-        if !std.text.eq_ignore_ascii_case(before, "content-type") { headers.append(before, std.text.trim(after)) ?? () }
+        let std.text.Pair { before, after } = line.split_once(":") ?? continue
+        if !before.eq_ignore_ascii_case("content-type") { headers.append(before, after.trim()) ?? () }
     }
     http.ResponseHead { status: answer.status, headers }
 }
@@ -225,7 +225,7 @@ priv fn respond(req: workers.Request, head: http.ResponseHead, move body: http.B
 priv fn without_body(head: http.ResponseHead) -> workers.Response {
     let headers = workers.Headers.new()
     for header in head.headers.entries() {
-        let name = std.text.ascii_lower_str(header.name)
+        let name = header.name.ascii_lower_str()
         if name is "connection" | "content-length" | "trailer" | "transfer-encoding" | "upgrade" { continue }
         headers.append(name, std.text.from_utf8_lossy(header.value.view_of()))
     }
@@ -293,8 +293,8 @@ priv fn pipe(
 /// over.
 priv fn forwarded(headers: workers.Headers) -> http.ClientHeaders {
     let kept = incoming(headers)
-    let named = std.text.split(kept.get("connection") ?? "", ",")
-    for name in named { kept.remove(std.text.trim(name)) }
+    let named = (kept.get("connection") ?? "").split(",")
+    for name in named { kept.remove(name.trim()) }
     for name in ["keep-alive", "proxy-authenticate", "proxy-authorization", "te"] { kept.remove(name) }
     kept
 }

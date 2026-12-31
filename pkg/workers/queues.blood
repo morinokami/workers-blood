@@ -38,7 +38,7 @@ pub fn Queue.send_json<T: std.Json>(q: Queue, value: T, options: Queue.SendOptio
 }
 
 pub fn Queue.send_bytes(q: Queue, bytes: [u8], options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
-    Queues.send(q.binding, [.Bytes(std.slice.to_vec(bytes))], options)?
+    Queues.send(q.binding, [.Bytes(bytes.to_vec())], options)?
 }
 
 /// Sends several messages at once, at most 100 of them with 256 KB together:

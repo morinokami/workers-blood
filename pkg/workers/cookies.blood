@@ -105,16 +105,16 @@ pub fn Request.cookie(r: Request, name: str) -> Option<str> {
 pub fn Request.cookies(r: Request) -> Vec<(str, str)> {
     let header = r.header("cookie") ?? ""
     let cookies: Vec<(str, str)> = []
-    for field in std.text.split(header, ";") {
-        if std.text.find_byte_from(field, 0, { b => b == '=' }) is .Some(equals) {
-            cookies.push((std.text.trim(field[..equals]), cookie_value(field[equals + 1..])))
+    for field in header.split_views(";") {
+        if field.find_byte_from(0, { b => b == '=' }) is .Some(equals) {
+            cookies.push((field[..equals].trim(), cookie_value(field[equals + 1..])))
         }
     }
     cookies
 }
 
 priv fn cookie_value(raw: str) -> str {
-    let value = std.text.trim(raw)
+    let value = raw.trim_view()
     // Some servers put quotes around it.
     let quoted = value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"")
     if quoted { decoded(value[1..value.len() - 1]) } else { decoded(value) }

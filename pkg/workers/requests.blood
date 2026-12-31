@@ -76,20 +76,20 @@ pub fn Headers.contains(h: Headers, name: str) -> bool { h.get(name) is .Some(_)
 /// all its values, joined with `, `. Only `set-cookie` stays apart, and `get_all` has every one of those.
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
     for entry in h.entries {
-        if std.text.eq_ignore_ascii_case(entry.0, name) { return .Some(entry.1.clone()) }
+        if entry.0.eq_ignore_ascii_case(name) { return .Some(entry.1.clone()) }
     }
     .None
 }
 
 /// Every value of `name`.
 pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> {
-    [entry.1.clone() for entry in h.entries if std.text.eq_ignore_ascii_case(entry.0, name)]
+    [entry.1.clone() for entry in h.entries if entry.0.eq_ignore_ascii_case(name)]
 }
 
 /// Adds a header, next to the ones that have the same name.
 pub fn Headers.append(mut h: Headers, name: str, value: str) {
     // To the compiler, the name in lower case is still a part of `name`.
-    h.entries.push((copy_of(std.text.ascii_lower_str(name)), copy_of(value)))
+    h.entries.push((copy_of(name.ascii_lower_str()), copy_of(value)))
 }
 
 /// Adds a header in place of the ones that have the same name.
@@ -99,7 +99,7 @@ pub fn Headers.set(mut h: Headers, name: str, value: str) {
 }
 
 pub fn Headers.remove(mut h: Headers, name: str) {
-    h.entries.retain { entry => !std.text.eq_ignore_ascii_case(entry.0, name) }
+    h.entries.retain { entry => !entry.0.eq_ignore_ascii_case(name) }
 }
 
 /// What a request or a response carries.
@@ -231,11 +231,11 @@ pub fn Request.header(r: Request, name: str) -> Option<str> { r.headers.get(name
 priv fn path_span(url: str) -> (u64, u64) {
     let start: u64 = 0
     // Only what is before the path can be a scheme: `/go/https://example.com` has none.
-    let scheme = std.text.find_byte_from(url, 0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let scheme = url.find_byte_from(0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
     if url[scheme..].starts_with("://") {
-        start = std.text.find_byte_from(url, scheme + 3, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+        start = url.find_byte_from(scheme + 3, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
     }
-    let end = std.text.find_byte_from(url, start, { b => b == '?' || b == '#' }) ?? url.len()
+    let end = url.find_byte_from(start, { b => b == '?' || b == '#' }) ?? url.len()
     (start, end)
 }
 
@@ -249,7 +249,7 @@ pub fn Request.path(r: Request) -> view str {
 pub fn Request.query_string(r: Request) -> view str {
     let (_, start) = path_span(r.url)
     if start == r.url.len() || r.url.byte(start) != '?' { return "" }
-    let end = std.text.find_byte_from(r.url, start, { b => b == '#' }) ?? r.url.len()
+    let end = r.url.find_byte_from(start, { b => b == '#' }) ?? r.url.len()
     r.url[start + 1..end]
 }
 

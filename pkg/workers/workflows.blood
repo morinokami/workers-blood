@@ -466,8 +466,7 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
             match work() {
                 .Ok(result) => return result
                 .Err(why) => {
-                    let marker = "$NON_RETRYABLE: "
-                    if why.starts_with(marker) { fail Error { message: why[marker.len()..].clone() } }
+                    if (try why.strip_prefix("$NON_RETRYABLE: ")) is .Ok(message) { fail Error { message } }
                     if retries == 0 { fail Error { message: why } }
                     retries -= 1
                 }
@@ -521,7 +520,7 @@ priv fn Workflows.already_over(id: str) -> Error { Error { message: "the instanc
 
 /// Whether Cloudflare takes `name` for the ID of an instance, or for the type of an event.
 priv fn Workflows.is_name(name: str) -> bool {
-    let end = std.text.skip_bytes(name, 0, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' })
+    let end = name.skip_bytes(0, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' })
     end == name.len() && end > 0 && end <= 100 && !name.starts_with("-")
 }
 

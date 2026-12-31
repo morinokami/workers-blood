@@ -70,7 +70,7 @@ fn values() needs { sql.Db } fails { sql.Error } {
     assert sql"SELECT ${sql.frag(types)} FROM samples WHERE id = 1".scalar<str>()? == "integerrealtextblobintegernull"
     let warmest = sql"SELECT ${"monday"} AS day, 21.0 AS celsius".query_one<Reading>()?
     assert warmest == Reading { day: "monday", celsius: real(21.0) }
-    let long = std.text.repeat("ä", 500_000)
+    let long = "ä".repeat(500_000)
     assert sql"SELECT ${long.clone()}".scalar<str>()? == long
 }
 

@@ -43,7 +43,7 @@ pub struct Router.Path { priv params: Vec<(str, str)> }
 /// need: between two routes, it would run for requests that already have their answer.
 pub fn router(req: Request) -> Router {
     let path = req.path().to_owned()
-    Router { method: req.method.clone(), segments: [decoded(segment) for segment in std.text.split(path, "/")] }
+    Router { method: req.method.clone(), segments: [decoded(segment) for segment in path.split("/")] }
 }
 
 /// Answers GET requests, and HEAD requests too. Those get the same status and headers, and no body.
@@ -123,7 +123,7 @@ priv fn Router.match_path(r: Router, pattern: str) -> Option<Router.Path> {
     // A name is `:id` here, and not `{id}` as in Blood's package `http`. That would only match itself.
     assert !pattern.contains("{")
     let params: Vec<(str, str)> = []
-    let parts = std.text.split_views(pattern, "/")
+    let parts = pattern.split_views("/")
     for i in 0..parts.len() {
         let part = parts[i]
         if part.starts_with("*") {

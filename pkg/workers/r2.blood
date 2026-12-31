@@ -271,7 +271,7 @@ priv fn R2.Range.within(range: R2.Range, size: u64) -> Option<R2.Range> {
 priv fn parse_range(header: str) -> Option<R2.Range> {
     let unit: Option<std.text.Pair> = try header.split_once("=")
     let unit = unit?
-    if !std.text.eq_ignore_ascii_case(unit.before, "bytes") { return .None }
+    if !unit.before.eq_ignore_ascii_case("bytes") { return .None }
     let positions: Option<std.text.Pair> = try unit.after.trim_view().split_once("-")
     let positions = positions?
     if positions.before == "" { return .Some(.Suffix(parse_position(positions.after)?)) }
@@ -285,7 +285,7 @@ priv fn parse_range(header: str) -> Option<R2.Range> {
 /// Digits and nothing else.
 priv fn parse_position(text: str) -> Option<u64> {
     if text == "" || !std.slice.all<u8>(text, { b => std.text.is_ascii_digit(b) }) { return .None }
-    .Some(position(std.text.parse_u64(text) ?? std.u64.MAX))
+    .Some(position(text.parse_u64() ?? std.u64.MAX))
 }
 
 /// The status to answer with instead of 200, by section 13.2.2 of RFC 9110.
@@ -308,8 +308,7 @@ priv fn refusal(req: Request, object: R2.Object) -> Option<u16> {
 
 /// Whether a list of ETags has `etag`, or has everything with a `*`. A weak one is `W/"…"`.
 priv fn lists_etag(list: str, etag: str, weak: bool) -> bool {
-    let tags = list.split(",")
-    tags.any { tag =>
+    list.split_views(",").any { tag =>
         let tag = tag.trim_view()
         tag == etag || tag == "*" || (weak && tag.starts_with("W/") && tag[2..] == etag)
     }
@@ -322,7 +321,7 @@ priv fn http_date(t: std.time.Timestamp) -> str { std.time.format_civil(std.time
 priv fn parse_http_date(text: str) -> Option<i64> {
     let parts = text.split(" ")
     if parts.len() != 6 { return .None }
-    let letters = std.text.find("JanFebMarAprMayJunJulAugSepOctNovDec", parts[2]) ?? return .None
+    let letters = "JanFebMarAprMayJunJulAugSepOctNovDec".find(parts[2]) ?? return .None
     let month = if letters < 27 { "0${letters / 3 + 1}" } else { "${letters / 3 + 1}" }
     let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339("${parts[3]}-$month-${parts[1]}T${parts[4]}Z")
     let at = at?
@@ -381,7 +380,7 @@ pub fn R2.MultipartUpload.upload_part(
 pub fn R2.MultipartUpload.complete(
     upload: R2.MultipartUpload, parts: [R2.UploadedPart],
 ) -> R2.Object needs { R2 } fails { Error } {
-    let sorted = std.slice.to_vec(parts)
+    let sorted = parts.to_vec()
     sorted.sort_by { a, b => a.part_number.cmp(b.part_number) }
     R2.complete_multipart_upload(upload.binding, upload.key, upload.upload_id, sorted)?
 }
@@ -544,7 +543,7 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
                 }
                 bytes = bytes[offset..offset + length]
             }
-            object.body = .Bytes(std.slice.to_vec(bytes))
+            object.body = .Bytes(bytes.to_vec())
             .Some(object)
         }
     }
@@ -745,7 +744,7 @@ priv fn md5_hex(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.md5(bytes)) }
 
 priv fn bytes_in_memory(value: Body) -> Vec<u8> fails { Error } {
     if value is .Stream(_) { fail outside_js() }
-    std.slice.to_vec(payload_of(value))
+    payload_of(value).to_vec()
 }
 
 /// An error in R2's own words. The number in it is the only way to tell it from others.

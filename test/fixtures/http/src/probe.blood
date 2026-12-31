@@ -61,7 +61,7 @@ layer Probe: http.Exchange needs { workers.Live } {
     }
 
     fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
-        out.push_str(std.text.ascii_upper_str(std.text.from_utf8_lossy(chunk)))
+        out.push_str(std.text.from_utf8_lossy(chunk).ascii_upper_str())
         if done { .Done } else { .More }
     }
 
