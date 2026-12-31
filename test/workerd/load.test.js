@@ -51,23 +51,33 @@ function climb(depth, seed) {
 }
 
 /**
- * Sends many requests that overlap in a random order, and counts the answers that aren't right.
+ * Sends many requests that overlap in a random order, and returns what is wrong with the answers.
  * @param {string} name
  */
-async function countWrong(name) {
+async function findWrong(name) {
   const worker = server.getWorker(name);
-  const answers = Array.from({ length: 200 }, async (_, i) => {
-    const response = await worker.fetch(`/climb?seed=${i + 1}`);
-    return (await response.text()) === climb(6, { value: i + 1 });
-  });
-  const results = await Promise.allSettled(answers);
-  return results.filter((result) => result.status === "rejected" || !result.value).length;
+  /** @type {string[]} */
+  const wrong = [];
+  const ask = async (/** @type {number} */ seed) => {
+    try {
+      const text = await (await worker.fetch(`/climb?seed=${seed}`)).text();
+      if (text !== climb(6, { value: seed })) wrong.push(text);
+    } catch (error) {
+      const { message, cause } = /** @type {Error} */ (error);
+      wrong.push(`${message} (${String(cause)})`);
+    }
+  };
+  // On macOS, 128 connections can wait for a server to take them. When there are more, some of them fail.
+  for (const first of [1, 101]) {
+    await Promise.all(Array.from({ length: 100 }, (_, i) => ask(first + i)));
+  }
+  return wrong;
 }
 
 test("keeps the memory of requests that overlap apart", async () => {
-  assert.equal(await countWrong("load"), 0);
+  assert.deepEqual(await findWrong("load"), []);
   // Without this, the test could be one that never fails.
-  assert.notEqual(await countWrong("shared"), 0);
+  assert.notDeepEqual(await findWrong("shared"), []);
 });
 
 test("uses an instance again unless it is broken or has grown", async () => {
