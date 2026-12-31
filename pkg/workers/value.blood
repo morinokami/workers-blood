@@ -103,9 +103,7 @@ pub fn Js.Value.as_list(v: Js.Value) -> Option<[Js.Value]> {
 /// The entry `key` of an object.
 pub fn Js.Value.get(v: Js.Value, key: str) -> Option<view Js.Value> {
     if v is .Object(entries) {
-        for i in 0..entries.len() {
-            if entries[i].0 == key { return .Some(entries[i].1) }
-        }
+        for entry in entries { if entry.0 == key { return .Some(entry.1) } }
     }
     .None
 }
@@ -123,11 +121,7 @@ priv fn decode_value(bytes: [u8], mut at: u64) -> Js.Value {
         TAG_NUMBER => .Number(decode_f64(bytes, mut at))
         TAG_BIGINT => .BigInt(decode_u64(bytes, mut at).to_i64())
         TAG_TEXT => .Text(decode_text(bytes, mut at))
-        TAG_BYTES => {
-            let len = decode_u32(bytes, mut at).to_u64()
-            at += len
-            .Bytes(std.slice.to_vec(bytes[at - len..at]))
-        }
+        TAG_BYTES => .Bytes(decode_bytes(bytes, mut at).to_vec())
         TAG_DATE => .Date(decode_f64(bytes, mut at))
         TAG_LIST => {
             let count = decode_u32(bytes, mut at).to_u64()
@@ -135,11 +129,8 @@ priv fn decode_value(bytes: [u8], mut at: u64) -> Js.Value {
         }
         TAG_OBJECT => {
             let count = decode_u32(bytes, mut at).to_u64()
-            let entries = Vec.with_capacity<(str, Js.Value)>(count)
-            for _ in 0..count {
-                let key = decode_text(bytes, mut at)
-                entries.push((key, decode_value(bytes, mut at)))
-            }
+            let entries = Vec.with_capacity(count)
+            for _ in 0..count { entries.push((decode_text(bytes, mut at), decode_value(bytes, mut at))) }
             .Object(entries)
         }
         _ => {
@@ -162,6 +153,9 @@ pub fn workers.internal.reader(move bytes: Vec<u8>) -> workers.internal.Reader {
     assert bytes.is_empty() || bytes[0] == TAG_LIST
     workers.internal.Reader { bytes, at: 5 }
 }
+
+/// Reads values that have no list around them.
+pub fn workers.internal.reader_without_list(move bytes: Vec<u8>) -> workers.internal.Reader { workers.internal.Reader { bytes, at: 0 } }
 
 priv fn reader_of(move bytes: Vec<u8>) -> workers.internal.Reader { workers.internal.reader(bytes) }
 
@@ -207,9 +201,7 @@ pub fn workers.internal.Reader.timestamp(mut r: workers.internal.Reader) -> std.
 
 pub fn workers.internal.Reader.vec(mut r: workers.internal.Reader) -> Vec<u8> {
     r.expect(TAG_BYTES)
-    let len = decode_u32(r.bytes, mut r.at).to_u64()
-    r.at += len
-    std.slice.to_vec(r.bytes[r.at - len..r.at])
+    decode_bytes(r.bytes, mut r.at).to_vec()
 }
 
 pub fn workers.internal.Reader.ref(mut r: workers.internal.Reader) -> Js.Ref {
@@ -238,11 +230,8 @@ pub fn workers.internal.Reader.option_timestamp(mut r: workers.internal.Reader) 
 /// How many pairs there are, and then a name, its value, the next name, and so on.
 pub fn workers.internal.Reader.pairs(mut r: workers.internal.Reader) -> Vec<(str, str)> {
     let count = r.int()
-    let pairs = Vec.with_capacity<(str, str)>(count)
-    for _ in 0..count {
-        let name = r.text()
-        pairs.push((name, r.text()))
-    }
+    let pairs = Vec.with_capacity(count)
+    for _ in 0..count { pairs.push((r.text(), r.text())) }
     pairs
 }
 
@@ -273,11 +262,14 @@ priv fn decode_u64(bytes: [u8], mut at: u64) -> u64 {
 
 priv fn decode_f64(bytes: [u8], mut at: u64) -> f64 { std.f64.from_bits(decode_u64(bytes, mut at)) }
 
-priv fn decode_text(bytes: [u8], mut at: u64) -> str {
+/// As many bytes as the number in front of them says.
+priv fn decode_bytes(bytes: [u8], mut at: u64) -> [u8] {
     let len = decode_u32(bytes, mut at).to_u64()
     at += len
-    std.text.from_utf8_lossy(bytes[at - len..at])
+    bytes[at - len..at]
 }
+
+priv fn decode_text(bytes: [u8], mut at: u64) -> str { std.text.from_utf8_lossy(decode_bytes(bytes, mut at)) }
 
 priv fn encode_text(mut out: std.bytes.Bytes, tag: u8, text: str) {
     out.push_byte(tag)
@@ -294,12 +286,12 @@ priv fn is_safe_integer(n: i64) -> bool { n <= MAX_SAFE_INTEGER && n >= -MAX_SAF
 
 /// `Js.Value.int` without the value in between.
 priv fn encode_i64(mut out: std.bytes.Bytes, n: i64) {
-    if is_safe_integer(n) {
-        encode_f64(mut out, TAG_NUMBER, n.to_f64())
-    } else {
-        out.push_byte(TAG_BIGINT)
-        out.push_u64_le(n.to_u64())
-    }
+    if is_safe_integer(n) { encode_f64(mut out, TAG_NUMBER, n.to_f64()) } else { encode_bigint(mut out, n) }
+}
+
+priv fn encode_bigint(mut out: std.bytes.Bytes, n: i64) {
+    out.push_byte(TAG_BIGINT)
+    out.push_u64_le(n.to_u64())
 }
 
 priv fn encode_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
@@ -319,10 +311,7 @@ priv fn encode_value(mut out: std.bytes.Bytes, value: Js.Value) {
         .Null => out.push_byte(TAG_NULL)
         .Bool(b) => out.push_byte(if b { TAG_TRUE } else { TAG_FALSE })
         .Number(n) => encode_f64(mut out, TAG_NUMBER, n)
-        .BigInt(n) => {
-            out.push_byte(TAG_BIGINT)
-            out.push_u64_le(n.to_u64())
-        }
+        .BigInt(n) => encode_bigint(mut out, n)
         .Text(text) => encode_text(mut out, TAG_TEXT, text)
         .Bytes(bytes) => encode_bytes(mut out, bytes)
         .Date(ms) => encode_f64(mut out, TAG_DATE, ms)
@@ -334,10 +323,10 @@ priv fn encode_value(mut out: std.bytes.Bytes, value: Js.Value) {
         .Object(entries) => {
             out.push_byte(TAG_OBJECT)
             out.push_u32_le(entries.len().to_u32())
-            for i in 0..entries.len() {
-                out.push_u32_le(entries[i].0.len().to_u32())
-                out.push_str(entries[i].0)
-                encode_value(mut out, entries[i].1)
+            for (key, item) in entries {
+                out.push_u32_le(key.len().to_u32())
+                out.push_str(key)
+                encode_value(mut out, item)
             }
         }
         .Ref(ref) => encode_ref(mut out, TAG_REF, ref)

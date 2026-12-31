@@ -485,7 +485,7 @@ priv fn workers.internal.Reader.object(mut r: workers.internal.Reader) -> R2.Obj
             content_encoding: r.option_text(), cache_control: r.option_text(), cache_expiry: r.option_timestamp()
             custom: r.pairs()
         }
-        body: if r.option_ref() is .Some(source) { .Stream(.from_js(source)) } else { .Empty }
+        body: r.body()
     }
 }
 

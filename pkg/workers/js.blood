@@ -136,6 +136,7 @@ priv fn value_from_host(name: str, args: [Js.Value]) -> Js.Value needs { Js } fa
     value_from(Js.send(.Call, HOST, name, encode_values(args), [], .Value)?)
 }
 
+/// For the methods of `workers.internal`, a namespace that can't write the literal.
 priv fn ref_of(id: u32) -> Js.Ref { Js.Ref { id } }
 
 priv fn value_from(move reply: Js.Reply) -> Js.Value {
@@ -247,16 +248,8 @@ priv fn take(len: i32) -> Vec<u8> needs { Imports } {
 }
 
 priv fn take_error(len: i32) -> Error needs { Imports } {
-    let bytes = take(len)
-    let at: u64 = 0
-    let name = decode_value(bytes, mut at)
-    let message = decode_value(bytes, mut at)
-    Error {
-        name: (name.as_str() ?? "Error").to_owned()
-        message: (message.as_str() ?? "").to_owned()
-        retryable: decode_value(bytes, mut at).as_bool() ?? false
-        status: (decode_value(bytes, mut at).as_i64() ?? 500).to_u16()
-    }
+    let r = workers.internal.reader_without_list(take(len))
+    r.error()
 }
 
 /// Calls a method for what it does, and not for what it returns.

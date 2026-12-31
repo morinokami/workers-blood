@@ -9,11 +9,7 @@ pub fn workers.internal.args() -> workers.internal.Args { workers.internal.Args 
 
 priv fn args() -> workers.internal.Args { workers.internal.args() }
 
-priv fn encode_values(values: [Js.Value]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    for value in values { encode_value(mut out, value) }
-    out
-}
+priv fn encode_values(values: [Js.Value]) -> std.bytes.Bytes { args().values(values).out }
 
 pub fn workers.internal.Args.text(move a: workers.internal.Args, value: str) -> workers.internal.Args {
     encode_text(mut a.out, TAG_TEXT, value)

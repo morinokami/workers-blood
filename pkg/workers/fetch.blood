@@ -176,8 +176,10 @@ priv fn workers.internal.Args.inline_body(move a: workers.internal.Args, body: B
 
 /// A response, as `describeResponse` in `src/runtime/http.js` puts it.
 pub fn workers.internal.Reader.response(mut r: workers.internal.Reader) -> Response {
-    let status = r.int().to_u16()
-    let headers = headers_of(r.pairs())
-    let body: Body = if r.option_ref() is .Some(source) { .Stream(.from_js(source)) } else { .Empty }
-    Response { status, headers, body }
+    Response { status: r.int().to_u16(), headers: headers_of(r.pairs()), body: r.body() }
+}
+
+/// A body that stayed in JavaScript, or null for an empty one.
+pub fn workers.internal.Reader.body(mut r: workers.internal.Reader) -> Body {
+    if r.option_ref() is .Some(source) { .Stream(.from_js(source)) } else { .Empty }
 }
