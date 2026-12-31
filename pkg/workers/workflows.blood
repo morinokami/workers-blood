@@ -102,15 +102,15 @@ pub enum Workflow.Backoff {
 ///   one should do no harm.
 /// - Steps come one after the other. Don't do one inside another.
 /// - Work that can't fail has to say so: `run.do("a token") { Result<str, str>.Ok(new_token()) }?`.
-pub fn Workflow.Run.do<T: std.Json, E: std.Show>(
+pub fn Workflow.Run.do<T: std.Json, E: Show>(
     run: Workflow.Run, name: str, options: Workflow.StepOptions = .{}, work: () -> Result<T, E>,
 ) -> T needs { Workflows } fails { Error } {
-    let result = Workflows.step(run.id, copy_of(name), options, { =>
+    let result = Workflows.step(run.id, copy_of(name), options) {
         match work() {
             .Ok(value) => .Ok(std.json.encode(value))
             .Err(e) => .Err("$e")
         }
-    })?
+    }?
     decode_json<T>("the result of the step $name", result)?
 }
 
@@ -118,12 +118,12 @@ pub fn Workflow.Run.do<T: std.Json, E: std.Show>(
 pub fn Workflow.Run.command<O: Outcome>(
     run: Workflow.Run, name: str, options: Workflow.StepOptions = .{}, work: () -> O,
 ) needs { Workflows } fails { Error } {
-    let _ = Workflows.step(run.id, copy_of(name), options, { =>
+    let _ = Workflows.step(run.id, copy_of(name), options) {
         match work().to_outcome() {
             .Ok(_) => .Ok("null")
             .Err(e) => .Err("$e")
         }
-    })?
+    }?
 }
 
 /// What a step fails with when there is no point in trying it again.
@@ -415,10 +415,10 @@ priv struct Workflows.Stored {
 /// A step that fails is tried again at once, a sleep takes no time, and an event has to be there before the function
 /// waits for it. No result is kept: a function that is called once more does all its steps again.
 pub layer Workflows.Memory: Workflows, Workflows.TestControl {
-    let all: std.sync.Shared<std.sync.Mutex<Vec<Workflows.Stored>>> = std.sync.Shared.new_mutex<Vec<Workflows.Stored>>([])
+    let all: Shared<Mutex<Vec<Workflows.Stored>>> = Shared.new_mutex([])
 
     fn create(binding: str, params: str, options: Workflow.CreateOptions) -> str fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut all =>
+        Shared.with_mutex(all) { mut all =>
             let id = options.id.clone() ?? "instance-${all.len() + 1}"
             if !Workflows.is_name(id) { fail Error { status: 400, message: "$id can't be the ID of an instance" } }
             if all.any({ i => i.binding == binding && i.run.id == id }) {
@@ -428,19 +428,19 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
             let payload = if params == "null" { "{}" } else { params.clone() }
             all.push(Workflows.Stored { binding: binding.clone(), run: Workflow.Run { id: id.clone(), payload } })
             id
-        })
+        }
     }
 
     fn status(binding: str, id: str) -> Workflow.Instance.Status fails { Error } {
         let at = Workflows.Stored.find(all, binding, id)?
-        std.sync.Shared.with_mutex(all, { mut all =>
+        Shared.with_mutex(all) { mut all =>
             Workflow.Instance.Status { state: all[at].state, output: all[at].output.clone() }
-        })
+        }
     }
 
     fn control(binding: str, id: str, action: Workflow.Instance.Action) fails { Error } {
         let at = Workflows.Stored.find(all, binding, id)?
-        std.sync.Shared.with_mutex(all, { mut all =>
+        Shared.with_mutex(all) { mut all =>
             all[at].state = match (action, all[at].state) {
                 (.Restart, _) => .Queued
                 (.Terminate, .Terminated) => fail Workflows.already_over(id)
@@ -448,16 +448,16 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
                 (.Pause, _) => .Paused
                 (.Resume, _) => .Queued
             }
-        })
+        }
     }
 
     fn send_event(binding: str, id: str, type: str, payload: str) fails { Error } {
         if !Workflows.is_name(type) { fail Error { status: 400, message: "$type can't be the type of an event" } }
         let at = Workflows.Stored.find(all, binding, id)?
-        std.sync.Shared.with_mutex(all, { mut all =>
+        Shared.with_mutex(all) { mut all =>
             if all[at].state == .Terminated { fail Workflows.already_over(id) }
             all[at].events.push((type.clone(), payload.clone()))
-        })
+        }
     }
 
     fn step(_run: str, _name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error } {
@@ -480,10 +480,10 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
 
     fn wait_for_event(run: str, _name: str, options: Workflow.EventOptions) -> str fails { Error } {
         let at = Workflows.Stored.find(all, "", run)?
-        let event = std.sync.Shared.with_mutex(all, { mut all =>
+        let event = Shared.with_mutex(all) { mut all =>
             let first = all[at].events.find_index({ event => event.0 == options.type }) ?? all[at].events.len()
             all[at].events.try_remove(first)
-        })
+        }
         if move event is .Some(event) { return event.1 }
         fail Error { name: "WorkflowTimeoutError", message: "nobody sent an event of the type ${options.type}" }
     }
@@ -497,21 +497,21 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
         }
         // As in a Worker, `null` is no output.
         let kept: Option<str> = if value is .Null { .None } else { .Some(output.clone()) }
-        std.sync.Shared.with_mutex(all, { mut all => all[at].output = kept.clone() })
+        Shared.with_mutex(all) { mut all => all[at].output = kept.clone() }
     }
 
     fn created(binding: str) -> Vec<Workflow.Run> {
-        std.sync.Shared.with_mutex(all, { mut all => [i.run.clone() for i in all if i.binding == binding] })
+        Shared.with_mutex(all) { mut all => [i.run.clone() for i in all if i.binding == binding] }
     }
 }
 
 /// Where in `all` the instance is. A run knows nothing but its ID, and passes "" for the binding.
 priv fn Workflows.Stored.find(
-    all: std.sync.Shared<std.sync.Mutex<Vec<Workflows.Stored>>>, binding: str, id: str,
+    all: Shared<Mutex<Vec<Workflows.Stored>>>, binding: str, id: str,
 ) -> u64 fails { Error } {
-    let found = std.sync.Shared.with_mutex(all, { mut all =>
+    let found = Shared.with_mutex(all) { mut all =>
         [at for at in 0..all.len() if all[at].run.id == id && (binding == "" || all[at].binding == binding)]
-    })
+    }
     if found.is_empty() { fail Error { status: 404, message: "there is no instance with the ID $id" } }
     if found.len() > 1 { fail Error { message: "two workflows have an instance with the ID $id, which tests can't tell apart" } }
     found[0]

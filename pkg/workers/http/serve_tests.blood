@@ -7,14 +7,14 @@ service Journal {
 }
 
 layer InMemory: Journal {
-    let text: std.sync.Mutex<str> = std.sync.Mutex.new<str>("")
-    fn note(line: str) { std.sync.Mutex.with(text) { mut text => text.push("$line\n") } }
-    fn lines() -> str { std.sync.Mutex.with(text) { mut text => std.mem.replace<str>(mut text, "") } }
+    let text: Mutex<str> = Mutex.new("")
+    fn note(line: str) { Mutex.with(text) { mut text => text.push("$line\n") } }
+    fn lines() -> str { Mutex.with(text) { mut text => std.mem.replace<str>(mut text, "") } }
 }
 
 /// Does what the path of a request says.
 layer Probe: http.Exchange needs { Journal } {
-    let pulls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+    let pulls: Mutex<u64> = Mutex.new(0)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/echo/{first}/{second}", 0)?
@@ -54,7 +54,7 @@ layer Probe: http.Exchange needs { Journal } {
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         Journal.note("pull ${flight.raw()}")
         out.push_str("piece ")
-        let n = std.sync.Mutex.with(pulls) { mut n => n += 1; n }
+        let n = Mutex.with(pulls) { mut n => n += 1; n }
         if n % 3 == 0 { .Done } else { .More }
     }
 

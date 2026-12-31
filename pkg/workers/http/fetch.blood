@@ -13,11 +13,11 @@ namespace workers.http
 /// retries are up to `http.Client.Redirects`, `Cookies` and `Retry`.
 pub layer Fetch(to: workers.Fetcher): http.Client needs { workers.Fetch, workers.Streams } {
     let issuer: http.BodyMintCap = http.next_client_issuer()
-    let bodies: std.sync.Mutex<Vec<Download>> = std.sync.Mutex.new<Vec<Download>>([])
+    let bodies: Mutex<Vec<Download>> = Mutex.new([])
 
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let response = workers.Fetch.fetch(to, outgoing(req), options(req)) catch { e => fail not_sent(req, e) }
-        let slot = std.sync.Mutex.with(bodies) { mut bodies =>
+        let slot = Mutex.with(bodies) { mut bodies =>
             bodies.push(download_of(req, response.body))
             bodies.len().to_u32() - 1
         }
@@ -26,12 +26,12 @@ pub layer Fetch(to: workers.Fetcher): http.Client needs { workers.Fetch, workers
 
     fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
         let .Some((slot, _)) = http.BodyHandle.parts(issuer, handle) else { fail foreign_handle() }
-        std.sync.Mutex.with(bodies) { mut bodies => next_chunk(mut bodies[slot], max_bytes)? }
+        Mutex.with(bodies) { mut bodies => next_chunk(mut bodies[slot], max_bytes)? }
     }
 
     fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
         let .Some((slot, _)) = http.BodyHandle.unpack(issuer, move handle) else { fail foreign_handle() }
-        std.sync.Mutex.with(bodies) { mut bodies => cancel(mut bodies[slot]) }
+        Mutex.with(bodies) { mut bodies => cancel(mut bodies[slot]) }
     }
 
     fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
@@ -87,7 +87,7 @@ priv fn next_chunk(mut d: Download, max_bytes: u64) -> http.ClientBodyChunk
             .None => d.stream = .None
         }
     }
-    let count = std.num.min<u64>(max_bytes, d.rest.len())
+    let count = std.num.min(max_bytes, d.rest.len())
     let data = d.rest.view_range(0, count).to_vec()
     d.rest.consume(count)
     http.ClientBodyChunk { data, done: d.rest.is_empty() && d.stream is .None }

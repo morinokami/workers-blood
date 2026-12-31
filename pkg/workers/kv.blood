@@ -195,7 +195,7 @@ priv fn Kv.Stored.is_there(s: Kv.Stored, now: std.time.Timestamp) -> bool {
 }
 
 priv fn stored_entry(
-    data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>>, binding: str, key: str, options: Kv.GetOptions
+    data: Shared<Mutex<Map<(str, str), Kv.Stored>>>, binding: str, key: str, options: Kv.GetOptions
 ) -> Option<Kv.Entry> needs { std.sys.Clock } fails { Error } {
     check_key("GET", key)?
     if options.cache_ttl is .Some(ttl) {
@@ -205,13 +205,13 @@ priv fn stored_entry(
         }
     }
     let now = std.sys.Clock.wall()
-    std.sync.Shared.with_mutex(data, { mut m =>
+    Shared.with_mutex(data) { mut m =>
         if m.get_view((binding.clone(), key.clone())) is .Some(stored) && stored.is_there(now) {
             .Some(stored.entry.clone())
         } else {
             .None
         }
-    })
+    }
 }
 
 /// Fails for the keys that KV can't have, in its own words.
@@ -349,7 +349,7 @@ priv fn is_long_integer(number: str) -> bool {
 /// more than 1000 keys.
 pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     /// By binding and key.
-    let data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Kv.Stored>>> = std.sync.Shared.new_mutex<Map<(str, str), Kv.Stored>>(Map.new())
+    let data: Shared<Mutex<Map<(str, str), Kv.Stored>>> = Shared.new_mutex(Map.new())
 
     fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error } {
         if stored_entry(data, binding, key, options)? is .Some(entry) { .Some(entry.value) } else { .None }
@@ -371,16 +371,16 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
         }
         let expires_at = expiration(options, std.sys.Clock.wall())?
         let entry = Kv.Entry { value: std.slice.to_vec(value), metadata: checked_metadata(options.metadata)? }
-        std.sync.Shared.with_mutex(data, { mut m =>
+        Shared.with_mutex(data) { mut m =>
             m.insert((binding.clone(), key.clone()), Kv.Stored { entry, expires_at })
-        })
+        }
     }
 
     fn put_stream(_binding: str, _key: str, _value: Stream, _options: Kv.PutOptions) fails { Error } { fail outside_js() }
 
     fn delete(binding: str, key: str) fails { Error } {
         check_key("DELETE", key)?
-        std.sync.Shared.with_mutex(data, { mut m => let _ = m.remove((binding.clone(), key.clone())) })
+        Shared.with_mutex(data) { mut m => let _ = m.remove((binding.clone(), key.clone())) }
     }
 
     fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error } {
@@ -394,14 +394,14 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
         let after = options.cursor.clone() ?? ""
         let now = std.sys.Clock.wall()
         let keys: Vec<Kv.Key> = []
-        std.sync.Shared.with_mutex(data, { mut m =>
+        Shared.with_mutex(data) { mut m =>
             m.for_each { at, stored =>
                 if at.0 == binding && at.1.starts_with(options.prefix) && at.1 > after && stored.is_there(now) {
                     let metadata = stored.entry.metadata.clone()
                     keys.push(Kv.Key { name: at.1.clone(), expires_at: stored.expires_at, metadata })
                 }
             }
-        })
+        }
         keys.sort_by { a, b => a.name.cmp(b.name) }
         if keys.len() <= limit { return Kv.Page { keys } }
         keys.truncate(limit)

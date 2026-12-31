@@ -524,16 +524,16 @@ priv struct R2.Contents {
 /// doesn't have, for a limit above 1000, and for uploads without parts, or whose parts are too small, unequal or
 /// missing.
 pub layer R2.Memory: R2 needs { std.sys.Clock } {
-    let contents: std.sync.Shared<std.sync.Mutex<R2.Contents>> = std.sync.Shared.new_mutex<R2.Contents>(R2.Contents {})
+    let contents: Shared<Mutex<R2.Contents>> = Shared.new_mutex(R2.Contents {})
 
     fn head(binding: str, key: str) -> Option<R2.Object> fails { Error } {
         check_object("head", key)?
-        std.sync.Shared.with_mutex(contents, { mut c => c.object(binding, key) })
+        Shared.with_mutex(contents) { mut c => c.object(binding, key) }
     }
 
     fn get(binding: str, key: str, options: R2.GetOptions) -> Option<R2.Object> fails { Error } {
         check_object("get", key)?
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             let .Some(stored) = c.objects.get_view((binding.clone(), key.clone())) else { return .None }
             let object = stored.object.clone()
             if !options.only_if.holds(c.object(binding, key))? { return .Some(object) }
@@ -546,26 +546,26 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
             }
             object.body = .Bytes(std.slice.to_vec(bytes))
             .Some(object)
-        })
+        }
     }
 
     fn put(binding: str, key: str, value: Body, metadata: R2.Metadata, options: R2.PutOptions) -> Option<R2.Object> fails { Error } {
         check_object("put", key, metadata)?
         let bytes = bytes_in_memory(value)?
         let uploaded = std.sys.Clock.wall()
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             if !options.only_if.holds(c.object(binding, key))? { return .None }
             .Some(c.store(binding, key, md5_hex(bytes), bytes, metadata, uploaded))
-        })
+        }
     }
 
     fn delete(binding: str, keys: [str]) fails { Error } {
         // `delete_many` sees to that.
         assert keys.len() <= 1000
         for key in keys { check_object("delete", key)? }
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             for key in keys { let _ = c.objects.remove((binding.clone(), key.clone())) }
-        })
+        }
     }
 
     fn list(binding: str, options: R2.ListOptions) -> R2.Page fails { Error } {
@@ -576,7 +576,7 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
         let cursor = options.cursor.clone() ?? ""
         let start_after = options.start_after.clone() ?? ""
         let objects: Vec<R2.Object> = []
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             c.objects.for_each { at, stored =>
                 if at.0 == binding && at.1.starts_with(options.prefix) && at.1 > cursor && at.1 > start_after {
                     let object = stored.object.clone()
@@ -584,7 +584,7 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
                     objects.push(object)
                 }
             }
-        })
+        }
         objects.sort_by { a, b => a.key.cmp(b.key) }
         let page = R2.Page { objects: [] }
         let folder = ""
@@ -602,12 +602,12 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
 
     fn create_multipart_upload(binding: str, key: str, metadata: R2.Metadata) -> str fails { Error } {
         check_object("createMultipartUpload", key, metadata)?
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             c.count += 1
             let id = "upload-${c.count}"
             c.uploads.insert((binding.clone(), key.clone(), id.clone()), R2.Pending { metadata: metadata.clone() })
             id
-        })
+        }
     }
 
     fn upload_part(
@@ -619,11 +619,11 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
             fail Error { name: "TypeError", message }
         }
         let etag = md5_hex(bytes)
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             let at = (binding.clone(), key.clone(), upload_id.clone())
             let found = c.uploads.modify(at) { mut upload => upload.parts.insert(part_number, bytes.clone()) }
             if !found { fail no_such_upload("uploadPart") }
-        })
+        }
         R2.UploadedPart { part_number, etag }
     }
 
@@ -631,7 +631,7 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
         binding: str, key: str, upload_id: str, parts: [R2.UploadedPart],
     ) -> R2.Object fails { Error } {
         let uploaded = std.sys.Clock.wall()
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             let at = (binding.clone(), key.clone(), upload_id.clone())
             let .Some(upload) = c.uploads.get_view(at) else { fail no_such_upload("completeMultipartUpload") }
             let (bytes, etag) = joined(upload, parts)?
@@ -639,15 +639,15 @@ pub layer R2.Memory: R2 needs { std.sys.Clock } {
             c.finish(at)
             // workerd has the metadata here, but Cloudflare's network doesn't.
             R2.Object { metadata: .{}, ..c.store(binding, key, etag, bytes, metadata, uploaded) }
-        })
+        }
     }
 
     fn abort_multipart_upload(binding: str, key: str, upload_id: str) fails { Error } {
-        std.sync.Shared.with_mutex(contents, { mut c =>
+        Shared.with_mutex(contents) { mut c =>
             let at = (binding.clone(), key.clone(), upload_id.clone())
             if !c.uploads.contains(at) && !c.finished.contains(at) { fail internal_error("abortMultipartUpload") }
             c.finish(at)
-        })
+        }
     }
 }
 

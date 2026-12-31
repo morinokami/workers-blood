@@ -364,10 +364,10 @@ priv fn WebSocket.peer(s: WebSocket) -> WebSocket { WebSocket { ref: Js.Ref { id
 /// `attach` refuses more than 16 KB, as it does on Cloudflare. But a number can take more there than here, because V8
 /// remembers what the same field had in earlier objects. So leave room when there are many.
 pub layer WebSockets.Memory: WebSockets {
-    let all: std.sync.Shared<std.sync.Mutex<Connections>> = std.sync.Shared.new_mutex<Connections>(Connections {})
+    let all: Shared<Mutex<Connections>> = Shared.new_mutex(Connections {})
 
     fn open(_options: WebSocket.Options) -> (WebSocket, Response) fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.connect(.None) })
+        Shared.with_mutex(all) { mut c => c.connect(.None) }
     }
 
     fn accept(options: WebSocket.AcceptOptions) -> (WebSocket, Response) fails { Error } {
@@ -378,7 +378,7 @@ pub layer WebSockets.Memory: WebSockets {
             if tag.len() > 256 { fail Error { message: "\"$tag\" is longer than the max tag length (256 characters)." } }
             if !std.slice.any(distinct, { known => known == tag }) { distinct.push(tag.clone()) }
         }
-        std.sync.Shared.with_mutex(all, { mut c => c.connect(.Some(distinct.clone())) })
+        Shared.with_mutex(all) { mut c => c.connect(.Some(distinct.clone())) }
     }
 
     fn connect(response: Response) -> WebSocket fails { Error } {
@@ -389,11 +389,11 @@ pub layer WebSockets.Memory: WebSockets {
     fn receive(
         sockets: [WebSocket], options: WebSocket.ReceiveOptions,
     ) -> (WebSocket, Option<WebSocket.Message>) fails { Error } {
-        let (first, over) = std.sync.Shared.with_mutex(all, { mut c =>
+        let (first, over) = Shared.with_mutex(all) { mut c =>
             let over = [s for s in sockets if c.ends[s.index()].closed is .Some(_)]
             let next = c.arrived.find_index { arrival => std.slice.any(sockets) { s => s == arrival.0 } }
             ((try c.arrived.remove(next ?? c.arrived.len())).ok(), over)
-        })
+        }
         if move first is .Some((to, message)) { return (to, .Some(message)) }
         if over.len() > 0 { return (over[0], .None) }
         if options.timeout is .Some(_) { fail Error { name: "TimeoutError", message: "nothing arrived in time" } }
@@ -401,11 +401,11 @@ pub layer WebSockets.Memory: WebSockets {
     }
 
     fn send(socket: WebSocket, text: str) fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.send(socket, .Text(text.clone())) })
+        Shared.with_mutex(all) { mut c => c.send(socket, .Text(text.clone())) }
     }
 
     fn send_bytes(socket: WebSocket, bytes: [u8]) fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.send(socket, .Bytes(std.slice.to_vec(bytes))) })
+        Shared.with_mutex(all) { mut c => c.send(socket, .Bytes(std.slice.to_vec(bytes))) }
     }
 
     fn close(socket: WebSocket, options: WebSocket.CloseOptions) fails { Error } {
@@ -419,21 +419,21 @@ pub layer WebSockets.Memory: WebSockets {
             let message = "WebSocket close reason must not be longer than 123 bytes when UTF-8 encoded."
             fail Error { name: "SyntaxError", message }
         }
-        std.sync.Shared.with_mutex(all, { mut c =>
+        Shared.with_mutex(all) { mut c =>
             if c.ends[socket.index()].closed is .None {
                 for end in [socket, socket.peer()] {
                     c.ends[end.index()].closed = .Some(WebSocket.Close { code, reason: reason.clone() })
                 }
             }
-        })
+        }
     }
 
     fn closed(socket: WebSocket) -> Option<WebSocket.Close> fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].closed.clone() })
+        Shared.with_mutex(all) { mut c => c.ends[socket.index()].closed.clone() }
     }
 
     fn list(options: WebSocket.ListOptions) -> Vec<WebSocket> fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c =>
+        Shared.with_mutex(all) { mut c =>
             let found: Vec<WebSocket> = []
             for i in 0..c.ends.len() {
                 if c.ends[i].closed is .None && c.ends[i].tags is .Some(tags) {
@@ -444,11 +444,11 @@ pub layer WebSockets.Memory: WebSockets {
             // Cloudflare does this too. Code that relies on an order should fail in a test.
             if options.tag is .None { found.reverse() }
             found
-        })
+        }
     }
 
     fn tags(socket: WebSocket) -> Vec<str> fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].tags.clone() ?? [] })
+        Shared.with_mutex(all) { mut c => c.ends[socket.index()].tags.clone() ?? [] }
     }
 
     fn attach(socket: WebSocket, json: str) fails { Error } {
@@ -457,11 +457,11 @@ pub layer WebSockets.Memory: WebSockets {
             let message = "A WebSocket 'attachment' cannot be larger than 16384 bytes.'attachment' was $size bytes."
             fail Error { message }
         }
-        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment = .Some(std.bytes.of_str(json)) })
+        Shared.with_mutex(all) { mut c => c.ends[socket.index()].attachment = .Some(std.bytes.of_str(json)) }
     }
 
     fn attachment(socket: WebSocket) -> Option<Vec<u8>> fails { Error } {
-        std.sync.Shared.with_mutex(all, { mut c => c.ends[socket.index()].attachment.clone() })
+        Shared.with_mutex(all) { mut c => c.ends[socket.index()].attachment.clone() }
     }
 
     fn set_auto_response(request: str, response: str) fails { Error } {

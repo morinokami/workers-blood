@@ -198,12 +198,12 @@ priv struct Storage.State {
 /// It refuses more than 8 MB at a key, as a class with SQLite does. An older class refuses much less already. A number
 /// can take more on Cloudflare than here, because V8 remembers what the same field had in earlier objects.
 pub layer Storage.Memory: Storage {
-    let state: std.sync.Shared<std.sync.Mutex<Storage.State>> = std.sync.Shared.new_mutex<Storage.State>(.{})
+    let state: Shared<Mutex<Storage.State>> = Shared.new_mutex(.{})
 
     fn get_value(key: str) -> Option<Storage.Value> fails { Error } {
-        std.sync.Shared.with_mutex(state, { mut s =>
+        Shared.with_mutex(state) { mut s =>
             if s.now.values.get_view(key) is .Some(value) { .Some(value.to_owned()) } else { .None }
-        })
+        }
     }
 
     fn put_value(key: str, value: Storage.Value) fails { Error } {
@@ -213,11 +213,11 @@ pub layer Storage.Memory: Storage {
         }
         // That is what Cloudflare promises. In December 2026, it took a few bytes more.
         if key.len() + size > 8 * 1024 * 1024 { fail Error { message: "string or blob too big: SQLITE_TOOBIG" } }
-        std.sync.Shared.with_mutex(state, { mut s => s.now.values.insert(key.clone(), value.clone()) })
+        Shared.with_mutex(state) { mut s => s.now.values.insert(key.clone(), value.clone()) }
     }
 
     fn delete_value(key: str) -> bool fails { Error } {
-        std.sync.Shared.with_mutex(state, { mut s => s.now.values.remove(key) is .Some(_) })
+        Shared.with_mutex(state) { mut s => s.now.values.remove(key) is .Some(_) }
     }
 
     fn list_values(options: Storage.ListOptions) -> Vec<(str, Storage.Value)> fails { Error } {
@@ -227,7 +227,7 @@ pub layer Storage.Memory: Storage {
         if options.start is .Some(_) && options.start_after is .Some(_) {
             fail Error { name: "TypeError", message: "list() cannot be called with both start and startAfter values." }
         }
-        let found = std.sync.Shared.with_mutex(state, { mut s => s.now.values.entries() })
+        let found = Shared.with_mutex(state) { mut s => s.now.values.entries() }
         found.retain { entry => options.has(entry.0) }
         found.sort_by { a, b => a.0.cmp(b.0) }
         if options.reverse { found.reverse() }
@@ -236,34 +236,34 @@ pub layer Storage.Memory: Storage {
     }
 
     fn delete_all() fails { Error } {
-        std.sync.Shared.with_mutex(state, { mut s =>
+        Shared.with_mutex(state) { mut s =>
             if !s.before.is_empty() { fail Error { message: "Cannot call deleteAll() within a transaction" } }
             s.now = .{}
-        })
+        }
     }
 
     fn alarm() -> Option<std.time.Timestamp> fails { Error } {
-        std.sync.Shared.with_mutex(state, { mut s => s.now.alarm })
+        Shared.with_mutex(state) { mut s => s.now.alarm }
     }
 
     fn set_alarm(at: std.time.Timestamp) fails { Error } {
         // Nothing smaller than a millisecond gets to JavaScript.
         let ms = timestamp_to_ms(at)
-        std.sync.Shared.with_mutex(state, { mut s => s.now.alarm = .Some(timestamp_from_ms(ms)) })
+        Shared.with_mutex(state) { mut s => s.now.alarm = .Some(timestamp_from_ms(ms)) }
     }
 
-    fn delete_alarm() fails { Error } { std.sync.Shared.with_mutex(state, { mut s => s.now.alarm = .None }) }
+    fn delete_alarm() fails { Error } { Shared.with_mutex(state) { mut s => s.now.alarm = .None } }
 
-    fn begin() fails { Error } { std.sync.Shared.with_mutex(state, { mut s => s.before.push(s.now.clone()) }) }
+    fn begin() fails { Error } { Shared.with_mutex(state) { mut s => s.before.push(s.now.clone()) } }
 
     fn commit() fails { Error } {
-        std.sync.Shared.with_mutex(state, { mut s =>
+        Shared.with_mutex(state) { mut s =>
             let _ = s.before.pop() catch { _ => fail Error { message: "there is no transaction to end" } }
-        })
+        }
     }
 
     fn rollback() {
-        std.sync.Shared.with_mutex(state, { mut s => if (try s.before.pop()) is .Ok(before) { s.now = before } })
+        Shared.with_mutex(state) { mut s => if (try s.before.pop()) is .Ok(before) { s.now = before } }
     }
 }
 

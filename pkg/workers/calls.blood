@@ -21,15 +21,15 @@ pub fn Call.arg_value(c: Call, i: u64) -> Js.Value needs { Js } fails { Error } 
 /// An argument that isn't what `arg` expects is a failure too, which is why the `try` has braces. The caller gets the
 /// text and the status of a failure. A method that can't fail has to say so:
 /// `workers.on_call("version") { _ => Result<str, workers.Error>.Ok(version()) }`.
-pub fn on_call<T: std.Json, E: Status + std.Show>(method: str, handler: Call -> Result<T, E>) needs { Js } {
+pub fn on_call<T: std.Json, E: Status + Show>(method: str, handler: Call -> Result<T, E>) needs { Js } {
     answer_call("", method, handler)
 }
 
 /// Gives the Worker a method that returns nothing. Its handler returns nothing either:
 /// `workers.on_command("count") { _ => try { let _ = count()? } }`.
-pub fn on_command<A: Answer<()> + std.Storable>(method: str, handler: Call -> A) needs { Js } { answer_command("", method, handler) }
+pub fn on_command<A: Answer<()> + Storable>(method: str, handler: Call -> A) needs { Js } { answer_command("", method, handler) }
 
-priv fn answer_call<T: std.Json, E: Status + std.Show>(class: str, method: str, handler: Call -> Result<T, E>) needs { Js } {
+priv fn answer_call<T: std.Json, E: Status + Show>(class: str, method: str, handler: Call -> Result<T, E>) needs { Js } {
     if !is_event("call", class, method) { return }
     match handler(Call { method: method.clone() }) {
         .Ok(value) => {
@@ -40,7 +40,7 @@ priv fn answer_call<T: std.Json, E: Status + std.Show>(class: str, method: str, 
     }
 }
 
-priv fn answer_command<A: Answer<()> + std.Storable>(class: str, method: str, handler: Call -> A) needs { Js } {
+priv fn answer_command<A: Answer<()> + Storable>(class: str, method: str, handler: Call -> A) needs { Js } {
     if !is_event("call", class, method) { return }
     if move handler(Call { method: method.clone() }).into_answer() is .Err(e) { fail_event(e) }
 }
@@ -60,18 +60,18 @@ pub fn define_entrypoint(name: str, define: Entrypoint -> ()) needs { Js } {
 }
 
 /// Answers HTTP requests. See `workers.on_fetch`.
-pub fn Entrypoint.on_fetch<A: Answer<Response> + std.Storable>(e: Entrypoint, handler: Request -> A) needs { Js, Streams } {
+pub fn Entrypoint.on_fetch<A: Answer<Response> + Storable>(e: Entrypoint, handler: Request -> A) needs { Js, Streams } {
     answer_fetch(e.name, handler)
 }
 
 /// Adds a method that returns something. See `workers.on_call`.
-pub fn Entrypoint.on_call<T: std.Json, E: Status + std.Show>(
+pub fn Entrypoint.on_call<T: std.Json, E: Status + Show>(
     e: Entrypoint, method: str, handler: Call -> Result<T, E>,
 ) needs { Js } {
     answer_call(e.name, method, handler)
 }
 
 /// Adds a method that returns nothing.
-pub fn Entrypoint.on_command<A: Answer<()> + std.Storable>(e: Entrypoint, method: str, handler: Call -> A) needs { Js } {
+pub fn Entrypoint.on_command<A: Answer<()> + Storable>(e: Entrypoint, method: str, handler: Call -> A) needs { Js } {
     answer_command(e.name, method, handler)
 }

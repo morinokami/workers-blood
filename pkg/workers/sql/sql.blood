@@ -46,8 +46,8 @@ pub layer D1(binding: str): sql.Db needs { workers.Js, std.Log } {
 /// `sql.tx` and `sql.migrate` work here. While a transaction is open, everything else in the object waits for it. When
 /// that takes 30 seconds, everything is undone, and the handler fails. So don't wait for other servers in one.
 pub layer Storage: sql.Db needs { workers.Js, std.Log } {
-    let open: std.cell.Cell<Option<Open>> = std.cell.Cell.new<Option<Open>>(.None)
-    let begun: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+    let open: std.cell.Cell<Option<Open>> = std.cell.Cell.new(.None)
+    let begun: std.cell.Cell<u64> = std.cell.Cell.new(0)
 
     fn dialect() -> sql.Dialect { .Sqlite }
 

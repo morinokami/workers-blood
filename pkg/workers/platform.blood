@@ -29,13 +29,13 @@ priv fn raw(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.o
 /// Random bytes for tests: others with every call, and the same ones in every run. (`std.sys.Random.Fixed` has the same
 /// ones for every call, so that all sessions would share a token, and all notes an id.)
 pub layer TestRandom: std.sys.Random {
-    let calls: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let calls: Shared<Mutex<u64>> = Shared.new_mutex(0)
 
     fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
-        let call = std.sync.Shared.with_mutex(calls, { mut count =>
+        let call = Shared.with_mutex(calls) { mut count =>
             count += 1
             count
-        })
+        }
         std.rand.stream_bytes(call, n)
     }
 }
@@ -101,13 +101,13 @@ pub layer Platform.Live: Platform needs { Js } {
 /// For tests: nothing is known about the client, the Durable Object has an ID but no name, and new IDs count up. There
 /// are no secrets and no databases.
 pub layer Platform.Memory: Platform {
-    let ids: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let ids: Shared<Mutex<u64>> = Shared.new_mutex(0)
 
     fn new_durable_object_id(_binding: str) -> str fails { Error } {
-        test_id(std.sync.Shared.with_mutex(ids, { mut count =>
+        test_id(Shared.with_mutex(ids) { mut count =>
             count += 1
             count
-        }))
+        })
     }
 }
 

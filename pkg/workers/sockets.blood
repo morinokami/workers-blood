@@ -61,7 +61,7 @@ pub fn Hyperdrive.connection_string(h: Hyperdrive) -> str needs { Platform } fai
 /// `src/runtime/bindings/sockets.js`.
 pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
     /// The names of the hosts that `resolve` gave addresses to.
-    let hosts: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    let hosts: Shared<Mutex<Vec<str>>> = Shared.new_mutex([])
 
     fn dial(host: str, port: u16, options: ConnectOptions) -> std.os.Fd fails { std.sys.IoError } {
         open_socket(host, port, options.tls, options.timeout)?
@@ -74,10 +74,10 @@ pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
     fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
         if host == "" { fail .InvalidHost { host: "" } }
         if (try std.sys.IpAddr.parse(host)) is .Ok(_) { return [copy_of(host)] }
-        let index = std.sync.Shared.with_mutex(hosts, { mut names =>
+        let index = Shared.with_mutex(hosts) { mut names =>
             names.push(host.clone())
             names.len() - 1
-        })
+        }
         [std.sys.Ipv4Addr.from_bits(MADE_UP + index.to_u32()).text()]
     }
 
@@ -188,13 +188,13 @@ pub layer Sockets.Denied: Sockets, std.sys.Net, std.sys.Dns {
 /// these need no operating system: they know who waits for what, and hear from here what has happened.
 pub layer SocketPoll: std.sys.Poll needs { Js } {
     /// The sockets in any of the queues.
-    let watched: std.sync.Shared<std.sync.Mutex<Vec<i32>>> = std.sync.Shared.new_mutex<Vec<i32>>([])
+    let watched: Shared<Mutex<Vec<i32>>> = Shared.new_mutex([])
 
     fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.test_poller() }
 
     fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
         provide { std.sys.Poll.Test } { std.sys.Poll.register(mut p, fd, token, interest)? }
-        std.sync.Shared.with_mutex(watched, { mut fds => if !fds.contains(fd) { fds.push(fd) } })
+        Shared.with_mutex(watched) { mut fds => if !fds.contains(fd) { fds.push(fd) } }
     }
 
     fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
@@ -206,7 +206,7 @@ pub layer SocketPoll: std.sys.Poll needs { Js } {
     }
 
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
-        let fds = std.sync.Shared.with_mutex(watched, { mut fds => fds.clone() })
+        let fds = Shared.with_mutex(watched) { mut fds => fds.clone() }
         tell_what_happened(mut p, fds, timeout_ns)?
         provide { std.sys.Poll.Test } { std.sys.Poll.wait(mut p, mut out, timeout_ns)? }
     }
@@ -220,13 +220,13 @@ pub layer SocketPoll: std.sys.Poll needs { Js } {
 priv const MADE_UP: u32 = 0xC612_0000
 
 /// The name that `resolve` made the address `ip` up for, or `ip` itself.
-priv fn host_of(hosts: std.sync.Shared<std.sync.Mutex<Vec<str>>>, ip: std.sys.IpAddr) -> str {
+priv fn host_of(hosts: Shared<Mutex<Vec<str>>>, ip: std.sys.IpAddr) -> str {
     match ip {
         .V6(_) => "[${ip.text()}]"
         .V4(v4) => {
             if v4.bits() < MADE_UP { return ip.text() }
             let index = (v4.bits() - MADE_UP).to_u64()
-            std.sync.Shared.with_mutex(hosts, { mut names => if index < names.len() { names[index].clone() } else { ip.text() } })
+            Shared.with_mutex(hosts) { mut names => if index < names.len() { names[index].clone() } else { ip.text() } }
         }
     }
 }

@@ -4,7 +4,7 @@ namespace storage_fixture
 @derive(std.Json, Show, Eq)
 struct Thing { name: str, small: i64, large: i64, ratio: f64, tags: Vec<str> = [], next: Option<str> = .None }
 
-fn said<T: std.Show>(result: Result<T, workers.Error>) -> str {
+fn said<T: Show>(result: Result<T, workers.Error>) -> str {
     match result {
         .Ok(value) => "$value"
         .Err(e) => "$e"

@@ -53,8 +53,8 @@ fn all(urls: str) -> str needs { http.Client } {
 
 /// Does what a browser does, with the layers that `http` has for that.
 fn browse(url: str) -> str needs { http.Client, workers.Live } {
-    let jar = std.sync.Shared.new_mutex<http.CookieJar>(http.CookieJar.new() catch { e => return "$e" })
-    defer std.sync.Shared.release_mutex<http.CookieJar>(move jar)
+    let jar = Shared.new_mutex(http.CookieJar.new() catch { e => return "$e" })
+    defer Shared.release_mutex(move jar)
     let patience = http.RetryConfig.backoff(http.BackoffOptions { attempts: 3, base_ms: 10 })
     provide {
         http.Client.Cookies(jar), http.Client.Redirects(http.RedirectConfig {})

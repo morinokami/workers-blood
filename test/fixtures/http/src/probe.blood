@@ -5,7 +5,7 @@ fn streams() -> Vec<str> { ["pieces", "wait", "abort", "trap", "forever"] }
 
 /// Does what the path of a request says, and logs how that ended.
 layer Probe: http.Exchange needs { workers.Live } {
-    let pulls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+    let pulls: Mutex<u64> = Mutex.new(0)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/reply/{case}", 0)?
@@ -48,7 +48,7 @@ layer Probe: http.Exchange needs { workers.Live } {
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) { head.headers.set("x-seen", "yes") ?? () }
 
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
-        let n = std.sync.Mutex.with(pulls) { mut n => n += 1; n }
+        let n = Mutex.with(pulls) { mut n => n += 1; n }
         let case = streams()[flight.raw()].clone()
         // Both of these have nothing to say yet.
         if case == "wait" && n % 3 != 0 { return if n % 3 == 1 { .Wait } else { .More } }

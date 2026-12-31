@@ -7,7 +7,7 @@ struct Note { id: str, text: str }
 @derive(http.Api)
 service Notes {
     @http.get(path: "/notes/{id}")
-    fn get(id: str) -> Note fails { std.NotFound }
+    fn get(id: str) -> Note fails { NotFound }
 }
 
 fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
@@ -61,8 +61,8 @@ fn news() -> str needs { workers.Live } fails { http.ClientError } {
 }
 
 layer OneNote: Notes {
-    fn get(id: str) -> Note fails { std.NotFound } {
-        if id == "1" { Note { id: "1", text: "Buy garlic" } } else { fail std.NotFound {} }
+    fn get(id: str) -> Note fails { NotFound } {
+        if id == "1" { Note { id: "1", text: "Buy garlic" } } else { fail NotFound {} }
     }
 }
 

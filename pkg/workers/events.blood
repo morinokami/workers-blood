@@ -37,7 +37,7 @@ impl Answer<()> for () {
     fn into_answer(move a: Self) -> Result<(), Error> { .Ok(()) }
 }
 
-impl<T, E: Status + std.Show> Answer<T> for Result<T, E> {
+impl<T, E: Status + Show> Answer<T> for Result<T, E> {
     fn into_answer(move a: Self) -> Result<T, Error> {
         match move a {
             .Ok(value) => .Ok(value)
@@ -57,7 +57,7 @@ impl Outcome for () {
     fn to_outcome(o: Self) -> Result<(), Error> { .Ok(()) }
 }
 
-impl<E: std.Show> Outcome for Result<(), E> {
+impl<E: Show> Outcome for Result<(), E> {
     fn to_outcome(o: Self) -> Result<(), Error> {
         match o {
             .Ok(_) => .Ok(())
@@ -73,10 +73,10 @@ impl<E: std.Show> Outcome for Result<(), E> {
 ///             workers.on_fetch { req => try handle(req) }
 ///         }
 ///     }
-pub fn on_fetch<A: Answer<Response> + std.Storable>(handler: Request -> A) needs { Js, Streams } { answer_fetch("", handler) }
+pub fn on_fetch<A: Answer<Response> + Storable>(handler: Request -> A) needs { Js, Streams } { answer_fetch("", handler) }
 
 /// `on_fetch` for `class`, or for the Worker itself when that is empty.
-priv fn answer_fetch<A: Answer<Response> + std.Storable>(class: str, handler: Request -> A) needs { Js, Streams } {
+priv fn answer_fetch<A: Answer<Response> + Storable>(class: str, handler: Request -> A) needs { Js, Streams } {
     if !is_event("fetch", class) { return }
     try {
         let response = match move handler(take_request()?).into_answer() {

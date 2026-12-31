@@ -12,7 +12,7 @@ service Shelf {
     fn list() -> Vec<Book>
 
     @http.get(path: "/books/{id}")
-    fn get(id: u64) -> Book fails { std.NotFound }
+    fn get(id: u64) -> Book fails { NotFound }
 
     @http.post(path: "/books", status: 201)
     @http.body(book)
@@ -21,8 +21,8 @@ service Shelf {
 
 layer Books: Shelf {
     fn list() -> Vec<Book> { [Book { id: 1, title: "Dracula" }] }
-    fn get(id: u64) -> Book fails { std.NotFound } {
-        if id == 1 { Book { id: 1, title: "Dracula" } } else { fail std.NotFound {} }
+    fn get(id: u64) -> Book fails { NotFound } {
+        if id == 1 { Book { id: 1, title: "Dracula" } } else { fail NotFound {} }
     }
     fn add(book: Book.Draft) -> Book { Book { id: 2, title: book.title.clone() } }
 }

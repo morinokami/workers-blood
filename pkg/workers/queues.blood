@@ -265,7 +265,7 @@ priv fn Queue.Message.Body.size(b: Queue.Message.Body) -> u64 fails { Error } {
 /// They refuse what Cloudflare refuses: a message with more than 128 KB, more than 100 messages or 256 KB at once, and a
 /// delay of more than 24 hours.
 pub layer Queues.Memory: Queues, Queues.TestControl {
-    let told: std.sync.Shared<std.sync.Mutex<Queues.Told>> = std.sync.Shared.new_mutex<Queues.Told>(Queues.Told {})
+    let told: Shared<Mutex<Queues.Told>> = Shared.new_mutex(Queues.Told {})
 
     fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
         if messages.len() > 100 {
@@ -285,32 +285,32 @@ pub layer Queues.Memory: Queues, Queues.TestControl {
                 fail Error { message: "a queue holds messages back for 0 to 86400 seconds, not $seconds" }
             }
         }
-        std.sync.Shared.with_mutex(told, { mut t =>
+        Shared.with_mutex(told) { mut t =>
             for body in messages {
                 let message = Queue.Message { id: "${t.sent.len() + 1}", body: body.delivered() }
                 t.sent.push((binding.clone(), message, options.delay))
             }
-        })
+        }
     }
 
     fn ack(message: Queue.Message) {
-        std.sync.Shared.with_mutex(told, { mut t => if t.decide(message) { t.acked.push(message.id.clone()) } })
+        Shared.with_mutex(told) { mut t => if t.decide(message) { t.acked.push(message.id.clone()) } }
     }
 
     fn retry(message: Queue.Message, options: Queue.RetryOptions) {
-        std.sync.Shared.with_mutex(told, { mut t =>
+        Shared.with_mutex(told) { mut t =>
             if t.decide(message) { t.retried.push((message.id.clone(), options.delay)) }
-        })
+        }
     }
 
     fn sent(binding: str) -> Vec<(Queue.Message, Option<std.time.Duration>)> {
-        std.sync.Shared.with_mutex(told, { mut t => [(one.1.clone(), one.2) for one in t.sent if one.0 == binding] })
+        Shared.with_mutex(told) { mut t => [(one.1.clone(), one.2) for one in t.sent if one.0 == binding] }
     }
 
-    fn acked() -> Vec<str> { std.sync.Shared.with_mutex(told, { mut t => t.acked.clone() }) }
+    fn acked() -> Vec<str> { Shared.with_mutex(told) { mut t => t.acked.clone() } }
 
     fn retried() -> Vec<(str, Option<std.time.Duration>)> {
-        std.sync.Shared.with_mutex(told, { mut t => t.retried.clone() })
+        Shared.with_mutex(told) { mut t => t.retried.clone() }
     }
 }
 

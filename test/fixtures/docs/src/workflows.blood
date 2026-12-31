@@ -68,10 +68,10 @@ pub fn main() {
 
 /// Is out of order the first time, and declines a card with the number 0.
 layer Payments: workers.Fetch {
-    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let asked: Shared<Mutex<u64>> = Shared.new_mutex(0)
 
     fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
-        let asked = std.sync.Shared.with_mutex(asked, { mut asked => asked += 1; asked })
+        let asked = Shared.with_mutex(asked) { mut asked => asked += 1; asked }
         if request.body == .Text("\"0\"") { return .empty(402) }
         if asked == 1 { workers.Response.empty(503) } else { workers.Response.text("r-$asked") }
     }

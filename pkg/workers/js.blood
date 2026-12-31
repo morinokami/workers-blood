@@ -17,7 +17,7 @@ pub struct Error {
     pub retryable: bool = false
 }
 
-impl std.Show for Error {
+impl Show for Error {
     fn show(e: Self, mut s: str) {
         if e.name != "Error" { s.push("${e.name}: ") }
         s.push(e.message)

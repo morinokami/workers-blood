@@ -92,27 +92,27 @@ priv fn workers.internal.Args.response(move a: workers.internal.Args, r: Respons
 /// text for a URL.
 pub layer Caches.Memory: Caches {
     /// By cache and URL.
-    let data: std.sync.Shared<std.sync.Mutex<Map<(str, str), Response>>> = std.sync.Shared.new_mutex<Map<(str, str), Response>>(Map.new())
+    let data: Shared<Mutex<Map<(str, str), Response>>> = Shared.new_mutex(Map.new())
 
     fn get(cache: str, request: Request) -> Option<Response> fails { Error } {
         if request.method != .Get { return .None }
-        std.sync.Shared.with_mutex(data, { mut m => m.lookup(key_of(cache, request)) })
+        Shared.with_mutex(data) { mut m => m.lookup(key_of(cache, request)) }
     }
 
     fn put(cache: str, request: Request, response: Response) fails { Error } {
         if refused_by_cache(request, response) is .Some(message) { fail Error { name: "TypeError", message } }
-        std.sync.Shared.with_mutex(data, { mut m => m.insert(key_of(cache, request), response.clone()) })
+        Shared.with_mutex(data) { mut m => m.insert(key_of(cache, request), response.clone()) }
     }
 
     fn put_later(cache: str, request: Request, response: Response) fails { Error } {
         // A Worker only finds the reason in its log.
         if refused_by_cache(request, response) is .Some(_) { return }
-        std.sync.Shared.with_mutex(data, { mut m => m.insert(key_of(cache, request), response.clone()) })
+        Shared.with_mutex(data) { mut m => m.insert(key_of(cache, request), response.clone()) }
     }
 
     fn delete(cache: str, request: Request) -> bool fails { Error } {
         if request.method != .Get { return false }
-        std.sync.Shared.with_mutex(data, { mut m => m.remove(key_of(cache, request)) is .Some(_) })
+        Shared.with_mutex(data) { mut m => m.remove(key_of(cache, request)) is .Some(_) }
     }
 }
 

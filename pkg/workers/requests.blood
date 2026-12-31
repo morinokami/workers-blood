@@ -13,7 +13,7 @@ pub enum Method {
     Other(str)
 }
 
-impl std.Show for Method {
+impl Show for Method {
     fn show(m: Self, mut s: str) { s.push(m.name()) }
 }
 

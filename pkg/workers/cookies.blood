@@ -27,7 +27,7 @@ pub enum SameSite {
     None
 }
 
-impl std.Show for SameSite {
+impl Show for SameSite {
     fn show(s: Self, mut out: str) {
         out.push(match s {
             .Strict => "Strict"

@@ -52,7 +52,7 @@ service Notes {
     fn list() -> Vec<str> fails { StoreError }
 
     @http.get(path: "/notes/{id}")
-    fn get(id: str) -> Note fails { std.NotFound, StoreError }
+    fn get(id: str) -> Note fails { NotFound, StoreError }
 
     @http.post(path: "/notes", status: 201)
     @http.body(draft)
@@ -72,9 +72,9 @@ const STORE: workers.Kv.Namespace = workers.kv("NOTES")
 
 layer Notes.InKv: Notes needs { workers.Kv, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     // ...
-    fn get(id: str) -> Note fails { std.NotFound, StoreError } {
+    fn get(id: str) -> Note fails { NotFound, StoreError } {
         let note = STORE.get_json<Note>(id) catch { e => fail store_error(e) }
-        note ?? fail std.NotFound {}
+        note ?? fail NotFound {}
     }
     // ...
 }

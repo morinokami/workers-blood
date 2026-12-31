@@ -1,8 +1,8 @@
 namespace workers
 
 test "knows made-up addresses from others" {
-    let hosts = std.sync.Shared.new_mutex<Vec<str>>(["db.example.com", "localhost"])
-    defer std.sync.Shared.release_mutex(move hosts)
+    let hosts = Shared.new_mutex<Vec<str>>(["db.example.com", "localhost"])
+    defer Shared.release_mutex(move hosts)
     for (address, host) in [
         ("198.18.0.0", "db.example.com")
         ("198.18.0.1", "localhost")

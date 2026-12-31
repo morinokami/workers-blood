@@ -231,7 +231,7 @@ priv struct Email.Told {
 /// It refuses a mail that has no recipient, more than 50 of them, or neither a text nor HTML, as Cloudflare does, but
 /// takes any address.
 pub layer Email.Memory: Email, Email.TestControl {
-    let told: std.sync.Shared<std.sync.Mutex<Email.Told>> = std.sync.Shared.new_mutex<Email.Told>(Email.Told {})
+    let told: Shared<Mutex<Email.Told>> = Shared.new_mutex(Email.Told {})
 
     fn send(binding: str, mail: Email.Outgoing) -> str fails { Error } {
         let recipients = mail.to.len() + mail.cc.len() + mail.bcc.len()
@@ -240,30 +240,30 @@ pub layer Email.Memory: Email, Email.TestControl {
             fail Error { name: "E_TOO_MANY_RECIPIENTS", message: "a mail can go to at most 50 addresses, not $recipients" }
         }
         if mail.text is .None && mail.html is .None { fail Email.no_content() }
-        std.sync.Shared.with_mutex(told, { mut t =>
+        Shared.with_mutex(told) { mut t =>
             t.sent.push((binding.clone(), mail.clone()))
             "mail-${t.sent.len()}"
-        })
+        }
     }
 
     fn forward(to: str, headers: Headers) fails { Error } {
-        std.sync.Shared.with_mutex(told, { mut t => t.forwarded.push((to.clone(), headers.clone())) })
+        Shared.with_mutex(told) { mut t => t.forwarded.push((to.clone(), headers.clone())) }
     }
 
     fn reply(reply: Email.Reply) fails { Error } {
         if reply.text is .None && reply.html is .None { fail Email.no_content() }
-        std.sync.Shared.with_mutex(told, { mut t => t.replied.push(reply.clone()) })
+        Shared.with_mutex(told) { mut t => t.replied.push(reply.clone()) }
     }
 
-    fn reject(reason: str) { std.sync.Shared.with_mutex(told, { mut t => t.rejected.push(reason.clone()) }) }
+    fn reject(reason: str) { Shared.with_mutex(told) { mut t => t.rejected.push(reason.clone()) } }
 
     fn sent(binding: str) -> Vec<Email.Outgoing> {
-        std.sync.Shared.with_mutex(told, { mut t => [one.1.clone() for one in t.sent if one.0 == binding] })
+        Shared.with_mutex(told) { mut t => [one.1.clone() for one in t.sent if one.0 == binding] }
     }
 
-    fn forwarded() -> Vec<(str, Headers)> { std.sync.Shared.with_mutex(told, { mut t => t.forwarded.clone() }) }
-    fn replied() -> Vec<Email.Reply> { std.sync.Shared.with_mutex(told, { mut t => t.replied.clone() }) }
-    fn rejected() -> Vec<str> { std.sync.Shared.with_mutex(told, { mut t => t.rejected.clone() }) }
+    fn forwarded() -> Vec<(str, Headers)> { Shared.with_mutex(told) { mut t => t.forwarded.clone() } }
+    fn replied() -> Vec<Email.Reply> { Shared.with_mutex(told) { mut t => t.replied.clone() } }
+    fn rejected() -> Vec<str> { Shared.with_mutex(told) { mut t => t.rejected.clone() } }
 }
 
 priv fn Email.no_content() -> Error { Error { name: "E_VALIDATION_ERROR", message: "a mail needs a text, HTML or both" } }
