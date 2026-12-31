@@ -70,12 +70,12 @@ priv fn statements(script: str) -> Vec<str> {
         if !is_blank(token) {
             if place is .Before { first = start }
             let ends = token == ";" && !(place is .Trigger | .TriggerStatement)
-            if ends && !(place is .Before) { out.push(script[first..start].clone()) }
+            if ends && place != .Before { out.push(script[first..start].clone()) }
             place = if ends { .Before } else { place.after(token) }
         }
         start = end
     }
-    if !(place is .Before) { out.push(script[first..].clone()) }
+    if place != .Before { out.push(script[first..].clone()) }
     out
 }
 

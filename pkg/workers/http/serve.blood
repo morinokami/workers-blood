@@ -122,14 +122,14 @@ priv fn accept(router: http.Router, req: workers.Request) -> (http.Request, http
     (request, policy)
 }
 
-priv fn breaks_line(text: str) -> bool { text.find_byte_from(0, { b => b == '\r' || b == '\n' }) is .Some(_) }
+priv fn breaks_line(text: str) -> bool { text.find_byte_from(0, { b => b is '\r' | '\n' }) is .Some(_) }
 
 /// The host in `url`, with its port if that is there. `/go/https://example.com` has none.
 priv fn host(url: str) -> str {
-    let scheme = url.find_byte_from(0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let scheme = url.find_byte_from(0, { b => b is ':' | '/' | '?' | '#' }) ?? url.len()
     if !url[scheme..].starts_with("://") { return "" }
     let start = scheme + 3
-    let end = url.find_byte_from(start, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let end = url.find_byte_from(start, { b => b is '/' | '?' | '#' }) ?? url.len()
     url[start..end].clone()
 }
 
@@ -232,7 +232,7 @@ priv fn without_body(head: http.ResponseHead) -> workers.Response {
     workers.Response { status: head.status, headers }
 }
 
-priv fn has_body(status: u16) -> bool { status >= 200 && status != 204 && status != 205 && status != 304 }
+priv fn has_body(status: u16) -> bool { status >= 200 && !(status is 204 | 205 | 304) }
 
 /// How long to wait before asking an exchange again that had nothing to send.
 priv const PAUSE: std.time.Duration = std.time.millis(50)

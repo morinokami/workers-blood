@@ -184,7 +184,7 @@ priv fn put_args(move args: workers.internal.Args, options: Kv.PutOptions) -> wo
 priv struct Kv.Stored { entry: Kv.Entry, expires_at: Option<std.time.Timestamp> }
 
 priv fn Kv.Stored.is_there(s: Kv.Stored, now: std.time.Timestamp) -> bool {
-    if s.expires_at is .Some(end) { now.ns < end.ns } else { true }
+    if s.expires_at is .Some(end) { now < end } else { true }
 }
 
 priv fn stored_entry(

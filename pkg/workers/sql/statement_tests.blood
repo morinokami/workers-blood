@@ -37,13 +37,9 @@ test "a statement whose placeholders and parameters don't match stays as it is" 
 
 test "parameters with names are refused" {
     for name in [":id", "@id", "$$id"] {
-        let e = err_of(try sent("SELECT * FROM t WHERE a$$b = $name", [.Int(1)]))
-        assert e == .Some(wrong("$name is a parameter with a name: write ?, or ?1 for the first one"))
+        let e = wrong("$name is a parameter with a name: write ?, or ?1 for the first one")
+        assert (try sent("SELECT * FROM t WHERE a$$b = $name", [.Int(1)])) == .Err(e)
     }
-}
-
-fn err_of<T>(r: Result<T, workers.Error>) -> Option<workers.Error> {
-    if r is .Err(e) { .Some(e.clone()) } else { .None }
 }
 
 test "a position in what was sent is found again in the original" {

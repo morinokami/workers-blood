@@ -80,7 +80,7 @@ priv fn is_token(text: str) -> bool {
         }
         if !allowed { return false }
     }
-    bytes.len() > 0
+    !bytes.is_empty()
 }
 
 /// Whether `text` can be the value of an attribute without ending it.

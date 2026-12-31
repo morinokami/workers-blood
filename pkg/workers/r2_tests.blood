@@ -108,7 +108,7 @@ test "deletes any number of objects" {
         for key in keys { FILES.put(key, .Empty)? }
         assert FILES.list()?.cursor is .Some(_)
         FILES.delete_many(keys)?
-        assert FILES.list()?.objects.len() == 0
+        assert FILES.list()?.objects.is_empty()
     }
 }
 

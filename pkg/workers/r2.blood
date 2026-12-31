@@ -686,12 +686,12 @@ priv fn R2.Condition.holds(c: R2.Condition, object: Option<R2.Object>) -> bool f
     let .Some(found) = object else { return c.etag_matches is .None && c.uploaded_after is .None }
     let first = match (c.etag_matches, c.uploaded_before) {
         (.Some(etag), _) => etag == "*" || etag == found.etag
-        (_, .Some(at)) => found.uploaded.ns < at.ns
+        (_, .Some(at)) => found.uploaded < at
         _ => true
     }
     let second = match (c.etag_does_not_match, c.uploaded_after) {
         (.Some(etag), _) => etag != "*" && etag != found.etag
-        (_, .Some(at)) => found.uploaded.ns > at.ns
+        (_, .Some(at)) => found.uploaded > at
         _ => true
     }
     first && second
@@ -709,7 +709,7 @@ priv fn joined(upload: R2.Pending, parts: [R2.UploadedPart]) -> (Vec<u8>, str) f
     let action = "completeMultipartUpload"
     let problem = r2_error(action, "There was a problem with the multipart upload.", 10048)
     // workerd makes an empty object of no parts, but Cloudflare's network doesn't.
-    if parts.len() == 0 { fail problem }
+    if parts.is_empty() { fail problem }
     let found: Vec<Vec<u8>> = []
     let number: u64 = 0
     for part in parts {

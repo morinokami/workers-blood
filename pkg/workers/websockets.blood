@@ -395,7 +395,7 @@ pub layer WebSockets.Memory: WebSockets {
             (c.arrived.try_remove(next ?? c.arrived.len()), over)
         }
         if move first is .Some((to, message)) { return (to, .Some(message)) }
-        if over.len() > 0 { return (over[0], .None) }
+        if !over.is_empty() { return (over[0], .None) }
         if options.timeout is .Some(_) { fail Error { name: "TimeoutError", message: "nothing arrived in time" } }
         (sockets[0], .None)
     }

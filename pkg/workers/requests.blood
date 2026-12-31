@@ -229,11 +229,11 @@ pub fn Request.header(r: Request, name: str) -> Option<str> { r.headers.get(name
 priv fn path_span(url: str) -> (u64, u64) {
     let start: u64 = 0
     // Only what is before the path can be a scheme: `/go/https://example.com` has none.
-    let scheme = url.find_byte_from(0, { b => b == ':' || b == '/' || b == '?' || b == '#' }) ?? url.len()
+    let scheme = url.find_byte_from(0, { b => b is ':' | '/' | '?' | '#' }) ?? url.len()
     if url[scheme..].starts_with("://") {
-        start = url.find_byte_from(scheme + 3, { b => b == '/' || b == '?' || b == '#' }) ?? url.len()
+        start = url.find_byte_from(scheme + 3, { b => b is '/' | '?' | '#' }) ?? url.len()
     }
-    let end = url.find_byte_from(start, { b => b == '?' || b == '#' }) ?? url.len()
+    let end = url.find_byte_from(start, { b => b is '?' | '#' }) ?? url.len()
     (start, end)
 }
 
