@@ -3,7 +3,7 @@ namespace kv_fixture
 
 const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 struct Author { id: u64 }
 
 fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {

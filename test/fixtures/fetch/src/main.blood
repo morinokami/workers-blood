@@ -4,13 +4,13 @@ namespace fetch_fixture
 @derive(std.Json, Show, Eq)
 struct Note { title: str, tags: Vec<str> = [] }
 
-@derive(std.Json, Show, Eq)
+@derive(Copy, std.Json, Show, Eq)
 struct Numbers { small: i64, exact: i64, large: i64, least: i64, float: f64 }
 
 @derive(std.Json)
 struct Place { country: Option<str> = .None, city: Option<str> = .None }
 
-@derive(Show)
+@derive(Copy, Show)
 enum ShopError { SoldOut, Db }
 
 impl workers.Status for ShopError {

@@ -17,6 +17,7 @@ const ORDER_ID: i64 = 9_007_199_254_740_993
 const SOON: std.time.Duration = std.time.millis(10)
 
 /// Writes nothing where there should be JSON.
+@derive(Copy)
 struct Broken {}
 
 impl std.Json for Broken {

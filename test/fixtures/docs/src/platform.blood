@@ -1,7 +1,7 @@
 /// The code in `docs/platform.md`.
 namespace docs_fixture.platform
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Limits { size: u64 = 100 }
 
 /// `LIMITS` of the configuration, or the usual limits when there is none.

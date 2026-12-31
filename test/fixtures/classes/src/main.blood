@@ -5,7 +5,7 @@ const ECHOES: workers.DurableObject.Namespace = workers.durable_objects("ECHOES"
 const ADMIN: workers.Fetcher = workers.service_binding("ADMIN")
 const SELF: workers.Fetcher = workers.service_binding("SELF")
 
-@derive(std.Json, Show, Eq)
+@derive(Copy, std.Json, Show, Eq)
 struct Point { x: i64, y: i64 }
 
 fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
@@ -16,7 +16,7 @@ fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
 /// The same failure wherever it happens.
 fn sell(tea: str) -> str fails { workers.Error } { fail workers.Error { status: 409, message: "$tea is sold out" } }
 
-@derive(Show)
+@derive(Copy, Show)
 enum ShopError { Closed }
 
 impl workers.Status for ShopError {

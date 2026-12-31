@@ -1,7 +1,7 @@
 /// Bindings that `workers` has no functions for, used through `workers.Js`. `docs/javascript.md` shows this code.
 namespace bridge_fixture
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Verdict { success: bool }
 
 /// Whether `who` may go on, according to the rate limit that the configuration sets.

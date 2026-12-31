@@ -13,7 +13,7 @@ env: { GREETING: bindings.text("hi"), LIMITS: bindings.json({ size: 3 }) },
 `std.sys.Env.var("GREETING")` is `"hi"` then. A variable that isn't text in the configuration comes as JSON:
 
 ```blood
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Limits { size: u64 = 100 }
 
 /// `LIMITS` of the configuration, or the usual limits when there is none.

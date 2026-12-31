@@ -68,7 +68,7 @@ fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { workers.Er
 A [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/):
 
 ```blood
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Verdict { success: bool }
 
 /// Whether `who` may go on, according to the rate limit that the configuration sets.

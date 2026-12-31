@@ -3,10 +3,10 @@ namespace tail_fixture
 
 const FAILURES: workers.Kv.Namespace = workers.kv("FAILURES")
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Answer { status: u16 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Request { response: Option<Answer> = .None }
 
 fn keep(traces: [workers.Trace]) needs { workers.Kv } fails { workers.Error } {
