@@ -54,9 +54,7 @@ test "stores only what answers a GET as a whole" {
             (request(.Get), page("").with_status(206)),
             (request(.Get), page("").with_header("vary", "*")),
         ]
-        let complaints: Vec<str> = []
-        for (req, response) in refused { if (try PAGES.put(req, response)) is .Err(e) { complaints.push("$e") } }
-        assert complaints == [
+        assert ["$e" for (req, response) in refused if (try PAGES.put(req, response)) is .Err(e)] == [
             "TypeError: Cannot cache response to non-GET request.",
             "TypeError: Cannot cache response to a range request (206 Partial Content).",
             "TypeError: Cannot cache response with 'Vary: *' header.",

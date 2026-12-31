@@ -59,7 +59,7 @@ priv fn headers_of(move entries: Vec<(str, str)>) -> Headers { Headers { entries
 
 pub fn Headers.from_pairs(pairs: [(str, str)]) -> Headers {
     let h = Headers.new()
-    for i in 0..pairs.len() { h.append(pairs[i].0, pairs[i].1) }
+    for (name, value) in pairs { h.append(name, value) }
     h
 }
 
@@ -70,14 +70,12 @@ pub fn Headers.is_empty(h: Headers) -> bool { h.entries.is_empty() }
 /// Every name and value.
 pub fn Headers.entries(h: Headers) -> [(str, str)] { h.entries.view_of() }
 
-pub fn Headers.contains(h: Headers, name: str) -> bool { h.get(name) is .Some(_) }
+pub fn Headers.contains(h: Headers, name: str) -> bool { h.entries.any { entry => entry.0.eq_ignore_ascii_case(name) } }
 
 /// The first value of `name`. When a request or a fetched response has a header more than once, that is
 /// all its values, joined with `, `. Only `set-cookie` stays apart, and `get_all` has every one of those.
 pub fn Headers.get(h: Headers, name: str) -> Option<str> {
-    for entry in h.entries {
-        if entry.0.eq_ignore_ascii_case(name) { return .Some(entry.1.clone()) }
-    }
+    for entry in h.entries { if entry.0.eq_ignore_ascii_case(name) { return .Some(entry.1.clone()) } }
     .None
 }
 

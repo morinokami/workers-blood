@@ -12,8 +12,7 @@ priv const CAST_END: str = " AS INTEGER)"
 priv fn with_casts(statement: str, integers: [(u64, u64)]) -> str {
     let out = ""
     let at: u64 = 0
-    for i in 0..integers.len() {
-        let (start, end) = integers[i]
+    for (start, end) in integers {
         out.push(statement[at..start])
         out.push("$CAST_START${statement[start..end]}$CAST_END")
         at = end
@@ -25,8 +24,7 @@ priv fn with_casts(statement: str, integers: [(u64, u64)]) -> str {
 /// Where in `statement` the byte `at` of what was sent comes from.
 priv fn original_position(statement: str, params: [sql.Val], at: u64) -> u64 {
     let there = at
-    for placeholder in integer_placeholders(statement, params) ?? [] {
-        let start = placeholder.0
+    for (start, _) in integer_placeholders(statement, params) ?? [] {
         if there > start { there = std.num.max(start, there - std.num.min(there, CAST_START.len() + CAST_END.len())) }
     }
     there

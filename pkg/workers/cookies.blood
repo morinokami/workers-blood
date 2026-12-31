@@ -95,9 +95,7 @@ priv fn fits_attribute(text: str) -> bool {
 /// The first cookie called `name`, decoded. A client can send whatever it likes, so this is no proof of anything
 /// unless the value is hard to guess.
 pub fn Request.cookie(r: Request, name: str) -> Option<str> {
-    for cookie in r.cookies() {
-        if cookie.0 == name { return .Some(cookie.1.clone()) }
-    }
+    for (key, value) in move r.cookies() { if key == name { return .Some(value) } }
     .None
 }
 

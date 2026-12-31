@@ -16,13 +16,11 @@ pub fn Form.is_empty(f: Form) -> bool { f.fields.is_empty() }
 pub fn Form.entries(f: Form) -> [(str, str)] { f.fields.view_of() }
 
 /// Whether the form has a field `name`. A checkbox that isn't checked has none.
-pub fn Form.contains(f: Form, name: str) -> bool { f.get(name) is .Some(_) }
+pub fn Form.contains(f: Form, name: str) -> bool { f.fields.any { field => field.0 == name } }
 
 /// The first value of the field `name`.
 pub fn Form.get(f: Form, name: str) -> Option<str> {
-    for field in f.fields {
-        if field.0 == name { return .Some(field.1.clone()) }
-    }
+    for field in f.fields { if field.0 == name { return .Some(field.1.clone()) } }
     .None
 }
 
@@ -49,9 +47,9 @@ pub fn Request.form(r: Request) -> Form needs { Streams } fails { Error } {
 /// Puts `form` in the body, the way a page sends it.
 pub fn Request.with_form(move r: Request, form: Form) -> Request {
     let text = ""
-    for field in form.fields {
+    for (name, value) in form.fields {
         if !text.is_empty() { text.push("&") }
-        std.url.push_query(mut text, field.0, field.1)
+        std.url.push_query(mut text, name, value)
     }
     r.headers.set("content-type", FORM)
     r.body = .Text(text)

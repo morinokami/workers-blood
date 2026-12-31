@@ -293,8 +293,7 @@ priv fn pipe(
 /// over.
 priv fn forwarded(headers: workers.Headers) -> http.ClientHeaders {
     let kept = incoming(headers)
-    let named = (kept.get("connection") ?? "").split(",")
-    for name in named { kept.remove(name.trim()) }
+    for name in (kept.get("connection") ?? "").split(",") { kept.remove(name.trim()) }
     for name in ["keep-alive", "proxy-authenticate", "proxy-authorization", "te"] { kept.remove(name) }
     kept
 }

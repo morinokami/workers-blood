@@ -167,8 +167,7 @@ pub fn R2.Bucket.put_if(
 
 /// Deletes an object. It is no error when there is none.
 pub fn R2.Bucket.delete(bucket: R2.Bucket, key: str) needs { R2 } fails { Error } {
-    let keys: [str; 1] = [key.clone()]
-    R2.delete(bucket.binding, keys)?
+    R2.delete(bucket.binding, [key.clone()])?
 }
 
 /// Deletes any number of objects, 1000 at a time.
@@ -195,8 +194,7 @@ pub fn R2.Bucket.respond(bucket: R2.Bucket, req: Request, key: str) -> Response 
     if !(req.method is .Get | .Head) { return Response.empty(405).with_header("allow", "GET, HEAD") }
     // R2 fails for a key that it can't have, and this one may come from the client.
     if key == "" || key.len() > 1024 { return .empty(404) }
-    let range: Option<R2.Range> = .None
-    if req.method is .Get && req.header("range") is .Some(text) { range = parse_range(text) }
+    let range: Option<R2.Range> = if req.method is .Get && req.header("range") is .Some(text) { parse_range(text) } else { .None }
     bucket.respond_with(req, copy_of(key), range)?
 }
 

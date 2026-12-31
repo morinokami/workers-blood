@@ -91,7 +91,7 @@ pub fn Storage.delete(key: str) -> bool needs { Storage } fails { Error } { Stor
 
 /// Keys with their values, in the order of the keys' UTF-8 bytes: `workers.Storage.list<Note>(prefix: "note/")?`.
 pub fn Storage.list<T: std.Json>(options: Storage.ListOptions = .{}) -> Vec<(str, T)> needs { Storage } fails { Error } {
-    [(key.clone(), decode_stored<T>(key, value)?) for (key, value) in Storage.list_values(options)?]
+    [(key, decode_stored<T>(key, value)?) for (key, value) in move Storage.list_values(options)?]
 }
 
 /// Has the alarm go off when `delay` has passed. See `Storage.set_alarm`.

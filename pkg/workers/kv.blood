@@ -270,7 +270,7 @@ priv fn as_in_javascript(value: std.json.Value) -> str fails { Error } {
             // To JavaScript, a number that is too large is infinite, for which JSON has nothing.
             metadata_text(.Number(std.json.decode<f64>(number.text) catch { std.json.Bad { .. } => return "null" }))?
         }
-        .List { items } => "[${std.text.join([as_in_javascript(items.get(i))? for i in 0..items.len()], ",")}]"
+        .List { items } => "[${std.text.join([as_in_javascript(item)? for item in items.view_of()], ",")}]"
         .Object { keys, values } => {
             let entries = ["${std.json.encode(keys.get(i))}:${as_in_javascript(values.get(i))?}" for i in 0..keys.len()]
             "{${std.text.join(entries, ",")}}"
@@ -295,17 +295,12 @@ priv fn metadata_text(value: Js.Value) -> str fails { Error } {
         .BigInt(_) => fail rounded()
         .Text(text) => std.json.encode(text)
         .Json(text) => text.clone()
-        .List(items) => {
-            let parts: Vec<str> = []
-            for item in items { parts.push(metadata_text(item)?) }
-            "[${std.text.join(parts, ",")}]"
-        }
+        .List(items) => "[${std.text.join([metadata_text(item)? for item in items], ",")}]"
         .Object(entries) => {
-            let parts: Vec<str> = []
-            for entry in entries {
-                if !(entry.1 is .Undefined) { parts.push("${std.json.encode(entry.0)}:${metadata_text(entry.1)?}") }
-            }
-            "{${std.text.join(parts, ",")}}"
+            let fields = [
+                "${std.json.encode(key)}:${metadata_text(item)?}" for (key, item) in entries if !(item is .Undefined)
+            ]
+            "{${std.text.join(fields, ",")}}"
         }
         .Bytes(_) | .Date(_) | .Ref(_) => {
             let message = "KV keeps metadata as JSON, which has no bytes, dates or references: write them as text"
@@ -318,15 +313,10 @@ priv fn metadata_text(value: Js.Value) -> str fails { Error } {
 priv fn has_long_integer(value: std.json.Value) -> bool {
     match value {
         .Number { value: number } => is_long_integer(number.text)
-        .List { items } => any_long_integer(items)
-        .Object { values, .. } => any_long_integer(values)
+        .List { items } => items.view_of().any { item => has_long_integer(item) }
+        .Object { values, .. } => values.view_of().any { item => has_long_integer(item) }
         _ => false
     }
-}
-
-priv fn any_long_integer(values: buf<std.json.Value>) -> bool {
-    for i in 0..values.len() { if has_long_integer(values.get(i)) { return true } }
-    false
 }
 
 /// The same for the text of a number in JSON.

@@ -33,8 +33,7 @@ test "the texts of errors have a meaning" {
         ("Exceeded maximum DB size.", .Internal)
         ("something new", .Internal)
     ]
-    for i in 0..texts.len() {
-        let (text, want) = texts[i]
+    for (text, want) in texts {
         assert meaning(workers.Error { message: text.clone() }) == want
         assert meaning(workers.Error { message: "D1_ERROR: $text" }) == want
     }

@@ -91,16 +91,12 @@ pub fn Router.finish(move r: Router) -> Response {
 /// The client chose this text. It is never empty, but anything else can be in it: `../` when the path had `..%2F`, for
 /// example.
 pub fn Router.Path.get(p: Router.Path, name: str) -> str requires p.contains(name) {
-    for param in p.params {
-        if param.0 == name { return param.1.clone() }
-    }
+    for param in p.params { if param.0 == name { return param.1.clone() } }
     ""
 }
 
 pub fn Router.Path.contains(p: Router.Path, name: str) -> bool {
-    for param in p.params {
-        if param.0 == name { return true }
-    }
+    for param in p.params { if param.0 == name { return true } }
     false
 }
 

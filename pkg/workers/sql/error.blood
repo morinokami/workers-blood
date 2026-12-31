@@ -38,9 +38,7 @@ priv fn meaning(e: workers.Error) -> sql.Error {
     for text in ["syntax error", "incomplete input", "unrecognized token"] {
         if e.message.contains(text) { return .Syntax { at: offset(e.message) } }
     }
-    for i in 0..MEANINGS.len() {
-        if e.message.contains(MEANINGS[i].0) { return MEANINGS[i].1 }
-    }
+    for (text, error) in MEANINGS { if e.message.contains(text) { return error } }
     .Internal
 }
 

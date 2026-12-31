@@ -166,10 +166,7 @@ priv fn take_request() -> Request needs { Js } fails { Error } {
     let url = next_line(head, mut at)
     let has_body = next_line(head, mut at) == "body"
     let headers = Headers.new()
-    while at < head.len() {
-        let name = next_line(head, mut at)
-        headers.entries.push((name, next_line(head, mut at)))
-    }
+    while at < head.len() { headers.entries.push((next_line(head, mut at), next_line(head, mut at))) }
     let body: Body = if has_body { .Stream(Stream { source: EVENT }) } else { .Empty }
     Request { method, url, headers, body, is_incoming: true }
 }
