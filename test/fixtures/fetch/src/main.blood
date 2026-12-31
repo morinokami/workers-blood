@@ -66,12 +66,11 @@ fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error 
     replace_internet()?
     let limit = std.time.seconds(5)
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..20]
-    let held: Vec<workers.Response> = []
-    for result in workers.fetch_all(requests[0..3], timeout: .Some(limit)) { held.push(result.clone()?) }
+    let held = [result? for result in move workers.fetch_all(requests[0..3], timeout: .Some(limit))]
     // Until somebody uses them, both halves are one body.
-    let halves = [workers.fetch(request.clone(), timeout: .Some(limit))?.body.tee()? for request in requests[0..8]]
-    for result in workers.fetch_all(requests[3..12], timeout: .Some(limit)) { held.push(result.clone()?) }
-    for request in requests[12..20] { held.push(workers.fetch(request.clone(), timeout: .Some(limit))?) }
+    let halves = [workers.fetch(request, timeout: .Some(limit))?.body.tee()? for request in requests[0..8]]
+    for result in move workers.fetch_all(requests[3..12], timeout: .Some(limit)) { held.push(result?) }
+    for request in requests[12..20] { held.push(workers.fetch(request, timeout: .Some(limit))?) }
     for i in 0..19 {
         let body = held[i].body.clone()
         let text = match i % 5 {
@@ -111,7 +110,7 @@ fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Err
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..9]
     let expired = workers.fetch_all(requests[0..8], timeout: .Some(limit))
     std.time.sleep(limit)
-    workers.fetch(requests[8].clone())?.body.cancel()
+    workers.fetch(requests[8])?.body.cancel()
     workers.Response.text(expired[0].clone()?.body.text()?)
 }
 
@@ -119,7 +118,8 @@ fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Err
 fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..8]
-    let bodies = [result.clone()?.body.clone() for result in workers.fetch_all(requests, timeout: .Some(std.time.seconds(5)))]
+    let answers = workers.fetch_all(requests, timeout: .Some(std.time.seconds(5)))
+    let bodies = [move answer?.body for answer in move answers]
     let (_, _) = bodies[0].tee()?
     let (one, _) = bodies[1].tee()?
     for body in [one, bodies[2].clone()] {

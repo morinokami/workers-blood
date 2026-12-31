@@ -12,10 +12,7 @@ fn send(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers
     let queue = workers.queue(call.arg<str>(0)?)
     let texts: Vec<str> = call.arg(1)?
     let seconds: Option<i64> = call.arg(2)?
-    queue.send_batch(
-        [.Text(text.clone()) for text in texts],
-        delay: if seconds is .Some(n) { .Some(std.time.seconds(n)) } else { .None },
-    )?
+    queue.send_batch([.Text(text.clone()) for text in texts], delay: seconds.map { move n => std.time.seconds(n) })?
 }
 
 /// The argument is the name of the binding.

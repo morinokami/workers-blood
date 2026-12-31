@@ -59,12 +59,7 @@ fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { workers.Er
         ai.start("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), .json(Prompt { prompt: question.clone() })])?
         for question in questions
     ]
-    let answers: Vec<str> = []
-    for reply in replies {
-        let r: Reply = reply.wait_json()?
-        answers.push(r.response)
-    }
-    answers
+    [move reply.wait_json<Reply>()?.response for reply in replies]
 }
 ```
 

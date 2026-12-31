@@ -232,14 +232,7 @@ are in the order of the requests, and each can be a failure of its own:
 ```blood
 fn titles(ids: [str]) -> Vec<str> needs { workers.Fetch, workers.Streams } fails { workers.Error } {
     let requests = [workers.Request.get("https://api.example.com/notes/$id") for id in ids]
-    let titles: Vec<str> = []
-    for result in workers.fetch_all(requests) {
-        if result is .Ok(response) {
-            let note: Note = response.body.json()?
-            titles.push(note.title)
-        }
-    }
-    titles
+    [move response.body.json<Note>()?.title for result in workers.fetch_all(requests) if result is .Ok(response)]
 }
 ```
 

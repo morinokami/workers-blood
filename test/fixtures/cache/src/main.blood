@@ -72,11 +72,7 @@ fn complaints() -> Vec<str> needs { workers.Caches } {
         (get.clone(), workers.Response { body: .Sent }),
         (workers.Request.get("/refused"), response.clone()),
     ]
-    let complaints: Vec<str> = []
-    for (req, response) in refused {
-        if (try workers.cache().put(req, response)) is .Err(e) { complaints.push("$e") }
-    }
-    complaints
+    ["$e" for (req, response) in refused if (try workers.cache().put(req, response)) is .Err(e)]
 }
 
 pub fn main() {

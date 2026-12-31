@@ -98,10 +98,7 @@ fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fa
 }
 
 fn names_of(sockets: [workers.WebSocket]) -> str needs { workers.Live } fails { workers.Error } {
-    let names: Vec<str> = []
-    for socket in sockets {
-        names.push(if socket.attachment<Member>()? is .Some(m) { m.name.clone() } else { "nobody" })
-    }
+    let names = [socket.attachment<Member>()?.map({ move m => m.name }) ?? "nobody" for socket in sockets]
     "$names"
 }
 
