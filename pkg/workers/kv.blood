@@ -199,7 +199,7 @@ priv fn stored_entry(
 ) -> Option<Kv.Entry> needs { std.sys.Clock } fails { Error } {
     check_key("GET", key)?
     if options.cache_ttl is .Some(ttl) {
-        let seconds = in_32_bits(seconds_of(ttl).to_i64())?
+        let seconds = in_32_bits(seconds_of(ttl))?
         if seconds < 30 {
             fail Error { message: "KV GET failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
         }
@@ -233,7 +233,7 @@ priv fn expiration(options: Kv.PutOptions, now: std.time.Timestamp) -> Option<st
     let second = 1_000_000_000i64
     let present = now.ns.div_floor(second)
     let at = if options.ttl is .Some(ttl) {
-        let ttl = seconds_of(ttl).to_i64()
+        let ttl = seconds_of(ttl)
         if ttl < 60 {
             fail Error { message: "KV PUT failed: 400 Invalid expiration_ttl of $ttl. Expiration TTL must be at least 60." }
         }

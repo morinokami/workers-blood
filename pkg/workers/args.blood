@@ -147,15 +147,15 @@ pub fn workers.internal.Args.option_timestamp(move a: workers.internal.Args, val
 }
 
 pub fn workers.internal.Args.option_seconds(move a: workers.internal.Args, value: Option<std.time.Duration>) -> workers.internal.Args {
-    if value is .Some(d) { a.number(seconds_of(d)) } else { a.undefined() }
+    if value is .Some(d) { a.int(seconds_of(d)) } else { a.undefined() }
 }
 
 pub fn workers.internal.Args.option_ms(move a: workers.internal.Args, value: Option<std.time.Duration>) -> workers.internal.Args {
-    if value is .Some(d) { a.number(ms_of(d)) } else { a.undefined() }
+    if value is .Some(d) { a.int(ms_of(d)) } else { a.undefined() }
 }
 
 /// Whole seconds, and at least as many as `d` lasts: an API that has a minimum shouldn't be asked for less.
-priv fn seconds_of(d: std.time.Duration) -> f64 { ((d.ns + 999_999_999) / 1_000_000_000).to_f64() }
+priv fn seconds_of(d: std.time.Duration) -> i64 { (d.ns + 999_999_999) / 1_000_000_000 }
 
 /// Whole milliseconds, and at least as many as `d` lasts.
-priv fn ms_of(d: std.time.Duration) -> f64 { ((d.ns + 999_999) / 1_000_000).to_f64() }
+priv fn ms_of(d: std.time.Duration) -> i64 { (d.ns + 999_999) / 1_000_000 }

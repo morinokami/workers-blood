@@ -53,7 +53,7 @@ pub fn Response.with_cookie(move r: Response, name: str, value: str, options: Co
     cookie.push("; Path=${options.path}; SameSite=${options.same_site}")
     if options.domain is .Some(domain) { cookie.push("; Domain=$domain") }
     // Rounded up, because zero would delete the cookie.
-    if options.max_age is .Some(d) { cookie.push("; Max-Age=${(d.ns + 999_999_999) / 1_000_000_000}") }
+    if options.max_age is .Some(d) { cookie.push("; Max-Age=${seconds_of(d)}") }
     if options.secure { cookie.push("; Secure") }
     if options.http_only { cookie.push("; HttpOnly") }
     r.with_added_header("set-cookie", cookie)

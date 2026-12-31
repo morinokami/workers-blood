@@ -322,8 +322,8 @@ pub layer Workflows.Live: Workflows needs { Js } {
             .Exponential => "exponential"
         }
         let step = EVENT.call_ref("step", [
-            .text(name), .int(options.retries.to_i64()), .number(ms_of(options.retry_delay)), .text(backoff),
-            .Number(ms_of(options.timeout)),
+            .text(name), .int(options.retries.to_i64()), .int(ms_of(options.retry_delay)), .text(backoff),
+            .int(ms_of(options.timeout)),
         ])?
         defer { step.release() }
         loop {
@@ -339,7 +339,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
     }
 
     fn sleep(_run: str, name: str, duration: std.time.Duration) fails { Error } {
-        Workflows.tell(EVENT, "sleep", args().text(name).number(ms_of(duration)))?
+        Workflows.tell(EVENT, "sleep", args().text(name).int(ms_of(duration)))?
     }
 
     fn sleep_until(_run: str, name: str, at: std.time.Timestamp) fails { Error } {
@@ -347,7 +347,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
     }
 
     fn wait_for_event(_run: str, name: str, options: Workflow.EventOptions) -> str fails { Error } {
-        let args: [Js.Value] = [.text(name), .text(options.type), .number(ms_of(options.timeout))]
+        let args: [Js.Value] = [.text(name), .text(options.type), .int(ms_of(options.timeout))]
         text_from(EVENT.call_bytes("waitForEvent", args)?)
     }
 

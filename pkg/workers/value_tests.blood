@@ -99,7 +99,7 @@ test "reads the values of a list one after another" {
 }
 
 test "rounds a time up to what the platform counts in" {
-    let cases: Vec<(u64, f64, f64)> = [(0, 0.0, 0.0), (1, 1.0, 1.0), (1_000_000, 1.0, 1.0), (1_000_000_001, 1001.0, 2.0), (60_000_000_000, 60_000.0, 60.0)]
+    let cases: Vec<(u64, i64, i64)> = [(0, 0, 0), (1, 1, 1), (1_000_000, 1, 1), (1_000_000_001, 1001, 2), (60_000_000_000, 60_000, 60)]
     for (ns, ms, seconds) in cases {
         let d = std.time.nanos(ns)
         assert (ms_of(d), seconds_of(d)) == (ms, seconds)

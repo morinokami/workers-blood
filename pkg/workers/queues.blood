@@ -280,7 +280,7 @@ pub layer Queues.Memory: Queues, Queues.TestControl {
         // That is what Cloudflare promises. In December 2026, it took up to 288,000.
         if total > 256_000 { fail Error { message: "a queue takes at most 256000 bytes at once, not $total" } }
         if options.delay is .Some(delay) {
-            let seconds = seconds_of(delay).to_i64()
+            let seconds = seconds_of(delay)
             if seconds < 0 || seconds > 86_400 {
                 fail Error { message: "a queue holds messages back for 0 to 86400 seconds, not $seconds" }
             }
