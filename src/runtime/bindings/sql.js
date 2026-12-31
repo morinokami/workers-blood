@@ -74,7 +74,8 @@ function execute(database, ...[wantsRows, statement, params]) {
  * @param {unknown[][]} rows
  */
 function withBlobs(rows) {
-  return rows.map((row) =>
-    row.map((value) => (Array.isArray(value) ? new Uint8Array(value) : value)),
-  );
+  const convert = (/** @type {unknown} */ value) =>
+    Array.isArray(value) ? new Uint8Array(value) : value;
+  // Most rows have none, and need no copy.
+  return rows.map((row) => (row.some(Array.isArray) ? row.map(convert) : row));
 }

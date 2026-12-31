@@ -45,6 +45,9 @@ const ROOM = 4096;
 /** What is large enough for that. In a long list, the buffer doubles again and again, and the room along with it. */
 const LARGE = 32 * 1024;
 
+/** Up to this many characters, text that is ASCII gets into a buffer sooner one by one than with a TextEncoder. */
+const SHORT = 48;
+
 const encoder = new TextEncoder();
 // Text that starts with U+FEFF keeps it.
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -238,9 +241,13 @@ export class Writer {
   #text(text) {
     // UTF-8 takes at most three bytes for each UTF-16 code unit.
     this.#reserve(4 + text.length * 3);
-    const { written } = encoder.encodeInto(text, this.#bytes.subarray(this.#at + 4));
+    const start = this.#at + 4;
+    const written =
+      text.length <= SHORT && putAscii(text, this.#bytes, start)
+        ? text.length
+        : encoder.encodeInto(text, this.#bytes.subarray(start)).written;
     this.#view.setUint32(this.#at, written, true);
-    this.#at += 4 + written;
+    this.#at = start + written;
   }
 
   /** @param {Uint8Array} bytes */
@@ -284,6 +291,13 @@ export class Writer {
     }
     if (value === null) return this.#tag(TAG_NULL);
     const object = /** @type {object} */ (value);
+    if (Array.isArray(object)) {
+      if (depth >= MAX_DEPTH) throw tooDeep();
+      this.#tag(TAG_LIST);
+      this.#u32(object.length);
+      for (const item of object) this.value(item, depth + 1);
+      return;
+    }
     const bytes = asBytes(object);
     if (bytes) {
       this.#tag(TAG_BYTES);
@@ -292,13 +306,6 @@ export class Writer {
     if (object instanceof Date) {
       this.#tag(TAG_DATE);
       return this.#f64(object.getTime());
-    }
-    if (Array.isArray(object)) {
-      if (depth >= MAX_DEPTH) throw tooDeep();
-      this.#tag(TAG_LIST);
-      this.#u32(object.length);
-      for (const item of object) this.value(item, depth + 1);
-      return;
     }
     if (isPlain(object)) {
       if (depth >= MAX_DEPTH) throw tooDeep();
@@ -319,6 +326,21 @@ export class Writer {
   finish() {
     return this.#bytes.subarray(0, this.#at);
   }
+}
+
+/**
+ * Writes `text` to `bytes` if it is ASCII, and returns whether it is.
+ * @param {string} text
+ * @param {Uint8Array} bytes
+ * @param {number} start
+ */
+function putAscii(text, bytes, start) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x80) return false;
+    bytes[start + i] = code;
+  }
+  return true;
 }
 
 const tooDeep = () => new RangeError(`a value nests more than ${MAX_DEPTH} levels deep`);

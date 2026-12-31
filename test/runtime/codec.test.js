@@ -136,9 +136,28 @@ test("replaces what UTF-8 can't express", () => {
   assert.equal(encode({ "\udc00": 1 }).hex, encode({ "\ufffd": 1 }).hex);
 });
 
+test("writes text of any length as UTF-8, wherever something else than ASCII is in it", () => {
+  const hexOf = (/** @type {number} */ n) => Buffer.from(Uint32Array.of(n).buffer).toString("hex");
+  for (let length = 0; length <= 100; length++) {
+    const ascii = Array.from({ length }, (_, i) => String.fromCharCode((i * 31) % 128)).join("");
+    for (const at of [0, length >> 1, length]) {
+      for (const text of ["", "\x80", "é", "血", "🩸"].map(
+        (it) => ascii.slice(0, at) + it + ascii.slice(at),
+      )) {
+        const utf8 = Buffer.from(text);
+        const encoded = `06${hexOf(utf8.length)}${utf8.toString("hex")}`;
+        // The second one begins where the first one ends.
+        assert.equal(encode([text, text]).hex, `0902000000${encoded}${encoded}`);
+      }
+    }
+  }
+});
+
 test("grows for what is large", () => {
   const [text, bytes] = ["é".repeat(100_000), new Uint8Array(300_000).fill(7)];
   assert.deepEqual(decode(encode([text, bytes, 1, text]).hex), [[text, bytes, 1, text]]);
+  const words = Array.from({ length: 200 }, (_, i) => "word".repeat(i % 12));
+  assert.deepEqual(decode(encode(words).hex), [words]);
 });
 
 test("has room for the little that follows something large", () => {
