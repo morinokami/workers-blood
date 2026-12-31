@@ -63,7 +63,7 @@ pub struct Storage.ListOptions {
 /// The value of `key`. A class written in JavaScript can have stored it. Then it reads like its `JSON.stringify`: a
 /// `Date` is text, and a `Map` is `{}`.
 pub fn Storage.get<T: std.Json>(key: str) -> Option<T> needs { Storage } fails { Error } {
-    if Storage.get_value(copy_of(key))? is .Some(value) { .Some(decode_stored<T>(key, value)?) } else { .None }
+    Storage.get_value(copy_of(key))?.map { move value => decode_stored<T>(key, value)? }
 }
 
 /// Stores `value` as what its JSON is in JavaScript, so that a class written in JavaScript can read it. A bare number
@@ -201,9 +201,7 @@ pub layer Storage.Memory: Storage {
     let state: Shared<Mutex<Storage.State>> = Shared.new_mutex(.{})
 
     fn get_value(key: str) -> Option<Storage.Value> fails { Error } {
-        Shared.with_mutex(state) { mut s =>
-            if s.now.values.get_view(key) is .Some(value) { .Some(value.to_owned()) } else { .None }
-        }
+        Shared.with_mutex(state) { mut s => s.now.values.get_cloned(key) }
     }
 
     fn put_value(key: str, value: Storage.Value) fails { Error } {

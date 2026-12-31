@@ -296,7 +296,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
         let r = Workflows.ask("status", args().binding(binding).text(id))?
         let state = Workflow.Instance.State.from_name(r.text())
         let output = r.option_text()
-        let error: Option<Error> = if r.option_text() is .Some(name) { .Some(Error { name, message: r.text() }) } else { .None }
+        let error = r.option_text().map { move name => Error { name, message: r.text() } }
         Workflow.Instance.Status { state, output, error }
     }
 

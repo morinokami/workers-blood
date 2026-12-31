@@ -95,11 +95,7 @@ pub fn Kv.Namespace.get_bytes(ns: Kv.Namespace, key: str, options: Kv.GetOptions
 
 /// The value of `key`, decoded from JSON.
 pub fn Kv.Namespace.get_json<T: std.Json>(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<T> needs { Kv } fails { Error } {
-    if Kv.get(ns.binding, key, options)? is .Some(value) {
-        .Some(decode_json<T>("the value of $key", value)?)
-    } else {
-        .None
-    }
+    Kv.get(ns.binding, key, options)?.map { move value => decode_json<T>("the value of $key", value)? }
 }
 
 /// The value of `key` for a response, or for another binding. It goes there without passing through
@@ -153,10 +149,7 @@ pub layer Kv.Live: Kv needs { Js } {
     }
 
     fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error } {
-        match ref_from_host("kv.getStream", get_args(binding, key, options))? {
-            .Some(source) => .Some(.Stream(Stream { source }))
-            .None => .None
-        }
+        ref_from_host("kv.getStream", get_args(binding, key, options))?.map { move source => Body.Stream(Stream { source }) }
     }
 
     fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {
@@ -352,7 +345,7 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     let data: Shared<Mutex<Map<(str, str), Kv.Stored>>> = Shared.new_mutex(Map.new())
 
     fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error } {
-        if stored_entry(data, binding, key, options)? is .Some(entry) { .Some(entry.value) } else { .None }
+        stored_entry(data, binding, key, options)?.map { move entry => entry.value }
     }
 
     fn get_with_metadata(binding: str, key: str, options: Kv.GetOptions) -> Option<Kv.Entry> fails { Error } {
@@ -360,7 +353,7 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     }
 
     fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error } {
-        if stored_entry(data, binding, key, options)? is .Some(entry) { .Some(.Bytes(entry.value)) } else { .None }
+        stored_entry(data, binding, key, options)?.map { move entry => Body.Bytes(entry.value) }
     }
 
     fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {

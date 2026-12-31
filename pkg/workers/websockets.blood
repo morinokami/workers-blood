@@ -228,7 +228,7 @@ pub fn WebSocket.attach<T: std.Json>(s: WebSocket, value: T) needs { WebSockets 
 
 /// What `attach` keeps with the socket.
 pub fn WebSocket.attachment<T: std.Json>(s: WebSocket) -> Option<T> needs { WebSockets } fails { Error } {
-    if WebSockets.attachment(s)? is .Some(json) { .Some(decode_json<T>("the attachment", json)?) } else { .None }
+    WebSockets.attachment(s)?.map { move json => decode_json<T>("the attachment", json)? }
 }
 
 /// The tags that `workers.accept_websocket` gave the socket.
@@ -391,8 +391,8 @@ pub layer WebSockets.Memory: WebSockets {
     ) -> (WebSocket, Option<WebSocket.Message>) fails { Error } {
         let (first, over) = Shared.with_mutex(all) { mut c =>
             let over = [s for s in sockets if c.ends[s.index()].closed is .Some(_)]
-            let next = c.arrived.find_index { arrival => std.slice.any(sockets) { s => s == arrival.0 } }
-            ((try c.arrived.remove(next ?? c.arrived.len())).ok(), over)
+            let next = c.arrived.find_index { arrival => sockets.any { s => s == arrival.0 } }
+            (c.arrived.try_remove(next ?? c.arrived.len()), over)
         }
         if move first is .Some((to, message)) { return (to, .Some(message)) }
         if over.len() > 0 { return (over[0], .None) }
