@@ -121,12 +121,17 @@ pub fn Js.Promise.wait_json<T: std.Json>(p: Js.Promise) -> T needs { Js } fails 
 /// this with every object it is done with.
 pub fn Js.Ref.release(r: Js.Ref) needs { Js } { Js.release(r) }
 
-// The other Blood packages that come with this one use these two. Like everything in `workers.internal`, they change
-// without notice.
+// `workers.sql` is a package of its own, and uses these. Like everything in `workers.internal`, they change without
+// notice.
 
 /// Calls a function of `src/runtime/host.js`.
 pub fn workers.internal.host(name: str, args: [Js.Value]) -> Js.Value needs { Js } fails { Error } {
     value_from_host(name, args)?
+}
+
+/// Calls one that returns a list, or null, for the caller to read from front to back.
+pub fn workers.internal.read_host(name: str, args: workers.internal.Args) -> workers.internal.Reader needs { Js } fails { Error } {
+    call_host(name, args)?
 }
 
 /// The event that is being handled, which some of those functions take.

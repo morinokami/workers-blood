@@ -85,9 +85,9 @@ test "reads the values of a list one after another" {
     let r = reader_of(encoded(.List([
         .Text("a"), .Number(3.0), .Bool(true), .Bytes([1]), .timestamp(std.time.Timestamp { ns: 2_000_000 }), .Number(2.0)
         .Undefined, .Text("b"), .Null, .Number(4.0), .Ref(Js.context()), .Null, .List([.Null])
-        .Number(1.0), .Text("name"), .Text("value")
+        .Number(1.0), .Text("name"), .Text("value"), .List([.Number(5.0), .Text("c")]), .List([]), .Null
     ])))
-    assert !r.is_null()
+    assert (r.is_null(), r.count()) == (false, 19)
     assert (r.text(), r.number(), r.bool(), r.vec()) == ("a", 3.0, true, [1])
     let time = std.time.Timestamp { ns: 2_000_000 }
     assert (r.timestamp(), r.timestamp()) == (time, time)
@@ -95,7 +95,9 @@ test "reads the values of a list one after another" {
     assert (r.option_ref(), r.option_timestamp()) == (.Some(Js.context()), .None)
     assert r.value() == .List([.Null])
     assert r.pairs() == [("name", "value")]
-    assert reader_of([]).is_null()
+    assert (r.list(), r.int(), r.text()) == (2, 5, "c")
+    assert (r.option_list(), r.option_list()) == (.Some(0), .None)
+    assert (reader_of([]).is_null(), reader_of([]).count()) == (true, 0)
 }
 
 test "rounds a time up to what the platform counts in" {

@@ -134,14 +134,26 @@ priv fn end_one(commits: bool) needs { workers.Js, std.Log } fails { sql.Error }
 priv enum Database { D1(str), Storage }
 
 priv fn run_one(db: Database, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { workers.Js, std.Log } fails { sql.Error } {
-    let outs = try { send(db, [statement(kind, s, params)?])? } catch { e => fail failed(in_original(e, s, params), s) }
-    outs.pop() ?? fail .Internal
+    try {
+        let (name, args) = call_to(db)
+        let r = workers.internal.read_host(name, with_statement(args.list(1), kind, s, params)?)?
+        batch_out(kind, mut r)
+    } catch {
+        e => fail failed(in_original(e, s, params), s)
+    }
 }
 
 /// Runs `ops`, all of them or none.
 priv fn run_all(db: Database, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { workers.Js, std.Log } fails { sql.Error } {
     if ops.is_empty() { return [] }
-    try { send(db, [statement(op.kind, op.sql, op.params)? for op in ops])? } catch {
+    try {
+        let (name, args) = call_to(db)
+        args = args.list(ops.len())
+        for op in ops { args = with_statement(args, op.kind, op.sql, op.params)? }
+        let r = workers.internal.read_host(name, args)?
+        // From D1, nothing comes back for a statement that is empty, or only a `--` comment.
+        [batch_out(ops[i].kind, mut r) for i in 0..r.count()]
+    } catch {
         e => fail failed(e, std.text.join([op.sql.clone() for op in ops], ";\n"))
     }
 }
@@ -150,14 +162,14 @@ priv fn run_script(db: Database, script: str) needs { workers.Js, std.Log } fail
     let _ = run_all(db, [sql.BatchOp { kind: .Exec, sql: s.clone(), params: [] } for s in statements(script)])?
 }
 
-priv fn send(db: Database, move statements: Vec<workers.Js.Value>) -> Vec<sql.BatchOut> needs { workers.Js } fails { workers.Error } {
-    let (name, target) = match db {
-        .D1(binding) => ("sql.d1", workers.Js.env(binding)?)
-        .Storage => ("sql.storage", workers.internal.event())
+/// The function in `src/runtime/bindings/sql.js` for statements to `db`, and its first argument. The other one is a list
+/// of them.
+priv fn call_to(db: Database) -> (str, workers.internal.Args) {
+    let args = workers.internal.args()
+    match db {
+        .D1(binding) => ("sql.d1", args.binding(binding))
+        .Storage => ("sql.storage", args.ref(workers.internal.event()))
     }
-    defer target.release()
-    let outcomes = workers.internal.host(name, [.Ref(target), .List(statements)])?
-    [batch_out(outcome) for outcome in outcomes.as_list() ?? []]
 }
 
 /// What `e` is as a `sql.Error`.

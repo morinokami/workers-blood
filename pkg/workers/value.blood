@@ -142,7 +142,7 @@ priv fn decode_value(bytes: [u8], mut at: u64) -> Js.Value {
 
 /// Reads the values of a list that a function in `src/runtime/host.js` returned, one after another.
 /// Each side knows what the other one sends, so a value of another kind is a bug, and traps. Like
-/// `workers.internal.Args`, this is only for this package.
+/// `workers.internal.Args`, this is only for this package and the ones that come with it.
 pub struct workers.internal.Reader {
     priv bytes: Vec<u8>
     priv at: u64
@@ -160,6 +160,11 @@ pub fn workers.internal.reader_without_list(move bytes: Vec<u8>) -> workers.inte
 priv fn reader_of(move bytes: Vec<u8>) -> workers.internal.Reader { workers.internal.reader(bytes) }
 
 pub fn workers.internal.Reader.is_null(r: workers.internal.Reader) -> bool { r.bytes.is_empty() }
+
+/// How many values are in the list that this reads.
+pub fn workers.internal.Reader.count(r: workers.internal.Reader) -> u64 {
+    if r.is_null() { 0 } else { std.bytes.load_u32_le(r.bytes, 1).to_u64() }
+}
 
 /// Whether a value comes next, rather than `null` or `undefined`, which this skips.
 priv fn workers.internal.Reader.has_value(mut r: workers.internal.Reader) -> bool {
@@ -204,6 +209,12 @@ pub fn workers.internal.Reader.vec(mut r: workers.internal.Reader) -> Vec<u8> {
     decode_bytes(r.bytes, mut r.at).to_vec()
 }
 
+/// How many values are in the list that starts here. They are the next ones.
+pub fn workers.internal.Reader.list(mut r: workers.internal.Reader) -> u64 {
+    r.expect(TAG_LIST)
+    decode_u32(r.bytes, mut r.at).to_u64()
+}
+
 pub fn workers.internal.Reader.ref(mut r: workers.internal.Reader) -> Js.Ref {
     r.expect(TAG_REF)
     ref_of(decode_u32(r.bytes, mut r.at))
@@ -217,6 +228,10 @@ pub fn workers.internal.Reader.option_text(mut r: workers.internal.Reader) -> Op
 
 pub fn workers.internal.Reader.option_ref(mut r: workers.internal.Reader) -> Option<Js.Ref> {
     if r.has_value() { .Some(r.ref()) } else { .None }
+}
+
+pub fn workers.internal.Reader.option_list(mut r: workers.internal.Reader) -> Option<u64> {
+    if r.has_value() { .Some(r.list()) } else { .None }
 }
 
 pub fn workers.internal.Reader.option_int(mut r: workers.internal.Reader) -> Option<u64> {

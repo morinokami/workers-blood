@@ -252,6 +252,11 @@ priv fn only_d1() needs { sql.Db } fails { sql.Error } {
     let item = b.query_one<Item>(sql"SELECT 1 AS id, 'x' AS name, 2 AS id")
     let _ = b.exec(sql"DELETE FROM a")
     assert b.run()?.one(item)? == Item { id: 2, name: "x" }
+    // Nothing comes back for a statement that is only a comment.
+    let short = sql.batch()
+    let _ = short.exec(sql"INSERT INTO a VALUES (2)")
+    let _ = short.exec(sql"-- the end")
+    assert (try short.run()) is .Err(.Internal)
 }
 
 priv fn only_storage() needs { sql.Db } fails { sql.Error } {

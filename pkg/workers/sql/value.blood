@@ -31,37 +31,43 @@ impl sql.Param for Real {
     fn write_sql(x: Real, mut b: sql.QueryBuilder) { b.push_to_val(x) }
 }
 
-/// A `Statement` for `src/runtime/bindings/sql.js`.
-priv fn statement(kind: sql.BatchKind, s: str, params: [sql.Val]) -> workers.Js.Value fails { workers.Error } {
+/// Adds a `Statement` for `src/runtime/bindings/sql.js`.
+priv fn with_statement(
+    move a: workers.internal.Args, kind: sql.BatchKind, s: str, params: [sql.Val],
+) -> workers.internal.Args fails { workers.Error } {
     let sent = with_casts(s, integer_placeholders(s, params)?)
-    .List([.Bool(!(kind is .Exec)), .Text(sent), .List([param_value(param)? for param in params])])
+    let out = a.list(3).bool(!(kind is .Exec)).text(sent).list(params.len())
+    for param in params { out = with_param(out, param)? }
+    out
 }
 
 /// Integers become text, because of the cast around their placeholders.
-priv fn param_value(param: sql.Val) -> workers.Js.Value fails { workers.Error } {
+priv fn with_param(move a: workers.internal.Args, param: sql.Val) -> workers.internal.Args fails { workers.Error } {
     match param {
-        .Null => .Null
-        .Bool(b) => .Text(if b { "1" } else { "0" })
-        .Int(n) => .Text("$n")
-        .Real(x) => .Number(x)
-        .Text(text) => .Text(text.clone())
-        .Bytes(bytes) => .Bytes(bytes.clone())
+        .Null => a.null()
+        .Bool(b) => a.text(if b { "1" } else { "0" })
+        .Int(n) => a.text("$n")
+        .Real(x) => a.number(x)
+        .Text(text) => a.text(text)
+        .Bytes(bytes) => a.bytes(bytes)
         .Ext => fail wrong("a sql.ext parameter is for another kind of database")
     }
 }
 
-/// What an `Outcome` from there says.
-priv fn batch_out(outcome: workers.Js.Value) -> sql.BatchOut {
-    let parts = outcome.as_list() ?? return .Exec { changes: outcome.as_i64() ?? 0 }
-    let columns = [(name.as_str() ?? "").to_owned() for name in parts[0].as_list() ?? []]
-    let items = [sql.Record { vals: [cell(v) for v in row.as_list() ?? []] } for row in parts[1].as_list() ?? []]
+/// Reads the `Outcome` of a statement of this `kind`.
+priv fn batch_out(kind: sql.BatchKind, mut r: workers.internal.Reader) -> sql.BatchOut {
+    if kind is .Exec { return .Exec { changes: r.value().as_i64() ?? 0 } }
+    let _ = r.list()
+    // D1 can leave the names out when there are no rows.
+    let columns = [r.text() for _ in 0..r.option_list() ?? 0]
+    let items = [sql.Record { vals: [cell(r.value()) for _ in 0..r.list()] } for _ in 0..r.list()]
     .Rows { rows: sql.Rows { columns, items } }
 }
 
-priv fn cell(value: workers.Js.Value) -> sql.Val {
-    match value {
-        .Text(text) => .Text(text.clone())
-        .Bytes(bytes) => .Bytes(bytes.clone())
+priv fn cell(move value: workers.Js.Value) -> sql.Val {
+    match move value {
+        .Text(text) => .Text(text)
+        .Bytes(bytes) => .Bytes(bytes)
         // From 2^53 on, JavaScript may have rounded an integer. As a `Real`, no field for an integer takes it.
         .Number(x) => if x.trunc() == x && x.abs() < 9_007_199_254_740_992.0 { .Int(x.to_i64()) } else { .Real(x) }
         _ => .Null
