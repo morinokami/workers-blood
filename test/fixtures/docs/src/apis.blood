@@ -2,15 +2,15 @@
 namespace docs_fixture.apis
 
 @derive(std.Json, Eq, Show)
-struct Note { id: str, text: str }
+priv struct Note { id: str, text: str }
 
 @derive(http.Api)
-service Notes {
+priv service Notes {
     @http.get(path: "/notes/{id}")
     fn get(id: str) -> Note fails { NotFound }
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
     match (req.method, req.path()) {
         (.Get, "/openapi.json") => {
             let document = Notes.Http.contract().openapi()
@@ -20,7 +20,7 @@ fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.St
     }
 }
 
-layer Events: http.Exchange needs { std.sys.Clock } {
+priv layer Events: http.Exchange needs { std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/time", 0)?
         b.add(.Get, "/logo", 1)?
@@ -47,27 +47,27 @@ pub fn main() {
 }
 
 /// A note from another Worker, which the configuration binds to `API`.
-fn note(id: str) -> Note needs { workers.Live } fails { http.ClientError } {
+priv fn note(id: str) -> Note needs { workers.Live } fails { http.ClientError } {
     provide { workers.http.Fetch(workers.service_binding("API")), http.Call.FromClient } {
         Notes.Http.Client { base: "http://notes" }.get(id)?
     }
 }
 
 /// The news, wherever they have moved to.
-fn news() -> str needs { workers.Live } fails { http.ClientError } {
+priv fn news() -> str needs { workers.Live } fails { http.ClientError } {
     provide { workers.http.Fetch(.Internet), http.Client.Redirects(http.RedirectConfig {}) } {
         std.text.from_utf8_lossy(http.Client.execute(.get("https://example.com/news"))?.body)
     }
 }
 
-layer OneNote: Notes {
+priv layer OneNote: Notes {
     fn get(id: str) -> Note fails { NotFound } {
         if id == "1" { Note { id: "1", text: "Buy garlic" } } else { fail NotFound {} }
     }
 }
 
 /// Answers in place of the Worker behind `API`, and of example.com.
-layer Others: workers.Fetch needs { workers.Streams } {
+priv layer Others: workers.Fetch needs { workers.Streams } {
     fn fetch(to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         if to is .Binding("API") {
             return provide { OneNote, Notes.Http.App } { handle(request)? }
@@ -89,7 +89,7 @@ test "an app answers next to other things" {
 }
 
 /// Lets nobody in without the key.
-layer Gate: http.HeadGate {
+priv layer Gate: http.HeadGate {
     fn check_head(req: http.Request) -> http.HeadVerdict {
         if req.header("x-key") is .Some("secret") { .Proceed } else { .Reply(.status(401)) }
     }

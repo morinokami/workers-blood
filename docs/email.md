@@ -11,9 +11,9 @@ env: { MAIL: bindings.sendEmail() },
 ```
 
 ```blood
-const MAIL: workers.Email.Binding = workers.email("MAIL")
+priv const MAIL: workers.Email.Binding = workers.email("MAIL")
 
-fn send_invoice(to: str, pdf: Vec<u8>) needs { workers.Email } fails { workers.Error } {
+priv fn send_invoice(to: str, pdf: Vec<u8>) needs { workers.Email } fails { workers.Error } {
     let _ = MAIL.send(
         from: .{ email: "shop@example.com", name: .Some("The shop") },
         to: [.new(to)],
@@ -36,7 +36,7 @@ code](https://developers.cloudflare.com/email-service/api/send-emails/workers-ap
 
 ```blood
 /// Sends every reader a mail of their own, and returns those that Cloudflare refuses to write to.
-fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
+priv fn publish(news: str, readers: [str]) -> Vec<str> needs { workers.Email } fails { workers.Error } {
     let lost: Vec<str> = []
     for reader in readers {
         let sent = try MAIL.send(from: .new("news@example.com"), to: [.new(reader)], subject: "News", html: .Some("$news"))
@@ -71,7 +71,7 @@ workers.on_email { message => try receive(message) }
 ```
 
 ```blood
-fn receive(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+priv fn receive(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
     match message.to {
         "office@example.com" => message.forward("ada@example.com")?
         "help@example.com" => open_ticket(message)?
@@ -80,7 +80,7 @@ fn receive(message: workers.Email.Incoming) needs { workers.Live } fails { worke
 }
 
 /// Hands the whole mail to another server. When this fails, the mail comes again later.
-fn open_ticket(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+priv fn open_ticket(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
     let response = workers.fetch(.post("https://tickets.example.com/", message.raw.clone()))?
     if !response.is_ok() { fail workers.Error { message: "the ticket server answered ${response.status}" } }
     // Some mail can't be answered, such as an automatic answer. It has arrived all the same.

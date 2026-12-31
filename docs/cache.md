@@ -4,7 +4,7 @@
 `respond` answers from the cache, and makes the response only when there is none:
 
 ```blood
-fn titles(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn titles(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Kv, workers.Streams } fails { workers.Error } {
     workers.cache().respond(req) {
         let titles = [key.name.clone() for key in NOTES.list()?.keys]
         workers.Response.json(titles).with_header("cache-control", "max-age=60")
@@ -18,7 +18,7 @@ neither are the answers to anything but a GET.
 The key is the URL, including what follows the `?`. For another key, change the URL of the request that `respond` gets:
 
 ```blood
-fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
+priv fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
     let key = workers.Request { url: "https://example.com${req.path()}", ..req.clone() }
     workers.cache().respond(key) {
         workers.Response.text("the same for every query\n").with_header("cache-control", "max-age=60")
@@ -29,10 +29,10 @@ fn page(req: workers.Request) -> workers.Response needs { workers.Caches, worker
 `get`, `put` and `delete` work on the cache directly. That is good for data, too, such as the `Rates` from the page about [requests](requests.md#sending-requests):
 
 ```blood
-const RATES: workers.Cache = workers.cache("rates")
+priv const RATES: workers.Cache = workers.cache("rates")
 
 /// The rates, at most ten minutes old.
-fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Streams } fails { workers.Error } {
     let key = workers.Request.get("https://example.com/rates")
     if RATES.get(key)? is .Some(stored) { return stored.body.json()? }
     let response = workers.fetch(.get("https://api.example.com/rates"))?

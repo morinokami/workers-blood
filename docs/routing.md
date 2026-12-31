@@ -5,7 +5,7 @@
 `workers.router` finds the code that answers a request, by its method and its path:
 
 ```blood
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     let r = workers.router(req)
     r.get("/") { _ => .text("Hello!") }
     r.get("/notes/:id") { path => show(path.get("id"))? }?
@@ -43,7 +43,7 @@ empty, but the client chose it, and anything else can be in it: `..%2Fsecret` ar
 Routes that share something, such as a check, go into a function with a router of its own. Its patterns are whole paths too:
 
 ```blood
-fn admin(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn admin(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     let user = user(req)?
     let r = workers.router(req)
     r.get("/admin") { _ => .text("Hello, $user!") }
@@ -60,7 +60,7 @@ fn admin(req: workers.Request) -> workers.Response needs { workers.Kv } fails { 
 
 ```blood
 /// Starts a session, with a token that nobody can guess.
-fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fails { workers.Error } {
+priv fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fails { workers.Error } {
     let bytes = std.sys.Random.bytes(32) catch { e => fail workers.Error { message: "no random bytes: $e" } }
     let token = std.enc.hex_str(bytes)
     let day = std.time.seconds(24 * 60 * 60)
@@ -69,12 +69,12 @@ fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fa
 }
 
 /// Who it is that has logged in.
-fn user(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } {
+priv fn user(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } {
     let token = req.cookie("session") ?? fail workers.Error { status: 401, message: "log in first" }
     SESSIONS.get(token)? ?? fail workers.Error { status: 401, message: "log in again" }
 }
 
-fn log_out(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn log_out(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     if req.cookie("session") is .Some(token) { SESSIONS.delete(token)? }
     workers.Response.redirect("/").with_cookie("session", "", max_age: .Some(std.time.seconds(0)))
 }

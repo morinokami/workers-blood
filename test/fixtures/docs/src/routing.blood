@@ -1,11 +1,11 @@
 /// The code in `docs/routing.md` and `docs/html.md`.
 namespace docs_fixture.routing
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const FILES: workers.Kv.Namespace = workers.kv("FILES")
-const SESSIONS: workers.Kv.Namespace = workers.kv("SESSIONS")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const FILES: workers.Kv.Namespace = workers.kv("FILES")
+priv const SESSIONS: workers.Kv.Namespace = workers.kv("SESSIONS")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     let r = workers.router(req)
     r.get("/") { _ => .text("Hello!") }
     r.get("/notes/:id") { path => show(path.get("id"))? }?
@@ -18,16 +18,16 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails {
     r.finish()
 }
 
-fn show(id: str) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn show(id: str) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     .text(NOTES.get(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" })
 }
 
-fn send_file(name: str) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn send_file(name: str) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     let body = FILES.get_body(name)? ?? fail workers.Error { status: 404, message: "there is no file called $name" }
     workers.Response { body }
 }
 
-fn admin(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn admin(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     let user = user(req)?
     let r = workers.router(req)
     r.get("/admin") { _ => .text("Hello, $user!") }
@@ -48,7 +48,7 @@ test "routes" {
 }
 
 /// Starts a session, with a token that nobody can guess.
-fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fails { workers.Error } {
+priv fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fails { workers.Error } {
     let bytes = std.sys.Random.bytes(32) catch { e => fail workers.Error { message: "no random bytes: $e" } }
     let token = std.enc.hex_str(bytes)
     let day = std.time.seconds(24 * 60 * 60)
@@ -57,12 +57,12 @@ fn log_in(user: str) -> workers.Response needs { workers.Kv, std.sys.Random } fa
 }
 
 /// Who it is that has logged in.
-fn user(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } {
+priv fn user(req: workers.Request) -> str needs { workers.Kv } fails { workers.Error } {
     let token = req.cookie("session") ?? fail workers.Error { status: 401, message: "log in first" }
     SESSIONS.get(token)? ?? fail workers.Error { status: 401, message: "log in again" }
 }
 
-fn log_out(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn log_out(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     if req.cookie("session") is .Some(token) { SESSIONS.delete(token)? }
     workers.Response.redirect("/").with_cookie("session", "", max_age: .Some(std.time.seconds(0)))
 }
@@ -79,7 +79,7 @@ test "a session starts and ends" {
 }
 
 /// Passes requests on to the server behind this Worker, and changes the pages that come back.
-fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Js } fails { workers.Error } {
+priv fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Js } fails { workers.Error } {
     let response = workers.fetch(req)?
     if !(response.header("content-type") ?? "").starts_with("text/html") { return response }
     workers.rewrite_html(response, ["h1", "a[href]"]) { element =>
@@ -91,7 +91,7 @@ fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, worker
 }
 
 /// Tells search engines not to follow links to other sites.
-fn mark(mut link: workers.Element) {
+priv fn mark(mut link: workers.Element) {
     if (link.attribute("href") ?? "").starts_with("https://") { link.set_attribute("rel", "nofollow") }
 }
 

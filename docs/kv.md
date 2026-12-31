@@ -10,12 +10,12 @@ env: { NOTES: bindings.kv() },
 ```
 
 ```blood
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(std.Json, Eq, Show)
-struct Note { title: str, done: bool = false }
+priv struct Note { title: str, done: bool = false }
 
-fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
+priv fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
     let note = NOTES.get_json<Note>(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" }
     let finished = Note { done: true, ..note }
     NOTES.put_json(id, finished)?
@@ -35,7 +35,7 @@ fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
 `put` takes options for how long the value lasts:
 
 ```blood
-fn log_in(token: str, user: str) needs { workers.Kv } fails { workers.Error } {
+priv fn log_in(token: str, user: str) needs { workers.Kv } fails { workers.Error } {
     SESSIONS.put(token, user, ttl: .Some(std.time.seconds(12 * 60 * 60)))?
 }
 ```
@@ -45,7 +45,7 @@ A `ttl` can't be shorter than 60 seconds. `expires_at` takes a date and time in 
 Large values go to the client straight from KV:
 
 ```blood
-fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     match NOTES.get_body(req.path())? {
         .Some(body) => workers.Response { body }.with_header("content-type", "image/png")
         .None => .empty(404)
@@ -60,12 +60,12 @@ comes with the list, which saves reading every value:
 
 ```blood
 /// Stores a note with its title as metadata. The ID begins with `note:`, as in `note:1`, so that `titles` finds it.
-fn add(id: str, note: Note) needs { workers.Kv } fails { workers.Error } {
+priv fn add(id: str, note: Note) needs { workers.Kv } fails { workers.Error } {
     NOTES.put_json(id, note, metadata: .text(note.title))?
 }
 
 /// The title of every note, from the metadata alone.
-fn titles() -> Vec<str> needs { workers.Kv } fails { workers.Error } {
+priv fn titles() -> Vec<str> needs { workers.Kv } fails { workers.Error } {
     let titles: Vec<str> = []
     let cursor: Option<str> = .None
     loop {
@@ -82,7 +82,7 @@ return as metadata is JSON. To store it again as it is, there is `.Json(…)`:
 
 ```blood
 /// Gives a note another ID. Its metadata goes along, but a `ttl` doesn't: only `list` tells when a key expires.
-fn move_to(id: str, new_id: str) needs { workers.Kv } fails { workers.Error } {
+priv fn move_to(id: str, new_id: str) needs { workers.Kv } fails { workers.Error } {
     let note = NOTES.get_with_metadata(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" }
     NOTES.put(new_id, note.value, metadata: .Json(note.metadata ?? "null"))?
     NOTES.delete(id)?

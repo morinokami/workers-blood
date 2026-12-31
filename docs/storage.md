@@ -54,7 +54,7 @@ Keys are in the order of their bytes. There, `10` comes before `9`, so numbers i
 
 ```blood
 /// Keeps a message under a number of its own.
-fn say(message: Message) needs { workers.Storage } fails { workers.Error } {
+priv fn say(message: Message) needs { workers.Storage } fails { workers.Error } {
     let number = (workers.Storage.get<u64>("last")? ?? 0) + 1
     let key = "message/"
     key.push_u64_pad_start(number, 9, std.text.Char('0'))
@@ -63,7 +63,7 @@ fn say(message: Message) needs { workers.Storage } fails { workers.Error } {
 }
 
 /// The twenty messages that follow the one at `key`, or the first twenty.
-fn messages_after(key: Option<str>) -> Vec<(str, Message)> needs { workers.Storage } fails { workers.Error } {
+priv fn messages_after(key: Option<str>) -> Vec<(str, Message)> needs { workers.Storage } fails { workers.Error } {
     workers.Storage.list(prefix: "message/", start_after: key.clone(), limit: .Some(20))?
 }
 ```
@@ -77,14 +77,14 @@ A handler that fails keeps what it has written until then. A transaction keeps e
 
 ```blood
 /// Puts `n` things on a shelf, and returns how many are there now.
-fn stock(shelf: str, n: i64) -> i64 needs { workers.Storage } fails { workers.Error } {
+priv fn stock(shelf: str, n: i64) -> i64 needs { workers.Storage } fails { workers.Error } {
     let total = (workers.Storage.get<i64>(shelf)? ?? 0) + n
     workers.Storage.put(shelf, total)?
     total
 }
 
 /// Carries `n` things from one shelf to the other, if there are as many.
-fn carry(n: i64, from: str, to: str) needs { workers.Storage } fails { workers.Error } {
+priv fn carry(n: i64, from: str, to: str) needs { workers.Storage } fails { workers.Error } {
     workers.Storage.transaction() {
         stock(to, n)?
         if stock(from, -n)? < 0 { fail workers.Error { message: "there isn't enough on the $from shelf" } }

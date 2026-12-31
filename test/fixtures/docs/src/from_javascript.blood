@@ -1,12 +1,12 @@
 /// The code in `docs/from-javascript.md`: the example first, and then every call that its tables show.
 namespace docs_fixture.from_javascript
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(std.Json)
-struct Note { title: str, done: bool = false }
+priv struct Note { title: str, done: bool = false }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let note = NOTES.get_json<Note>(req.path())? ?? return .text("There is no such note", status: 404)
     let answer = workers.send(.json(note))?
     NOTES.put("last", req.path(), ttl: .Some(std.time.seconds(60)))?
@@ -19,28 +19,28 @@ pub fn main() {
     }
 }
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
-const ORDERS: workers.Queue = workers.queue("ORDERS")
-const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
-const SIGNUPS: workers.Workflow = workers.workflow("Signup")
-const MAIL: workers.Email.Binding = workers.email("MAIL")
-const OTHER: workers.Fetcher = workers.service_binding("OTHER")
-const DB: workers.Hyperdrive = workers.hyperdrive("DB")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const ORDERS: workers.Queue = workers.queue("ORDERS")
+priv const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
+priv const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+priv const MAIL: workers.Email.Binding = workers.email("MAIL")
+priv const OTHER: workers.Fetcher = workers.service_binding("OTHER")
+priv const DB: workers.Hyperdrive = workers.hyperdrive("DB")
 
 @derive(std.Json)
-struct Order { id: str }
+priv struct Order { id: str }
 
 @derive(std.Json)
-struct Place { city: Option<str> = .None }
+priv struct Place { city: Option<str> = .None }
 
 @derive(std.Json)
-struct Prompt { prompt: str }
+priv struct Prompt { prompt: str }
 
 @derive(std.Json)
-struct Reply { response: str }
+priv struct Reply { response: str }
 
 @derive(std.Json)
-struct Player { name: str }
+priv struct Player { name: str }
 
 // The Worker itself.
 
@@ -64,9 +64,9 @@ pub fn define() needs { workers.Live } {
     }
 }
 
-fn count(call: workers.Call) -> Result<i64, workers.Error> needs { workers.Js } { try call.arg<i64>(0) }
+priv fn count(call: workers.Call) -> Result<i64, workers.Error> needs { workers.Js } { try call.arg<i64>(0) }
 
-fn environment(model: str, input: Prompt) needs { workers.Live } fails { workers.Error } {
+priv fn environment(model: str, input: Prompt) needs { workers.Live } fails { workers.Error } {
     let _ = std.sys.Env.var("GREETING")
     let _ = workers.secret("API_KEY")?
     let _: Reply = workers.Js.env("AI")?.call_json("run", [.text(model), .json(input)])?
@@ -75,7 +75,7 @@ fn environment(model: str, input: Prompt) needs { workers.Live } fails { workers
 
 // Requests and responses.
 
-fn read(req: workers.Request, move url: str, move text: str) needs { workers.Live } fails { workers.Error } {
+priv fn read(req: workers.Request, move url: str, move text: str) needs { workers.Live } fails { workers.Error } {
     let _ = req.method == .Post
     let _ = req.path()
     let _ = req.query("page")
@@ -91,23 +91,23 @@ fn read(req: workers.Request, move url: str, move text: str) needs { workers.Liv
     let _ = workers.Request { url, ..req.clone() }
 }
 
-fn text() -> workers.Response { .text("Not found", status: 404) }
-fn html(page: str) -> workers.Response { .html(page) }
-fn json(order: Order) -> workers.Response { .json(order, status: 201) }
-fn png(move bytes: Vec<u8>) -> workers.Response { .bytes(bytes, "image/png") }
-fn nothing() -> workers.Response { .empty(204) }
-fn elsewhere(url: str) -> workers.Response { .redirect(url, 301) }
-fn cached(page: str) -> workers.Response { workers.Response.html(page).with_header("cache-control", "max-age=60") }
-fn signed_in(id: str) -> workers.Response { workers.Response.redirect("/").with_cookie("session", id) }
-fn framed(move response: workers.Response) -> workers.Response { response.with_header("x-frame-options", "DENY") }
+priv fn text() -> workers.Response { .text("Not found", status: 404) }
+priv fn html(page: str) -> workers.Response { .html(page) }
+priv fn json(order: Order) -> workers.Response { .json(order, status: 201) }
+priv fn png(move bytes: Vec<u8>) -> workers.Response { .bytes(bytes, "image/png") }
+priv fn nothing() -> workers.Response { .empty(204) }
+priv fn elsewhere(url: str) -> workers.Response { .redirect(url, 301) }
+priv fn cached(page: str) -> workers.Response { workers.Response.html(page).with_header("cache-control", "max-age=60") }
+priv fn signed_in(id: str) -> workers.Response { workers.Response.redirect("/").with_cookie("session", id) }
+priv fn framed(move response: workers.Response) -> workers.Response { response.with_header("x-frame-options", "DENY") }
 
-fn stream() -> workers.Response needs { workers.Streams } fails { workers.Error } {
+priv fn stream() -> workers.Response needs { workers.Streams } fails { workers.Error } {
     workers.stream(.text("")) { out => out.write("line\n")? }?
 }
 
 // Other servers and Workers.
 
-fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key: str) needs { workers.Live } fails { workers.Error } {
+priv fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key: str) needs { workers.Live } fails { workers.Error } {
     let response = workers.fetch(.get(url))?
     let _ = response.is_ok()
     let _ = response.status
@@ -129,24 +129,24 @@ fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key: str
     let _ = workers.cache("news").delete(req)?
 }
 
-fn linked(move response: workers.Response) -> workers.Response needs { workers.Js } fails { workers.Error } {
+priv fn linked(move response: workers.Response) -> workers.Response needs { workers.Js } fails { workers.Error } {
     workers.rewrite_html(response, ["a[href]"]) { element => change(mut element, "<b>here</b>") }?
 }
 
-fn change(mut element: workers.Element, move html: str) {
+priv fn change(mut element: workers.Element, move html: str) {
     let _ = element.attribute("href")
     element.set_attribute("rel", "nofollow")
     element.set_inner_content(.Html(html))
     element.remove_and_keep_content()
 }
 
-fn remembered(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn remembered(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     workers.cache().respond(req) { workers.fetch(req)? }?
 }
 
 // Storage.
 
-fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.Timestamp) needs { workers.Live } fails { workers.Error } {
+priv fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.Timestamp) needs { workers.Live } fails { workers.Error } {
     let _ = NOTES.get(key)?
     let _ = NOTES.get_json<Note>(key)?
     let _ = NOTES.get_bytes(key)?
@@ -166,9 +166,9 @@ fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.Timest
 }
 
 @derive(sql.Row)
-struct Entry { id: i64, text: str }
+priv struct Entry { id: i64, text: str }
 
-fn queries(id: i64) needs { sql.Db } fails { sql.Error } {
+priv fn queries(id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"SELECT * FROM notes WHERE id = $id".query_opt<Entry>()?
     let _ = sql"SELECT * FROM notes ORDER BY id DESC LIMIT 1".query_opt<Entry>()?
     let _ = sql"SELECT * FROM notes".query_as<Entry>()?
@@ -178,10 +178,10 @@ fn queries(id: i64) needs { sql.Db } fails { sql.Error } {
     let _ = batch.run()?
 }
 
-fn in_d1() needs { workers.Live } fails { sql.Error } { provide { workers.sql.D1("NOTES") } { queries(1)? } }
-fn in_an_object_too() needs { workers.Live } fails { sql.Error } { provide { workers.sql.Storage } { queries(1)? } }
+priv fn in_d1() needs { workers.Live } fails { sql.Error } { provide { workers.sql.D1("NOTES") } { queries(1)? } }
+priv fn in_an_object_too() needs { workers.Live } fails { sql.Error } { provide { workers.sql.Storage } { queries(1)? } }
 
-fn r2(req: workers.Request, key: str, keys: [str]) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn r2(req: workers.Request, key: str, keys: [str]) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let _ = FILES.put(key, req.body, content_type: .Some("image/png"), custom: [("by", "Ada")])?
     let _ = FILES.put_if(key, req.body, etag_does_not_match: .Some("*"))?
     if FILES.get(key, range: .Some(.From { offset: 0, length: .Some(100) }))? is .Some(object) {
@@ -201,7 +201,7 @@ fn r2(req: workers.Request, key: str, keys: [str]) -> workers.Response needs { w
 
 // Queues.
 
-fn send(order: Order, text: str, bytes: Vec<u8>) needs { workers.Live } fails { workers.Error } {
+priv fn send(order: Order, text: str, bytes: Vec<u8>) needs { workers.Live } fails { workers.Error } {
     ORDERS.send_json(order)?
     ORDERS.send(text)?
     ORDERS.send_bytes(bytes)?
@@ -209,7 +209,7 @@ fn send(order: Order, text: str, bytes: Vec<u8>) needs { workers.Live } fails { 
     ORDERS.send_batch([.json(order), .Text("text")])?
 }
 
-fn ship(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
+priv fn ship(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
     let _ = message.json<Order>()?
     let _ = message.text()
     let _ = message.bytes()
@@ -217,14 +217,14 @@ fn ship(message: workers.Queue.Message) needs { workers.Live } fails { workers.E
     message.retry(delay: .Some(std.time.seconds(60)))
 }
 
-fn at_once(batch: workers.Queue.Batch) needs { workers.Live } {
+priv fn at_once(batch: workers.Queue.Batch) needs { workers.Live } {
     batch.ack_all()
     batch.retry_all()
 }
 
 // Durable Objects and WebSockets.
 
-fn rooms(id: str, text: str) needs { workers.Live } fails { workers.Error } {
+priv fn rooms(id: str, text: str) needs { workers.Live } fails { workers.Error } {
     let _ = ROOMS.get_by_name("lobby")
     let _ = ROOMS.get_by_name("lobby", location_hint: .Some("weur"))
     let _ = ROOMS.new_id()?
@@ -233,7 +233,7 @@ fn rooms(id: str, text: str) needs { workers.Live } fails { workers.Error } {
     room.command("say", [.text(text)])?
 }
 
-fn in_an_object() needs { workers.Live } fails { workers.Error } {
+priv fn in_an_object() needs { workers.Live } fails { workers.Error } {
     let _ = workers.durable_object_id()?
     let _ = workers.durable_object_name()?
     let _ = workers.Storage.get<i64>("count")?
@@ -249,24 +249,24 @@ fn in_an_object() needs { workers.Live } fails { workers.Error } {
     for other in workers.websockets(tag: .Some("player"))? { other.send("hi")? }
 }
 
-fn join(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn join(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let (socket, response) = workers.accept_websocket(req, tags: ["player"])?
     socket.attach(Player { name: "Ada" })?
     let _ = socket.attachment<Player>()?
     response
 }
 
-fn hear(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.WebSockets } fails { workers.Error } {
+priv fn hear(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.WebSockets } fails { workers.Error } {
     if message is .Text(text) { socket.send(text)? }
 }
 
-fn echo(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn echo(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     workers.websocket(req) { socket =>
         while socket.receive()? is .Some(message) { hear(socket, message)? }
     }?
 }
 
-fn dial(player: Player) needs { workers.Live } fails { workers.Error } {
+priv fn dial(player: Player) needs { workers.Live } fails { workers.Error } {
     let socket = workers.connect_websocket(.get("wss://example.com"))?
     socket.send_json(player)?
     socket.close(code: 1000, reason: "done")?
@@ -274,14 +274,14 @@ fn dial(player: Player) needs { workers.Live } fails { workers.Error } {
 
 // Workflows.
 
-fn start(order: Order, move id: str) needs { workers.Live } fails { workers.Error } {
+priv fn start(order: Order, move id: str) needs { workers.Live } fails { workers.Error } {
     let instance = SIGNUPS.get(id)
     instance.send_event("paid", true)?
     let _ = instance.status()?.output_json<str>()?
     let _ = SIGNUPS.create(order, id: .Some(id))?
 }
 
-fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let order = run.params<Order>()?
     let receipt = run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?
     let _ = run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?
@@ -291,24 +291,24 @@ fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
     run.set_output(receipt)?
 }
 
-fn charge(order: Order) -> str fails { workers.Error } { "receipt for ${order.id}" }
+priv fn charge(order: Order) -> str fails { workers.Error } { "receipt for ${order.id}" }
 
-fn thank(receipt: str) fails { workers.Error } {
+priv fn thank(receipt: str) fails { workers.Error } {
     if receipt == "" { fail workers.Error.non_retryable("there is no receipt") }
 }
 
 // Mail and connections.
 
-fn sort_out(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+priv fn sort_out(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
     if message.size > 1_000_000 { message.reject("too large") } else { message.forward("ada@example.com")? }
 }
 
-fn write_to(address: str) needs { workers.Live } fails { workers.Error } {
+priv fn write_to(address: str) needs { workers.Live } fails { workers.Error } {
     let _ = MAIL.send(from: .new("shop@example.com"), to: [.new(address)], subject: "Hi", text: .Some("Hello"))?
     let _ = DB.connection_string()?
 }
 
-fn dial_securely(host: str, port: u16) needs { workers.Live } fails { std.sys.IoError } {
+priv fn dial_securely(host: str, port: u16) needs { workers.Live } fails { std.sys.IoError } {
     let fd = workers.connect(host, port)?
     std.sys.Net.close_quiet(move fd)
     let fd = workers.connect(host, port, tls: .StartTls)?
@@ -318,7 +318,7 @@ fn dial_securely(host: str, port: u16) needs { workers.Live } fails { std.sys.Io
 
 // JavaScript's own functions.
 
-fn standard(id: str, order: Order, text: str, secret: str, a: [u8], b: [u8]) needs { workers.Live } fails { workers.Error, std.os.Errno, std.json.Bad } {
+priv fn standard(id: str, order: Order, text: str, secret: str, a: [u8], b: [u8]) needs { workers.Live } fails { workers.Error, std.os.Errno, std.json.Bad } {
     std.Log.info("an order", [.Str("id", id)])
     std.Log.error("no order")
     let _ = std.json.encode(order)

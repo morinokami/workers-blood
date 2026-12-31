@@ -81,7 +81,7 @@ Three things to know:
 in the standard library, so clients that take one work with it:
 
 ```blood
-fn visits(password: str) -> i64 needs { workers.Live } fails { std.sys.IoError, redis.Error } {
+priv fn visits(password: str) -> i64 needs { workers.Live } fails { std.sys.IoError, redis.Error } {
     let socket = workers.connect("redis.example.com", 6380, timeout: .Some(std.time.seconds(5)))?
     // Cloudflare encrypts this connection already.
     provide { tls.Disabled } {
@@ -103,7 +103,7 @@ To speak a protocol yourself, use `std.sys.Net`:
 
 ```blood
 /// What a WHOIS server knows about `domain`.
-fn whois(server: str, domain: str) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+priv fn whois(server: str, domain: str) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
     let socket = workers.connect(server, 43, tls: .Off)?
     defer std.sys.Net.close_quiet(move socket)
     std.sys.Net.send(socket, "$domain\r\n")?

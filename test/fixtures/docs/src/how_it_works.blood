@@ -1,9 +1,9 @@
 /// The code in `docs/how-it-works.md`.
 namespace docs_fixture.how_it_works
 
-fn handle(_req: workers.Request) -> workers.Response fails { workers.Error } { .empty(204) }
+priv fn handle(_req: workers.Request) -> workers.Response fails { workers.Error } { .empty(204) }
 
-fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } { std.Log.info(event.cron) }
+priv fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } { std.Log.info(event.cron) }
 
 pub fn main() {
     provide { workers.Live } {

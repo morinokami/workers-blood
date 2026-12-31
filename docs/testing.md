@@ -28,7 +28,7 @@ request to another server, or a call to another Worker or to a Durable Object. T
 
 ```blood
 /// Answers in place of the rates server.
-layer FakeRates: workers.Fetch {
+priv layer FakeRates: workers.Fetch {
     fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         assert request.url == "https://api.example.com/rates"
         workers.Response.json(Rates { usd: "1.17", jpy: "183.2" })
@@ -48,12 +48,12 @@ A layer can also change one thing about a service, for example to see what your 
 layer outside, and later versions of this library can add functions to the service without breaking your test:
 
 ```blood
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
-fn keep(id: str, text: str) needs { workers.Kv } fails { workers.Error } { NOTES.put(id, text)? }
+priv fn keep(id: str, text: str) needs { workers.Kv } fails { workers.Error } { NOTES.put(id, text)? }
 
 /// Refuses to store anything. The rest works as before.
-layer FullKv: workers.Kv needs { workers.Kv } {
+priv layer FullKv: workers.Kv needs { workers.Kv } {
     fn put(_binding: str, _key: str, _value: [u8], _options: workers.Kv.PutOptions) fails { workers.Error } {
         fail workers.Error { message: "KV is full" }
     }

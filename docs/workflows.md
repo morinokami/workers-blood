@@ -13,13 +13,13 @@ exports: { Signup: exports.workflow({ name: "signups" }) },
 ```
 
 ```blood
-const SIGNUPS: workers.Workflow = workers.workflow("Signup")
-const MAIL: workers.Email.Binding = workers.email("MAIL")
+priv const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+priv const MAIL: workers.Email.Binding = workers.email("MAIL")
 
 @derive(std.Json, Eq, Show)
-struct Signup { address: str, card: str }
+priv struct Signup { address: str, card: str }
 
-fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let signup: Signup = run.params()?
     if !confirmed(run)? { return }
     let receipt: str = run.do("charge", retries: 10, timeout: std.time.seconds(30)) { try charge(signup.card, run.id) }?
@@ -30,7 +30,7 @@ fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
 ```
 
 ```blood
-fn mail(to: str, text: str) needs { workers.Email } fails { workers.Error } {
+priv fn mail(to: str, text: str) needs { workers.Email } fails { workers.Error } {
     let _ = MAIL.send(from: .new("hello@example.com"), to: [.new(to)], subject: "Your account", text: .Some("$text"))?
 }
 ```
@@ -85,7 +85,7 @@ with the ID of the instance:
 
 ```blood
 /// Charges the card, and returns the number of the receipt.
-fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
     let request = workers.Request.post("https://payments.example.com/").with_json(card)
     // The server takes the money once for each key, however often it is asked.
     let response = workers.fetch(request.with_header("idempotency-key", id))?
@@ -105,7 +105,7 @@ the reason, let the step return the reason as its result.
 
 ```blood
 /// Whether the address was confirmed within a day.
-fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
+priv fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
     match try run.wait_for_event<bool>("the confirmation", type: "confirmed", timeout: std.time.seconds(24 * 60 * 60)) {
         .Ok(answer) => answer
         .Err(workers.Error { name: "WorkflowTimeoutError", .. }) => false

@@ -7,7 +7,7 @@ A Worker can do more than answer HTTP requests. Everything it handles is listed 
 `workers.on_scheduled` runs at the times that `cloudflare.config.ts` sets, such as `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` for every hour:
 
 ```blood
-fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
+priv fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
     std.Log.info("tick", [.Str("cron", event.cron), .Str("time", std.time.format_rfc3339(event.scheduled_time))])
 }
 ```
@@ -28,7 +28,7 @@ A [tail Worker](https://developers.cloudflare.com/workers/observability/logs/tai
 Those name it in their configuration, as in `tailConsumers: [{ worker: "alerts" }]`. `workers.on_tail` gets a list of what happened:
 
 ```blood
-fn alert(traces: [workers.Trace]) needs { workers.Fetch } fails { workers.Error } {
+priv fn alert(traces: [workers.Trace]) needs { workers.Fetch } fails { workers.Error } {
     for trace in traces {
         for failure in trace.exceptions {
             let text = "${trace.script_name ?? "a Worker"} failed: ${failure.message}"
@@ -55,7 +55,7 @@ failure is a `workers.Error`. When the method fails with [an error type of your 
 
 ```blood
 @derive(Show)
-enum ShopError { SoldOut, Worker(workers.Error) }
+priv enum ShopError { SoldOut, Worker(workers.Error) }
 
 impl workers.Status for ShopError {
     fn status(e: Self) -> u16 { if e is .Worker(error) { error.status } else { 409 } }
@@ -77,9 +77,9 @@ env: { MATH: bindings.worker({ worker: "math" }) },
 In JavaScript, the call is `await env.MATH.add(2, 3)`. In Blood it is:
 
 ```blood
-const MATH: workers.Fetcher = workers.service_binding("MATH")
+priv const MATH: workers.Fetcher = workers.service_binding("MATH")
 
-fn sum() -> i64 needs { workers.Fetch } fails { workers.Error } {
+priv fn sum() -> i64 needs { workers.Fetch } fails { workers.Error } {
     MATH.call("add", [.int(2), .int(3)])?
 }
 ```
@@ -126,9 +126,9 @@ If `cf dev` ends with `Class extends value undefined is not a constructor or nul
 `workers.durable_objects` finds the objects of the class:
 
 ```blood
-const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
+priv const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
     let count: i64 = COUNTERS.get_by_name(req.path()).call("increment", [.int(1)])?
     workers.Response.text("$count")
 }

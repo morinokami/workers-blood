@@ -46,7 +46,7 @@ The whole program is in [`examples/queues`](../examples/queues/src/main.blood).
 `send_batch` sends up to 100 messages at once, with at most 256 KB together:
 
 ```blood
-fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
+priv fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
     ORDERS.send_batch([.json(order) for order in orders])?
 }
 ```
@@ -54,7 +54,7 @@ fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
 Each of the four takes a `delay`. The queue holds the message back for that long, which can be up to 24 hours:
 
 ```blood
-fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
+priv fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
     REMINDERS.send(user, delay: .Some(std.time.seconds(60 * 60)))?
 }
 ```
@@ -72,7 +72,7 @@ A handler can also decide by itself, with `message.ack()` and `message.retry()`.
 
 ```blood
 /// Passes an order on to the warehouse. While that is busy, it waits a minute longer after every attempt.
-fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
+priv fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
     let response = workers.fetch(.post("https://warehouse.example.com/", .Text(message.text())))?
     if response.status == 429 {
         message.retry(delay: .Some(std.time.seconds(60 * message.attempts.to_i64())))
@@ -86,7 +86,7 @@ Some work is better done for a whole batch. Then all of its messages are done wh
 
 ```blood
 /// Counts a whole batch with one call.
-fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
+priv fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
     COUNTERS.get_by_name("visits").command("add", [.int(batch.messages.len().to_i64())])?
 }
 ```

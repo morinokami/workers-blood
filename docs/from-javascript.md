@@ -22,12 +22,12 @@ export default {
 The same in Blood:
 
 ```blood
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(std.Json)
-struct Note { title: str, done: bool = false }
+priv struct Note { title: str, done: bool = false }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let note = NOTES.get_json<Note>(req.path())? ?? return .text("There is no such note", status: 404)
     let answer = workers.send(.json(note))?
     NOTES.put("last", req.path(), ttl: .Some(std.time.seconds(60)))?

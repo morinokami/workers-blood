@@ -1,29 +1,29 @@
 /// The code in `docs/cache.md`.
 namespace docs_fixture.cache
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(std.Json, Eq, Show)
-struct Rates { usd: str, jpy: str }
+priv struct Rates { usd: str, jpy: str }
 
-fn titles(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn titles(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Kv, workers.Streams } fails { workers.Error } {
     workers.cache().respond(req) {
         let titles = [key.name.clone() for key in NOTES.list()?.keys]
         workers.Response.json(titles).with_header("cache-control", "max-age=60")
     }?
 }
 
-fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
+priv fn page(req: workers.Request) -> workers.Response needs { workers.Caches, workers.Streams } fails { workers.Error } {
     let key = workers.Request { url: "https://example.com${req.path()}", ..req.clone() }
     workers.cache().respond(key) {
         workers.Response.text("the same for every query\n").with_header("cache-control", "max-age=60")
     }?
 }
 
-const RATES: workers.Cache = workers.cache("rates")
+priv const RATES: workers.Cache = workers.cache("rates")
 
 /// The rates, at most ten minutes old.
-fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Streams } fails { workers.Error } {
     let key = workers.Request.get("https://example.com/rates")
     if RATES.get(key)? is .Some(stored) { return stored.body.json()? }
     let response = workers.fetch(.get("https://api.example.com/rates"))?
@@ -32,7 +32,7 @@ fn recent_rates() -> Rates needs { workers.Caches, workers.Fetch, workers.Stream
     rates
 }
 
-layer RatesServer: workers.Fetch {
+priv layer RatesServer: workers.Fetch {
     fn fetch(_to: workers.Fetcher, _request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         workers.Response.json(Rates { usd: "1.17", jpy: "183.2" })
     }

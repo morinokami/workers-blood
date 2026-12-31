@@ -7,7 +7,7 @@ If you know the JavaScript API, [another page](from-javascript.md#requests) has 
 `workers.on_fetch` takes the function that answers HTTP requests. It gets a `workers.Request` and returns a `workers.Response`:
 
 ```blood
-fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
     match (req.method, req.path()) {
         (.Get, "/") => .html("<h1>Notes</h1>")
         (.Post, "/notes") => {
@@ -49,7 +49,7 @@ refuse to call the function with `req.path()`.
 A handler can fail, and `try` hands the failure to `on_fetch`. A `workers.Error` has a status:
 
 ```blood
-fn find(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
+priv fn find(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
     NOTES.get_json<Note>(id)? ?? fail workers.Error { status: 404, message: "there is no note called $id" }
 }
 ```
@@ -65,7 +65,7 @@ For errors of your own, implement `workers.Status`, and `on_fetch` takes them to
 
 ```blood
 @derive(Show)
-enum ShopError { SoldOut, Payment(str) }
+priv enum ShopError { SoldOut, Payment(str) }
 
 impl workers.Status for ShopError {
     fn status(e: Self) -> u16 { if e is .SoldOut { 409 } else { 500 } }
@@ -75,7 +75,7 @@ impl workers.Status for ShopError {
 `try` takes a function that fails in one way. When yours can fail with a `workers.Error` and something else, `catch` the rest first:
 
 ```blood
-fn answer(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn answer(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     buy(req) catch {
         ShopError.SoldOut => .text("Come back tomorrow\n", status: 409)
         ShopError.Payment(reason) => fail workers.Error { message: "the payment failed: $reason" }
@@ -90,7 +90,7 @@ fn answer(req: workers.Request) -> workers.Response needs { workers.Kv } fails {
 
 ```blood
 /// Takes a note from a `<form method="post">`.
-fn from_form(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn from_form(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let form = req.form()?
     let note = Note { title: form.get("title") ?? "" }
     NOTES.put_json(note.title, note)?
@@ -103,7 +103,7 @@ A form with files comes in another format, `multipart/form-data`, and `req.form(
 
 ```blood
 /// The file that a form has in its field `photo`.
-fn photo() -> Vec<u8> needs { workers.Js } fails { workers.Error } {
+priv fn photo() -> Vec<u8> needs { workers.Js } fails { workers.Error } {
     let form = workers.Js.request()?.call_ref("formData")?
     form.call_ref("get", [.text("photo")])?.call_bytes("arrayBuffer")?
 }
@@ -116,7 +116,7 @@ again and again, but a Worker fails the second time. So keep what you read, for 
 
 ```blood
 /// Takes a note from a server that signs what it sends, with a secret that only the two know.
-fn from_server(req: workers.Request, secret: str) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn from_server(req: workers.Request, secret: str) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let bytes = req.bytes()?
     let signature = std.enc.hex_32(std.crypto.hmac_sha256(secret, bytes))
     if !std.crypto.ct_eq(signature, req.header("x-signature") ?? "") {
@@ -134,7 +134,7 @@ fn from_server(req: workers.Request, secret: str) -> workers.Response needs { wo
 
 ```blood
 /// Answers with a file of another server, and keeps a copy of it.
-fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn mirror(path: str) -> workers.Response needs { workers.Fetch, workers.Kv, workers.Streams } fails { workers.Error } {
     let file = workers.fetch(.get("https://files.example.com/$path"))?
     if !file.is_ok() { return file }
     let (one, other) = file.body.tee()?
@@ -154,7 +154,7 @@ already.
 before it sends anything. `write` waits when the client can't keep up, and fails when it is gone:
 
 ```blood
-fn count() -> workers.Response needs { workers.Streams, std.sys.Clock } fails { workers.Error } {
+priv fn count() -> workers.Response needs { workers.Streams, std.sys.Clock } fails { workers.Error } {
     workers.stream(.text("")) { out =>
         for i in 0..10 {
             out.write("$i\n")?
@@ -185,7 +185,7 @@ would be compressed twice. Keep such a file in [R2](r2.md#good-to-know), with it
 `workers.send` answers the client right away, and the handler goes on. Cloudflare gives it up to 30 more seconds:
 
 ```blood
-fn visit(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn visit(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let answer = workers.send(.text("Welcome!"))?
     VISITS.put(req.path(), "seen")?
     answer
@@ -199,9 +199,9 @@ that. So work that must not get lost belongs in a [queue](queues.md).
 
 ```blood
 @derive(std.Json)
-struct Rates { usd: str, jpy: str }
+priv struct Rates { usd: str, jpy: str }
 
-fn rates() -> Rates needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn rates() -> Rates needs { workers.Fetch, workers.Streams } fails { workers.Error } {
     let request = workers.Request.get("https://api.example.com/rates").with_header("accept", "application/json")
     let response = workers.fetch(request, timeout: .Some(std.time.seconds(5)))?
     if !response.is_ok() { fail workers.Error { message: "the rates answered ${response.status}" } }
@@ -230,7 +230,7 @@ One request after the other takes the sum of their times. `workers.fetch_all` se
 are in the order of the requests, and each can be a failure of its own:
 
 ```blood
-fn titles(ids: [str]) -> Vec<str> needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn titles(ids: [str]) -> Vec<str> needs { workers.Fetch, workers.Streams } fails { workers.Error } {
     let requests = [workers.Request.get("https://api.example.com/notes/$id") for id in ids]
     [move response.body.json<Note>()?.title for result in workers.fetch_all(requests) if result is .Ok(response)]
 }
@@ -269,9 +269,9 @@ Name the fields that you want:
 
 ```blood
 @derive(std.Json)
-struct Place { country: Option<str> = .None, city: Option<str> = .None }
+priv struct Place { country: Option<str> = .None, city: Option<str> = .None }
 
-fn greet() -> workers.Response needs { workers.Platform } fails { workers.Error } {
+priv fn greet() -> workers.Response needs { workers.Platform } fails { workers.Error } {
     let place: Place = workers.cf_properties()?
     workers.Response.text("Hello to ${place.city ?? "wherever you are"}!")
 }
@@ -281,7 +281,7 @@ In a test nothing is known about the client, unless you provide a layer of `work
 
 ```blood
 /// The client is in Kyoto.
-layer InKyoto: workers.Platform {
+priv layer InKyoto: workers.Platform {
     fn cf_properties() -> str fails { workers.Error } { r#"{"country":"JP","city":"Kyoto"}"# }
 }
 

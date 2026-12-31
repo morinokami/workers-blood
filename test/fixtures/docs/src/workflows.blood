@@ -1,13 +1,13 @@
 /// The code in `docs/workflows.md`.
 namespace docs_fixture.workflows
 
-const SIGNUPS: workers.Workflow = workers.workflow("Signup")
-const MAIL: workers.Email.Binding = workers.email("MAIL")
+priv const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+priv const MAIL: workers.Email.Binding = workers.email("MAIL")
 
 @derive(std.Json, Eq, Show)
-struct Signup { address: str, card: str }
+priv struct Signup { address: str, card: str }
 
-fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let signup: Signup = run.params()?
     if !confirmed(run)? { return }
     let receipt: str = run.do("charge", retries: 10, timeout: std.time.seconds(30)) { try charge(signup.card, run.id) }?
@@ -16,12 +16,12 @@ fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
     run.command("ask") { try mail(signup.address, "How do you like it so far?") }?
 }
 
-fn mail(to: str, text: str) needs { workers.Email } fails { workers.Error } {
+priv fn mail(to: str, text: str) needs { workers.Email } fails { workers.Error } {
     let _ = MAIL.send(from: .new("hello@example.com"), to: [.new(to)], subject: "Your account", text: .Some("$text"))?
 }
 
 /// Charges the card, and returns the number of the receipt.
-fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+priv fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
     let request = workers.Request.post("https://payments.example.com/").with_json(card)
     // The server takes the money once for each key, however often it is asked.
     let response = workers.fetch(request.with_header("idempotency-key", id))?
@@ -31,7 +31,7 @@ fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams } fa
 }
 
 /// Whether the address was confirmed within a day.
-fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
+priv fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
     match try run.wait_for_event<bool>("the confirmation", type: "confirmed", timeout: std.time.seconds(24 * 60 * 60)) {
         .Ok(answer) => answer
         .Err(workers.Error { name: "WorkflowTimeoutError", .. }) => false
@@ -40,12 +40,12 @@ fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fail
 }
 
 /// Says when the instance began, also when it runs again later.
-fn tell_time(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn tell_time(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let now: i64 = run.do("now") { Result<i64, workers.Error>.Ok(std.sys.Clock.wall().ns) }?
     run.command("tell") { try mail("ada@example.com", std.time.format_rfc3339(std.time.Timestamp { ns: now })) }?
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match req.path() {
         "/signups" => {
             let instance = SIGNUPS.create(req.json<Signup>()?)?
@@ -67,7 +67,7 @@ pub fn main() {
 }
 
 /// Is out of order the first time, and declines a card with the number 0.
-layer Payments: workers.Fetch {
+priv layer Payments: workers.Fetch {
     let asked: Shared<Mutex<u64>> = Shared.new_mutex(0)
 
     fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {

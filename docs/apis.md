@@ -133,7 +133,7 @@ to stay belongs in KV or in a Durable Object.
 OpenAPI document, which lists the routes of the API:
 
 ```blood
-fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { http.App, workers.Streams } fails { workers.Error } {
     match (req.method, req.path()) {
         (.Get, "/openapi.json") => {
             let document = Notes.Http.contract().openapi()
@@ -153,7 +153,7 @@ What an app answers is complete before the client gets any of it. An `http.Excha
 one of another server (`Pipe`):
 
 ```blood
-layer Events: http.Exchange needs { std.sys.Clock } {
+priv layer Events: http.Exchange needs { std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/time", 0)?
         b.add(.Get, "/logo", 1)?
@@ -194,14 +194,14 @@ a Durable Object gets every request, whatever its URL is. On top of it goes ever
 
 ```blood
 /// A note from another Worker, which the configuration binds to `API`.
-fn note(id: str) -> Note needs { workers.Live } fails { http.ClientError } {
+priv fn note(id: str) -> Note needs { workers.Live } fails { http.ClientError } {
     provide { workers.http.Fetch(workers.service_binding("API")), http.Call.FromClient } {
         Notes.Http.Client { base: "http://notes" }.get(id)?
     }
 }
 
 /// The news, wherever they have moved to.
-fn news() -> str needs { workers.Live } fails { http.ClientError } {
+priv fn news() -> str needs { workers.Live } fails { http.ClientError } {
     provide { workers.http.Fetch(.Internet), http.Client.Redirects(http.RedirectConfig {}) } {
         std.text.from_utf8_lossy(http.Client.execute(.get("https://example.com/news"))?.body)
     }

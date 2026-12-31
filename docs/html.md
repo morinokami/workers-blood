@@ -6,7 +6,7 @@
 
 ```blood
 /// Passes requests on to the server behind this Worker, and changes the pages that come back.
-fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Js } fails { workers.Error } {
+priv fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Js } fails { workers.Error } {
     let response = workers.fetch(req)?
     if !(response.header("content-type") ?? "").starts_with("text/html") { return response }
     workers.rewrite_html(response, ["h1", "a[href]"]) { element =>
@@ -18,7 +18,7 @@ fn proxy(req: workers.Request) -> workers.Response needs { workers.Fetch, worker
 }
 
 /// Tells search engines not to follow links to other sites.
-fn mark(mut link: workers.Element) {
+priv fn mark(mut link: workers.Element) {
     if (link.attribute("href") ?? "").starts_with("https://") { link.set_attribute("rel", "nofollow") }
 }
 ```

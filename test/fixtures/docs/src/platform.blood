@@ -2,10 +2,10 @@
 namespace docs_fixture.platform
 
 @derive(Copy, std.Json)
-struct Limits { size: u64 = 100 }
+priv struct Limits { size: u64 = 100 }
 
 /// `LIMITS` of the configuration, or the usual limits when there is none.
-fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
+priv fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
     match std.sys.Env.var("LIMITS") {
         .Some(json) => std.json.decode(json)?
         .None => .{}
@@ -13,16 +13,16 @@ fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
 }
 
 @derive(std.Json)
-struct Rates { usd: str }
+priv struct Rates { usd: str }
 
-fn rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env } fails { workers.Error } {
+priv fn rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env } fails { workers.Error } {
     let .Some(key) = std.sys.Env.var("RATES_KEY") else { fail workers.Error { message: "RATES_KEY isn't set" } }
     let request = workers.Request.get("https://api.example.com/rates").with_header("authorization", "Bearer $key")
     workers.fetch(request)?.body.json()?
 }
 
 /// Tries three times, and waits longer each time.
-fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env, std.sys.Clock, std.Log } fails { workers.Error } {
+priv fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env, std.sys.Clock, std.Log } fails { workers.Error } {
     for attempt in 1i64..3 {
         let failure = match try rates() {
             .Ok(found) => return found
@@ -34,10 +34,10 @@ fn patient_rates() -> Rates needs { workers.Fetch, workers.Streams, std.sys.Env,
     rates()?
 }
 
-const RATES: workers.Kv.Namespace = workers.kv("RATES")
+priv const RATES: workers.Kv.Namespace = workers.kv("RATES")
 
 /// Stores the rates of a day.
-fn refresh(day: str) needs { workers.Live } fails { workers.Error } {
+priv fn refresh(day: str) needs { workers.Live } fails { workers.Error } {
     std.Log.with_span("refresh", [.Str("day", day)]) {
         let found = patient_rates()?
         RATES.put_json(day, found)?
@@ -45,7 +45,7 @@ fn refresh(day: str) needs { workers.Live } fails { workers.Error } {
 }
 
 /// Something that nobody can guess, such as the name of a session.
-fn token() -> str needs { std.sys.Random } fails { workers.Error } {
+priv fn token() -> str needs { std.sys.Random } fails { workers.Error } {
     let bytes = std.sys.Random.bytes(16) catch { _ => fail workers.Error { message: "there are no random bytes" } }
     std.enc.hex_str(bytes)
 }

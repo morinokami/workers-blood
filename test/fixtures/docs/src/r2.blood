@@ -1,9 +1,9 @@
 /// The code in `docs/r2.md`.
 namespace docs_fixture.r2
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
     let key = req.path()[1..]
     if req.method is .Put {
         FILES.put(key, req.body, content_type: .Some("image/png"))?
@@ -13,7 +13,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.
 }
 
 /// A website whose pages are objects in R2, such as `site/index.html`.
-fn page(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn page(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
     let key = "site"
     // The browser asks for `/my%20photo.png` when it wants `my photo.png`.
     std.enc.push_percent_decode_lossy(mut key, req.path())
@@ -23,21 +23,21 @@ fn page(req: workers.Request) -> workers.Response needs { workers.R2, workers.St
     response.with_header("x-content-type-options", "nosniff")
 }
 
-fn rename(from: str, to: str) needs { workers.R2 } fails { workers.Error } {
+priv fn rename(from: str, to: str) needs { workers.R2 } fails { workers.Error } {
     let file = FILES.get(from)? ?? fail workers.Error { status: 404, message: "there is no file called $from" }
     FILES.put(to, file.body, file.metadata)?
     FILES.delete(from)?
 }
 
 /// Stores a text, unless there is one with that name already.
-fn publish(name: str, text: str) needs { workers.R2 } fails { workers.Error } {
+priv fn publish(name: str, text: str) needs { workers.R2 } fails { workers.Error } {
     let metadata = workers.R2.Metadata { content_type: .Some("text/plain"), custom: [("author", "ada")] }
     let stored = FILES.put_if(name, .Text("$text"), .{ etag_does_not_match: .Some("*") }, metadata)?
     if stored is .None { fail workers.Error { status: 409, message: "there is a text called $name already" } }
 }
 
 /// The files and the folders in a folder, such as `photos/`.
-fn names(folder: str) -> Vec<str> needs { workers.R2 } fails { workers.Error } {
+priv fn names(folder: str) -> Vec<str> needs { workers.R2 } fails { workers.Error } {
     let names: Vec<str> = []
     let cursor: Option<str> = .None
     loop {
@@ -70,7 +70,7 @@ test "files can be stored, sent, renamed, published and listed" {
 }
 
 /// Whether there is no report yet, or one that is more than a day old.
-fn is_stale(key: str) -> bool needs { workers.R2, std.sys.Clock } fails { workers.Error } {
+priv fn is_stale(key: str) -> bool needs { workers.R2, std.sys.Clock } fails { workers.Error } {
     let .Some(report) = FILES.head(key)? else { return true }
     std.time.between(report.uploaded, std.sys.Clock.wall()) > std.time.seconds(24 * 60 * 60)
 }

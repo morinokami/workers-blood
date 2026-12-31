@@ -1,11 +1,11 @@
 /// The code in `docs/websockets.md`.
 namespace docs_fixture.websockets
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     workers.websocket(req) { socket => talk(socket)? }?
 }
 
-fn talk(socket: workers.WebSocket) needs { workers.WebSockets } fails { workers.Error } {
+priv fn talk(socket: workers.WebSocket) needs { workers.WebSockets } fails { workers.Error } {
     while socket.receive()? is .Some(message) {
         match message {
             .Text(text) => socket.send("you said $text")?
@@ -25,7 +25,7 @@ test "answers what a client says" {
     }
 }
 
-fn price(product: str) -> str needs { workers.Fetch, workers.WebSockets } fails { workers.Error } {
+priv fn price(product: str) -> str needs { workers.Fetch, workers.WebSockets } fails { workers.Error } {
     let shop = workers.connect_websocket(.get("wss://shop.example.com/prices"), timeout: .Some(std.time.seconds(5)))?
     shop.send("how much is $product?")?
     match shop.receive(timeout: .Some(std.time.seconds(5)))? {
@@ -35,7 +35,7 @@ fn price(product: str) -> str needs { workers.Fetch, workers.WebSockets } fails 
 }
 
 /// Lets a client and a server talk through this Worker, which sees all that they say.
-fn relay(client: workers.WebSocket) needs { workers.Fetch, workers.WebSockets } fails { workers.Error } {
+priv fn relay(client: workers.WebSocket) needs { workers.Fetch, workers.WebSockets } fails { workers.Error } {
     let server = workers.connect_websocket(.get("wss://example.com/live"))?
     loop {
         let (from, message) = workers.WebSocket.receive_any([client, server])?

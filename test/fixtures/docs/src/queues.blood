@@ -1,23 +1,23 @@
 /// The code in `docs/queues.md`.
 namespace docs_fixture.queues
 
-const ORDERS: workers.Queue = workers.queue("ORDERS")
-const REMINDERS: workers.Queue = workers.queue("REMINDERS")
-const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("COUNTERS")
+priv const ORDERS: workers.Queue = workers.queue("ORDERS")
+priv const REMINDERS: workers.Queue = workers.queue("REMINDERS")
+priv const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("COUNTERS")
 
 @derive(std.Json, Eq, Show)
-struct Order { item: str, count: u64 = 1 }
+priv struct Order { item: str, count: u64 = 1 }
 
-fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
+priv fn place(orders: [Order]) needs { workers.Queues } fails { workers.Error } {
     ORDERS.send_batch([.json(order) for order in orders])?
 }
 
-fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
+priv fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
     REMINDERS.send(user, delay: .Some(std.time.seconds(60 * 60)))?
 }
 
 /// Passes an order on to the warehouse. While that is busy, it waits a minute longer after every attempt.
-fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
+priv fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
     let response = workers.fetch(.post("https://warehouse.example.com/", .Text(message.text())))?
     if response.status == 429 {
         message.retry(delay: .Some(std.time.seconds(60 * message.attempts.to_i64())))
@@ -27,7 +27,7 @@ fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues
 }
 
 /// Counts a whole batch with one call.
-fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
+priv fn count(batch: workers.Queue.Batch) needs { workers.Fetch } fails { workers.Error } {
     COUNTERS.get_by_name("visits").command("add", [.int(batch.messages.len().to_i64())])?
 }
 
@@ -43,7 +43,7 @@ pub fn main() {
 }
 
 /// Has no time for coffee, and doesn't know milk.
-layer Warehouse: workers.Fetch {
+priv layer Warehouse: workers.Fetch {
     fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         workers.Response.empty(match request.body {
             .Text("tea") => 200
@@ -54,7 +54,7 @@ layer Warehouse: workers.Fetch {
 }
 
 /// Adds up what it gets, for the one object that there is.
-layer Counter: workers.Fetch needs { workers.Storage } {
+priv layer Counter: workers.Fetch needs { workers.Storage } {
     fn call(to: workers.Fetcher, method: str, values: [workers.Js.Value]) -> str fails { workers.Error } {
         assert to is .NamedObject { binding: "COUNTERS", name: "visits", .. }
         assert method == "add"
