@@ -152,7 +152,7 @@ priv fn fail_event(e: Error) needs { Js } {
 /// The request that is being handled. Its head comes as lines: the method, the URL, and then each
 /// header's name and value, none of which can hold a line break.
 priv fn take_request() -> Request needs { Js } fails { Error } {
-    let head = text_from(bytes_in(Js.send(.Call, EVENT, "head", [], [], .Bytes)?) ?? [])
+    let head = text_in(Js.send(.Call, EVENT, "head", [], [], .Bytes)?) ?? ""
     let at: u64 = 0
     let method = Method.from_name(next_line(head, mut at))
     let url = next_line(head, mut at)

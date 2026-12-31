@@ -129,7 +129,7 @@ pub layer Fetch.Live: Fetch needs { Js } {
 
     fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
         let sent = args().fetcher(to).text(method).values(values)
-        if bytes_from_host("fetch.call", sent)? is .Some(json) { text_from(json) } else { "null" }
+        text_from_host("fetch.call", sent)? ?? "null"
     }
 }
 

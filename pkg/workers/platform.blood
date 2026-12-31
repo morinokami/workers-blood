@@ -7,24 +7,17 @@ namespace workers
 /// A variable that isn't text in the Worker's configuration comes as JSON.
 pub layer Variables: std.sys.Env needs { Js } {
     fn var(name: str) -> Option<str> { variable(name) }
-    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
-        if variable(name) is .Some(value) { .Some(raw(value)) } else { .None }
-    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> { variable(name).map { move value => value.into_bytes() } }
     fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
         let r = call_host("env.all", args().ref(ENV)) ?? return []
-        [std.sys.EnvEntryBytes { key: raw(r.text()), value: raw(r.text()) } for _ in 0..r.int()]
+        [std.sys.EnvEntryBytes { key: r.text().into_bytes(), value: r.text().into_bytes() } for _ in 0..r.int()]
     }
     fn arg(_i: u64) -> Option<str> { .None }
     fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
     fn hostname() -> str fails { std.sys.IoError } { "" }
 }
 
-priv fn variable(name: str) -> Option<str> needs { Js } {
-    let value = bytes_from_host("env.get", args().ref(ENV).text(name)) ?? return .None
-    if move value is .Some(bytes) { .Some(text_from(bytes)) } else { .None }
-}
-
-priv fn raw(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+priv fn variable(name: str) -> Option<str> needs { Js } { text_from_host("env.get", args().ref(ENV).text(name)) ?? .None }
 
 /// Random bytes for tests: others with every call, and the same ones in every run. (`std.sys.Random.Fixed` has the same
 /// ones for every call, so that all sessions would share a token, and all notes an id.)
@@ -73,23 +66,23 @@ priv fn test_id(n: u64) -> str { std.text.fmt_hex_u64(n, 64) }
 /// Cloudflare itself, for the event that is being handled.
 pub layer Platform.Live: Platform needs { Js } {
     fn cf_properties() -> str fails { Error } {
-        text_from(bytes_in(Js.send(.Get, EVENT, "request.cf", [], [], .Json)?) ?? std.bytes.of_str("{}"))
+        text_in(Js.send(.Get, EVENT, "request.cf", [], [], .Json)?) ?? "{}"
     }
 
     fn durable_object_id() -> str fails { Error } {
-        text_from(bytes_in(Js.send(.Call, CTX, "id.toString", [], [], .Bytes)?) ?? [])
+        text_in(Js.send(.Call, CTX, "id.toString", [], [], .Bytes)?) ?? ""
     }
 
     fn durable_object_name() -> Option<str> fails { Error } {
-        if bytes_in(Js.send(.Get, CTX, "id.name", [], [], .Bytes)?) is .Some(name) { .Some(text_from(name)) } else { .None }
+        text_in(Js.send(.Get, CTX, "id.name", [], [], .Bytes)?)
     }
 
     fn new_durable_object_id(binding: str) -> str fails { Error } {
-        text_from(bytes_from_host("durableObjects.newId", args().binding(binding))? ?? [])
+        text_from_host("durableObjects.newId", args().binding(binding))? ?? ""
     }
 
     fn secret(binding: str) -> str fails { Error } {
-        text_from(bytes_from_host("env.secret", args().ref(ENV).text(binding))? ?? [])
+        text_from_host("env.secret", args().ref(ENV).text(binding))? ?? ""
     }
 
     fn hyperdrive(binding: str) -> str fails { Error } {

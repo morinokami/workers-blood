@@ -86,7 +86,7 @@ priv fn metadata_of<T: std.Json>(json: Option<str>) -> Option<T> fails { Error }
 
 /// The value of `key` as text.
 pub fn Kv.Namespace.get(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<str> needs { Kv } fails { Error } {
-    if Kv.get(ns.binding, key, options)? is .Some(value) { .Some(text_from(value)) } else { .None }
+    Kv.get(ns.binding, key, options)?.map { move value => value.into_str_lossy() }
 }
 
 pub fn Kv.Namespace.get_bytes(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Option<Vec<u8>> needs { Kv } fails { Error } {

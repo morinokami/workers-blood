@@ -120,7 +120,7 @@ pub fn Body.text(b: Body) -> str needs { Streams } fails { Error } {
     match b {
         .Text(text) => text.clone()
         .Bytes(bytes) => std.text.from_utf8_lossy(bytes)
-        .Stream(stream) => text_from(Streams.read(stream)?)
+        .Stream(stream) => Streams.read(stream)?.into_str_lossy()
         .Empty => ""
         .Sent => fail went_out()
     }

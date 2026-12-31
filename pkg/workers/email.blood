@@ -152,7 +152,7 @@ pub struct Email.Reply {
 /// The bindings of the Worker's configuration, and the mail that the event is about.
 pub layer Email.Live: Email needs { Js } {
     fn send(binding: str, mail: Email.Outgoing) -> str fails { Error } {
-        text_from(bytes_from_host("email.send", args().binding(binding).mail(mail))? ?? [])
+        text_from_host("email.send", args().binding(binding).mail(mail))? ?? ""
     }
 
     fn forward(to: str, headers: Headers) fails { Error } {

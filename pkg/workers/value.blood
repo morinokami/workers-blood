@@ -256,9 +256,6 @@ priv fn timestamp_from_ms(ms: f64) -> std.time.Timestamp { std.time.Timestamp { 
 
 priv fn timestamp_to_ms(t: std.time.Timestamp) -> f64 { (t.ns / 1_000_000).to_f64() }
 
-/// `bytes` as text, with U+FFFD for what isn't UTF-8.
-priv fn text_from(move bytes: Vec<u8>) -> str { std.bytes.Bytes.from_vec(bytes).into_str_lossy() }
-
 /// A copy of `text`, for what outlives the call. When a caller passes a view, such as the path of a request, the
 /// compiler takes `text.clone()` for a part of the request, and so it does with whatever a service makes of `text`.
 /// Then the caller couldn't return it.

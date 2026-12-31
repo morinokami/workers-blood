@@ -327,7 +327,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
         ])?
         defer { step.release() }
         loop {
-            if bytes_in(Js.send(.Call, step, "next", [], [], .Bytes)?) is .Some(result) { return text_from(result) }
+            if text_in(Js.send(.Call, step, "next", [], [], .Bytes)?) is .Some(result) { return result }
             match work() {
                 // This fails when a `to_json` that someone wrote by hand gave something else than JSON.
                 .Ok(result) => Workflows.tell(step, "reply", args().json(result)) catch { e =>
@@ -347,8 +347,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
     }
 
     fn wait_for_event(_run: str, name: str, options: Workflow.EventOptions) -> str fails { Error } {
-        let args: [Js.Value] = [.text(name), .text(options.type), .int(ms_of(options.timeout))]
-        text_from(EVENT.call_bytes("waitForEvent", args)?)
+        EVENT.call_bytes("waitForEvent", [.text(name), .text(options.type), .int(ms_of(options.timeout))])?.into_str_lossy()
     }
 
     fn set_output(_run: str, output: str) fails { Error } { Workflows.tell(EVENT, "setOutput", args().json(output))? }
