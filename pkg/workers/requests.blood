@@ -140,8 +140,8 @@ pub fn Body.json<T: std.Json>(b: Body) -> T needs { Streams } fails { Error } { 
 
 /// The value `bytes` spells in JSON. `what` says in the error where they are from.
 priv fn decode_json<T: std.Json>(what: str, bytes: [u8]) -> T fails { Error } {
-    let text = std.text.from_utf8_slice(bytes) catch { _ => fail bad_json("$what isn't UTF-8") }
-    std.json.decode<T>(text) catch { e => fail bad_json("$what isn't the expected JSON: ${e.format()}") }
+    if !bytes.is_valid_utf8() { fail bad_json("$what isn't UTF-8") }
+    std.json.decode_bytes<T>(bytes) catch { e => fail bad_json("$what isn't the expected JSON: ${e.format()}") }
 }
 
 priv fn bad_json(move message: str) -> Error { Error { name: "BadJson", message } }
