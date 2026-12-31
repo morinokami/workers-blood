@@ -1,15 +1,15 @@
 /// Keeps what other Workers fail with in KV.
 namespace tail_fixture
 
-const FAILURES: workers.Kv.Namespace = workers.kv("FAILURES")
+priv const FAILURES: workers.Kv.Namespace = workers.kv("FAILURES")
 
 @derive(Copy, std.Json)
-struct Answer { status: u16 }
+priv struct Answer { status: u16 }
 
 @derive(Copy, std.Json)
-struct Request { response: Option<Answer> = .None }
+priv struct Request { response: Option<Answer> = .None }
 
-fn keep(traces: [workers.Trace]) needs { workers.Kv } fails { workers.Error } {
+priv fn keep(traces: [workers.Trace]) needs { workers.Kv } fails { workers.Error } {
     for trace in traces {
         let script = trace.script_name ?? "somebody"
         if trace.event_timestamp is .Some(time) { FAILURES.put("began", std.time.format_rfc3339(time))? }

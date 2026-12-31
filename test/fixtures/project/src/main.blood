@@ -2,19 +2,19 @@
 namespace app
 
 @derive(http.Api)
-service Greetings {
+priv service Greetings {
     @http.get(path: "/hello/{name}")
     fn hello(name: str) -> str fails { NoDatabase }
 }
 
 @derive(Show)
-struct NoDatabase {}
+priv struct NoDatabase {}
 
 impl http.Status for NoDatabase {
     fn status(_e: Self) -> u16 { 503 }
 }
 
-layer Greetings.FromSql: Greetings needs { sql.Db } {
+priv layer Greetings.FromSql: Greetings needs { sql.Db } {
     fn hello(name: str) -> str fails { NoDatabase } {
         sql"SELECT 'Hello, ' || $name".scalar<str>() catch { _ => fail NoDatabase {} }
     }

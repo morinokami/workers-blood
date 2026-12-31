@@ -1,7 +1,7 @@
 /// One route for each thing that `test/workerd/routing.test.js` looks at.
 namespace routing_fixture
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let r = workers.router(req)
     r.get("/one/:text") { path => .text(path.get("text")) }
     r.post("/one/:text") { _ => .text("posted") }
@@ -31,7 +31,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
     r.finish()
 }
 
-fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
+priv fn admin(req: workers.Request) -> workers.Response fails { workers.Error } {
     if req.header("authorization") is .None { fail workers.Error { status: 401, message: "who are you?" } }
     let r = workers.router(req)
     r.get("/admin") { _ => .text("overview") }

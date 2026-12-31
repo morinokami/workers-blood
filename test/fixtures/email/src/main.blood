@@ -1,7 +1,7 @@
 /// Sends mail and takes mail, as the path or the address says, for `test/workerd/email.test.js`.
 namespace email_fixture
 
-const KEPT: workers.Kv.Namespace = workers.kv("KEPT")
+priv const KEPT: workers.Kv.Namespace = workers.kv("KEPT")
 
 pub fn main() {
     provide { workers.Live } {
@@ -10,7 +10,7 @@ pub fn main() {
     }
 }
 
-fn answer(req: workers.Request) -> workers.Response needs { workers.Live } {
+priv fn answer(req: workers.Request) -> workers.Response needs { workers.Live } {
     match try send(req) {
         .Ok(id) => .text(id)
         .Err(e) => .text("$e", status: 400)
@@ -18,7 +18,7 @@ fn answer(req: workers.Request) -> workers.Response needs { workers.Live } {
 }
 
 /// Sends a mail that has what the path says, and returns its ID.
-fn send(req: workers.Request) -> str needs { workers.Live } fails { workers.Error } {
+priv fn send(req: workers.Request) -> str needs { workers.Live } fails { workers.Error } {
     let binding = workers.email(req.query("binding") ?? "MAIL")
     match req.path() {
         "/simple" => binding.send(
@@ -40,7 +40,7 @@ fn send(req: workers.Request) -> str needs { workers.Live } fails { workers.Erro
     }
 }
 
-fn full() -> workers.Email.Outgoing {
+priv fn full() -> workers.Email.Outgoing {
     .{
         from: .{ email: "shop@example.com", name: .Some("The \"Bücher\" shop") },
         to: [.new("ada@example.com"), .{ email: "grace@example.com", name: .Some("Grace") }],
@@ -55,7 +55,7 @@ fn full() -> workers.Email.Outgoing {
     }
 }
 
-fn files() -> Vec<workers.Email.Attachment> {
+priv fn files() -> Vec<workers.Email.Attachment> {
     [
         .{ filename: "order.bin", type: "application/octet-stream", content: [0, 255, 10] },
         .{ filename: "logo.svg", type: "image/svg+xml", content: std.bytes.of_str("<svg/>"), content_id: .Some("logo") },
@@ -63,7 +63,7 @@ fn files() -> Vec<workers.Email.Attachment> {
 }
 
 /// Does what the address of the mail says.
-fn decide(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+priv fn decide(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
     match message.to {
         "facts@example.com" => KEPT.put("facts", "${message.from} ${message.to} ${message.size} ${message.headers}")?
         "text@example.com" => {

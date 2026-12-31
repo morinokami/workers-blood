@@ -1,14 +1,14 @@
 /// A Worker that sends messages to itself, for `test/workerd/queues.test.js`.
 namespace queues_fixture
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
 
 @derive(std.Json, Eq, Show)
-struct Order { id: str, total: i64 }
+priv struct Order { id: str, total: i64 }
 
 /// The arguments are the name of the binding, a list of texts, and how many seconds they have to wait.
-fn send(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
+priv fn send(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
     let queue = workers.queue(call.arg<str>(0)?)
     let texts: Vec<str> = call.arg(1)?
     let seconds: Option<i64> = call.arg(2)?
@@ -16,7 +16,7 @@ fn send(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers
 }
 
 /// The argument is the name of the binding.
-fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
+priv fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
     let queue = workers.queue(call.arg<str>(0)?)
     let raw: Vec<u8> = [0x68, 0xff]
     let nothing: Option<str> = .None
@@ -28,7 +28,7 @@ fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues } fail
 
 /// The limits of a queue, in memory and in workerd alike: `blood test` runs this on `workers.Queues.Memory`, and
 /// `test/workerd/queues.test.js` on a real queue. What that takes has to wait for a day, so nobody gets it here.
-fn limits(queue: workers.Queue) needs { workers.Queues } fails { workers.Error } {
+priv fn limits(queue: workers.Queue) needs { workers.Queues } fails { workers.Error } {
     let day = workers.Queue.SendOptions { delay: .Some(std.time.seconds(86_400)) }
     // The largest message of each kind that a queue takes, and one that is larger by as little as possible.
     let bodies: Vec<(workers.Queue.Message.Body, workers.Queue.Message.Body)> = [
@@ -67,7 +67,7 @@ test "queues in memory have the limits of real ones" {
 }
 
 /// Does what the message says.
-fn work(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
+priv fn work(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {
     let todo = message.text()
     for step in todo.split(", ") {
         match step {
@@ -83,7 +83,7 @@ fn work(message: workers.Queue.Message) needs { workers.Live } fails { workers.E
 }
 
 /// The name of the queue says how to go about its messages. Only `jobs` is one from the configuration.
-fn consume(batch: workers.Queue.Batch) needs { workers.Live } fails { workers.Error } {
+priv fn consume(batch: workers.Queue.Batch) needs { workers.Live } fails { workers.Error } {
     std.Log.info("got ${[message.id.clone() for message in batch.messages]}")
     match batch.queue {
         "jobs" => batch.each { message => try {

@@ -1,31 +1,31 @@
 /// A Worker with methods, an entrypoint, and Durable Objects, for `test/workerd/classes.test.js`.
 namespace classes_fixture
 
-const ECHOES: workers.DurableObject.Namespace = workers.durable_objects("ECHOES")
-const ADMIN: workers.Fetcher = workers.service_binding("ADMIN")
-const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const ECHOES: workers.DurableObject.Namespace = workers.durable_objects("ECHOES")
+priv const ADMIN: workers.Fetcher = workers.service_binding("ADMIN")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
 
 @derive(Copy, std.Json, Show, Eq)
-struct Point { x: i64, y: i64 }
+priv struct Point { x: i64, y: i64 }
 
-fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
+priv fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
     if b < 0 { fail workers.Error { message: "$b is negative" } }
     a + b
 }
 
 /// The same failure wherever it happens.
-fn sell(tea: str) -> str fails { workers.Error } { fail workers.Error { status: 409, message: "$tea is sold out" } }
+priv fn sell(tea: str) -> str fails { workers.Error } { fail workers.Error { status: 409, message: "$tea is sold out" } }
 
 @derive(Copy, Show)
-enum ShopError { Closed }
+priv enum ShopError { Closed }
 
 impl workers.Status for ShopError {
     fn status(_e: Self) -> u16 { 503 }
 }
 
-fn open_shop() fails { ShopError } { fail .Closed }
+priv fn open_shop() fails { ShopError } { fail .Closed }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Platform, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Platform, workers.Streams } fails { workers.Error } {
     match req.path() {
         "/sell" => .text(sell("tea")?)
         "/sell/service" => {
@@ -112,17 +112,17 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, worke
 }
 
 /// What an object asks another one of its class.
-fn ask(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
+priv fn ask(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
     let answer: Option<str> = workers.durable_objects("Echo").get_by_name(name).call("whichName")?
     answer ?? "-"
 }
 
-fn traps(call: workers.Call) fails { workers.Error } {
+priv fn traps(call: workers.Call) fails { workers.Error } {
     let items: Vec<u8> = []
     if items[call.method.len()] == 0 { fail workers.Error { message: "not here" } }
 }
 
-fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
+priv fn tick(event: workers.Scheduled) needs { std.Log } fails { workers.Error } {
     if event.cron == "0 0 1 1 *" { fail workers.Error { message: "not on new year's day" } }
     std.Log.info("tick", [.Str("cron", event.cron), .Str("time", std.time.format_rfc3339(event.scheduled_time))])
 }

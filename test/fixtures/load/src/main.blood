@@ -1,13 +1,13 @@
 /// A Worker whose requests take their time, for `test/workerd/load.test.js`.
 namespace load_fixture
 
-const DONE: workers.Kv.Namespace = workers.kv("DONE")
-const LATE: workers.DurableObject.Namespace = workers.durable_objects("LATE")
-const STUCK: workers.DurableObject.Namespace = workers.durable_objects("STUCK")
-const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const DONE: workers.Kv.Namespace = workers.kv("DONE")
+priv const LATE: workers.DurableObject.Namespace = workers.durable_objects("LATE")
+priv const STUCK: workers.DurableObject.Namespace = workers.durable_objects("STUCK")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
 
 /// A number between 0 and `limit` that only depends on the ones before it.
-fn draw(mut seed: u64, limit: u64) -> u64 {
+priv fn draw(mut seed: u64, limit: u64) -> u64 {
     seed = seed * 48_271 % 2_147_483_647
     seed % limit
 }
@@ -15,7 +15,7 @@ fn draw(mut seed: u64, limit: u64) -> u64 {
 /// Keeps something in a large stack frame and on the heap, waits for a while, calls itself, waits again, and
 /// says what it finds there afterwards.
 @inline(never)
-fn climb(depth: u64, mut seed: u64) -> str needs { std.sys.Clock } {
+priv fn climb(depth: u64, mut seed: u64) -> str needs { std.sys.Clock } {
     let mark = draw(mut seed, 256).to_u8()
     let frame: [u8; 2048] = [mark; 2048]
     let text = "$depth:$mark"
@@ -27,7 +27,7 @@ fn climb(depth: u64, mut seed: u64) -> str needs { std.sys.Clock } {
     "$above $text=$sum"
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     if req.path().starts_with("/late/") { return LATE.get_by_name("object").fetch(req)? }
     if req.path().starts_with("/stuck/") { return LATE.get_by_name(req.path()).fetch(req)? }
     if req.path() == "/stuck-start" { return STUCK.get_by_name("object").fetch(req)? }
@@ -35,7 +35,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
 }
 
 /// The same in a Durable Object.
-fn answer_late(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn answer_late(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     if req.path().starts_with("/stuck/") {
         return stick(req.path()["/stuck/".len()..].clone(), req.query("left") is .Some(_))?
     }
@@ -46,7 +46,7 @@ fn answer_late(req: workers.Request) -> workers.Response needs { workers.Live } 
 
 /// Asks or sleeps in a transaction, for longer than Cloudflare allows. Afterwards, this tells whether something is
 /// left.
-fn stick(how: str, is_over: bool) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn stick(how: str, is_over: bool) -> workers.Response needs { workers.Live } fails { workers.Error } {
     if is_over { return .text("${workers.Storage.get<str>("how")?}") }
     workers.Storage.transaction() {
         workers.Storage.put("how", how.clone())?
@@ -56,7 +56,7 @@ fn stick(how: str, is_over: bool) -> workers.Response needs { workers.Live } fai
     workers.Response.text("done")
 }
 
-fn answer(req: workers.Request, path: str) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn answer(req: workers.Request, path: str) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let key = req.query("key") ?? ""
     match path {
         "/climb" => {

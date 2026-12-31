@@ -1,19 +1,19 @@
 /// WebSockets that do what a client tells them, for `test/workerd/websockets.test.js`.
 namespace websockets_fixture
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const SELF: workers.Fetcher = workers.service_binding("SELF")
-const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("ROOMS")
-const STRICT_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("STRICT_ROOMS")
-const QUIET_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("QUIET_ROOMS")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("ROOMS")
+priv const STRICT_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("STRICT_ROOMS")
+priv const QUIET_ROOMS: workers.DurableObject.Namespace = workers.durable_objects("QUIET_ROOMS")
 
 @derive(std.Json)
-struct Member { name: str, asked: i64 = 0 }
+priv struct Member { name: str, asked: i64 = 0 }
 
-fn told(close: workers.WebSocket.Close) -> str { "${close.code} ${close.reason} ${close.was_clean}" }
+priv fn told(close: workers.WebSocket.Close) -> str { "${close.code} ${close.reason} ${close.was_clean}" }
 
 /// Does what a message says: a word, and what goes with it. Bytes come back as they are.
-fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.Live } fails { workers.Error } {
+priv fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { workers.Live } fails { workers.Error } {
     let text = match message {
         .Bytes(bytes) => return socket.send_bytes(bytes)?
         .Text(text) => text
@@ -74,7 +74,7 @@ fn obey(socket: workers.WebSocket, message: workers.WebSocket.Message) needs { w
 
 /// What a socket of a Durable Object says to values that are too large, and to some that just fit. The layer in memory
 /// has to say the same.
-fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fails { workers.Error } {
+priv fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fails { workers.Error } {
     let outcomes: Vec<Result<(), workers.Error>> = [
         try socket.attach("x".repeat(16_379)),
         try socket.attach("x".repeat(16_380)),
@@ -97,13 +97,13 @@ fn limits(socket: workers.WebSocket) -> Vec<str> needs { workers.WebSockets } fa
     [if outcome is .Err(e) { "$e" } else { "fits" } for outcome in outcomes]
 }
 
-fn names_of(sockets: [workers.WebSocket]) -> str needs { workers.Live } fails { workers.Error } {
+priv fn names_of(sockets: [workers.WebSocket]) -> str needs { workers.Live } fails { workers.Error } {
     let names = [socket.attachment<Member>()?.map({ move m => m.name }) ?? "nobody" for socket in sockets]
     "$names"
 }
 
 /// Talks until the client says "return" or is gone, and then notes how the connection ended.
-fn talk(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+priv fn talk(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
     while socket.receive()? is .Some(message) {
         if message == .Text("return") { return }
         obey(socket, message)?
@@ -112,7 +112,7 @@ fn talk(socket: workers.WebSocket, id: str) needs { workers.Live } fails { worke
 }
 
 /// Only sends, until nobody listens any more.
-fn push(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+priv fn push(socket: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
     let sent = 0i64
     while socket.closed()? is .None {
         socket.send("$sent")?
@@ -123,7 +123,7 @@ fn push(socket: workers.WebSocket, id: str) needs { workers.Live } fails { worke
 }
 
 /// Stands between a client and another Worker, until one of them leaves.
-fn relay(client: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
+priv fn relay(client: workers.WebSocket, id: str) needs { workers.Live } fails { workers.Error } {
     let server = SELF.connect_websocket(.get("https://worker/talk?id=$id"))?
     loop {
         let (from, message) = workers.WebSocket.receive_any([client, server])?
@@ -137,7 +137,7 @@ fn relay(client: workers.WebSocket, id: str) needs { workers.Live } fails { work
 }
 
 /// Takes four messages, two of the client and two of another Worker, only after all of them arrived.
-fn collect(client: workers.WebSocket) needs { workers.Live } fails { workers.Error } {
+priv fn collect(client: workers.WebSocket) needs { workers.Live } fails { workers.Error } {
     let server = SELF.connect_websocket(.get("https://worker/talk"))?
     for word in ["one", "three"] {
         server.send("echo $word")?
@@ -154,7 +154,7 @@ fn collect(client: workers.WebSocket) needs { workers.Live } fails { workers.Err
 }
 
 /// Is the client of another WebSocket, and tells how that went.
-fn visit(to: workers.Fetcher, url: str) -> str needs { workers.Live } fails { workers.Error } {
+priv fn visit(to: workers.Fetcher, url: str) -> str needs { workers.Live } fails { workers.Error } {
     let socket = to.connect_websocket(workers.Request.get(url).with_header("x-visitor", "Ada"))?
     socket.send("echo one")?
     socket.send_bytes([1, 2])?
@@ -171,7 +171,7 @@ fn visit(to: workers.Fetcher, url: str) -> str needs { workers.Live } fails { wo
     if socket.closed()? is .Some(close) { "$said ${told(close)}" } else { "$said" }
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let id = req.query("id") ?? "nobody"
     match req.path() {
         "/talk" => workers.websocket(req) { socket => talk(socket, id)? }?
@@ -232,7 +232,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
 }
 
 /// Lets a client into a room, with the tags and the name that the query has.
-fn enter(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn enter(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     // Without hibernation, as in a Worker.
     if req.query("then") == .Some("stay") { return workers.websocket(req) { socket => talk(socket, "stay")? }? }
     let tags = [value.clone() for (key, value) in req.query_pairs() if key == "tag"]
@@ -254,13 +254,13 @@ fn enter(req: workers.Request) -> workers.Response needs { workers.Live } fails 
 }
 
 /// Tells the others who left, and how.
-fn say_goodbye(from: workers.WebSocket, how: str) needs { workers.Live } fails { workers.Error } {
+priv fn say_goodbye(from: workers.WebSocket, how: str) needs { workers.Live } fails { workers.Error } {
     let tags = from.tags()?
     let who = if tags.is_empty() { "" } else { "${names_of([from])?} with $tags: " }
     tell_all("$who$how")?
 }
 
-fn tell_all(news: str) needs { workers.Live } fails { workers.Error } {
+priv fn tell_all(news: str) needs { workers.Live } fails { workers.Error } {
     let sockets = workers.websockets()?
     for socket in sockets { socket.send("$news, and ${sockets.len()} stay")? }
 }

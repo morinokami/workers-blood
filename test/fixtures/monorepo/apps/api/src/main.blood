@@ -1,9 +1,9 @@
 /// A Worker in a repository of two, which calls the other one.
 namespace api
 
-const WEB: workers.Fetcher = workers.service_binding("WEB")
+priv const WEB: workers.Fetcher = workers.service_binding("WEB")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
     let note: str = WEB.call("find", [.text(req.path())])?
     workers.Response.text(note)
 }

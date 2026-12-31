@@ -2,11 +2,11 @@
 /// `test/workerd/kv.test.js` runs them on `workers.Kv.Live`.
 namespace kv_fixture.contract
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const OTHER: workers.Kv.Namespace = workers.kv("OTHER")
 
 @derive(std.Json, Eq, Show)
-struct Note { id: u64, title: str, size: f64 = 1.5 }
+priv struct Note { id: u64, title: str, size: f64 = 1.5 }
 
 pub fn stores() needs { workers.Kv, workers.Streams } fails { workers.Error } {
     assert NOTES.get("a")? == .None

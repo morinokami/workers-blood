@@ -10,9 +10,9 @@ Write [Cloudflare Workers](https://workers.cloudflare.com) in [Blood](https://bl
 /// A link shortener that keeps its links in Workers KV.
 namespace app
 
-const LINKS: workers.Kv.Namespace = workers.kv("LINKS")
+priv const LINKS: workers.Kv.Namespace = workers.kv("LINKS")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv } fails { workers.Error } {
     match LINKS.get(req.path())? {
         .Some(url) => .redirect(url)
         .None => fail workers.Error { status: 404, message: "there is no such link" }

@@ -1,10 +1,10 @@
 /// The Worker that `test/workerd/r2.test.js` talks to.
 namespace r2_fixture
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let path = req.path()
     if path.starts_with("/files/") {
         let key = path[7..]
@@ -55,7 +55,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
 }
 
 /// Takes a large file in parts, each in a request of its own.
-fn upload(req: workers.Request, key: str) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn upload(req: workers.Request, key: str) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
     let .Some(upload_id) = req.query("uploadId") else {
         return .text(FILES.create_multipart_upload(key, content_type: .Some("video/mp4"))?.upload_id)
     }

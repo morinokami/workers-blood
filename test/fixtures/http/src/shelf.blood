@@ -1,13 +1,13 @@
 namespace http_fixture
 
 @derive(std.Json, Eq, Show)
-struct Book { id: u64, title: str }
+pub struct Book { id: u64, title: str }
 
 @derive(std.Json)
-struct Book.Draft { title: str }
+pub struct Book.Draft { title: str }
 
 @derive(http.Api)
-service Shelf {
+pub service Shelf {
     @http.get(path: "/books")
     fn list() -> Vec<Book>
 
@@ -19,7 +19,7 @@ service Shelf {
     fn add(book: Book.Draft) -> Book
 }
 
-layer Books: Shelf {
+priv layer Books: Shelf {
     fn list() -> Vec<Book> { [Book { id: 1, title: "Dracula" }] }
     fn get(id: u64) -> Book fails { NotFound } {
         if id == 1 { Book { id: 1, title: "Dracula" } } else { fail NotFound {} }

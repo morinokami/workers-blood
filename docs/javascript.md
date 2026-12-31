@@ -5,13 +5,13 @@ name, and waits when the result is a promise.
 
 ```blood
 @derive(std.Json)
-struct Prompt { prompt: str, max_tokens: i64 = 100 }
+priv struct Prompt { prompt: str, max_tokens: i64 = 100 }
 
 @derive(std.Json)
-struct Reply { response: str }
+priv struct Reply { response: str }
 
 /// Asks a model on Workers AI.
-fn ask(question: str) -> str needs { workers.Js } fails { workers.Error } {
+priv fn ask(question: str) -> str needs { workers.Js } fails { workers.Error } {
     let ai = workers.Js.env("AI")?
     let prompt = Prompt { prompt: question.clone() }
     let reply: Reply = ai.call_json("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), .json(prompt)])?
@@ -53,7 +53,7 @@ A name can be a path, such as `crypto.subtle.digest`. Arguments are values: `.te
 
 ```blood
 /// Asks several questions at once.
-fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { workers.Error } {
+priv fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { workers.Error } {
     let ai = workers.Js.env("AI")?
     let replies = [
         ai.start("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), .json(Prompt { prompt: question.clone() })])?
@@ -69,10 +69,10 @@ A [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/r
 
 ```blood
 @derive(Copy, std.Json)
-struct Verdict { success: bool }
+priv struct Verdict { success: bool }
 
 /// Whether `who` may go on, according to the rate limit that the configuration sets.
-fn may_go_on(who: str) -> bool needs { workers.Js } fails { workers.Error } {
+priv fn may_go_on(who: str) -> bool needs { workers.Js } fails { workers.Error } {
     let limiter = workers.Js.env("LIMITER")?
     let verdict: Verdict = limiter.call_json("limit", [.Object([("key", .text(who))])])?
     verdict.success
@@ -83,7 +83,7 @@ fn may_go_on(who: str) -> bool needs { workers.Js } fails { workers.Error } {
 
 ```blood
 /// Records a visit in Analytics Engine.
-fn record(path: str, ms: f64) needs { workers.Js } fails { workers.Error } {
+priv fn record(path: str, ms: f64) needs { workers.Js } fails { workers.Error } {
     let point: workers.Js.Value = .Object([
         ("indexes", .List([.text(path)]))
         ("doubles", .List([.number(ms)]))
@@ -98,7 +98,7 @@ A stream can cross too. `workers.Stream.from_js` makes a body of a `ReadableStre
 
 ```blood
 /// Answers with what the model says, word by word.
-fn tell(question: str) -> workers.Response needs { workers.Js } fails { workers.Error } {
+priv fn tell(question: str) -> workers.Response needs { workers.Js } fails { workers.Error } {
     let ai = workers.Js.env("AI")?
     let prompt: workers.Js.Value = .Object([("prompt", .text(question)), ("stream", .bool(true))])
     let words = ai.call_ref("run", [.text("@cf/meta/llama-3.3-70b-instruct-fp8-fast"), prompt])?
@@ -110,7 +110,7 @@ fn tell(question: str) -> workers.Response needs { workers.Js } fails { workers.
 
 ```blood
 /// Compresses a stream while it passes through.
-fn zipped(stream: workers.Stream) -> workers.Stream needs { workers.Js } fails { workers.Error } {
+priv fn zipped(stream: workers.Stream) -> workers.Stream needs { workers.Js } fails { workers.Error } {
     let gzip = workers.Js.construct("CompressionStream", [.text("gzip")])?
     let readable = stream.into_js()?.call_ref("pipeThrough", [.Ref(gzip)])?
     workers.Stream.from_js(readable)
@@ -124,7 +124,7 @@ takes time to get and is the same for everybody:
 
 ```blood
 /// The settings, which are read from KV once and then stay in JavaScript for the events to come.
-fn settings() -> Settings needs { workers.Js, workers.Kv } fails { workers.Error } {
+priv fn settings() -> Settings needs { workers.Js, workers.Kv } fails { workers.Error } {
     let isolate = workers.Js.global("globalThis")?
     if isolate.get_json<Option<Settings>>("settings")? is .Some(settings) { return settings }
     let settings = CONFIG.get_json<Settings>("settings")? ?? .{}

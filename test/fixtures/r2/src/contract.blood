@@ -10,16 +10,16 @@
 /// `pkg/workers/r2_tests.blood` has what `R2.Memory` does like the network, and not like workerd.
 namespace r2_fixture.contract
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
-const OTHER: workers.R2.Bucket = workers.r2("OTHER")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const OTHER: workers.R2.Bucket = workers.r2("OTHER")
 
-fn there(move object: Option<workers.R2.Object>) -> workers.R2.Object fails { workers.Error } {
+priv fn there(move object: Option<workers.R2.Object>) -> workers.R2.Object fails { workers.Error } {
     object ?? fail workers.Error { message: "there is no object" }
 }
 
-fn error(message: str) -> workers.Error { workers.Error { message: message.clone() } }
+priv fn error(message: str) -> workers.Error { workers.Error { message: message.clone() } }
 
-fn later(t: std.time.Timestamp, seconds: i64) -> std.time.Timestamp {
+priv fn later(t: std.time.Timestamp, seconds: i64) -> std.time.Timestamp {
     std.time.Timestamp { ns: t.ns + seconds * 1_000_000_000 }
 }
 
@@ -190,7 +190,7 @@ pub fn conditions() needs { workers.R2, workers.Streams } fails { workers.Error 
     assert (try FILES.put_if("a", .Empty, quoted)) == .Err(e)
 }
 
-fn keys(page: workers.R2.Page) -> Vec<str> { [object.key.clone() for object in page.objects] }
+priv fn keys(page: workers.R2.Page) -> Vec<str> { [object.key.clone() for object in page.objects] }
 
 pub fn lists() needs { workers.R2 } fails { workers.Error } {
     for key in ["b/2", "a", "é", "c/x/1", "b", "b/1", "c/x/2"] {
@@ -283,7 +283,7 @@ pub fn uploads() needs { workers.R2, workers.Streams } fails { workers.Error } {
     assert FILES.head("bad")? == .None
 }
 
-fn http_date(t: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(t), "%a, %d %b %Y %H:%M:%S GMT") }
+priv fn http_date(t: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(t), "%a, %d %b %Y %H:%M:%S GMT") }
 
 pub fn responds() needs { workers.R2, workers.Streams } fails { workers.Error } {
     let object = FILES.put("a.txt", .Text("0123456789"))?

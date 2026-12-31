@@ -1,12 +1,12 @@
 /// The Worker that `test/workerd/kv.test.js` talks to.
 namespace kv_fixture
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 
 @derive(Copy, std.Json, Eq, Show)
-struct Author { id: u64 }
+priv struct Author { id: u64 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match req.path() {
         "/stores" => contract.stores()?
         "/lists" => contract.lists()?

@@ -2,7 +2,7 @@
 namespace sql_fixture
 
 /// What holds for `sql.sqlite.Memory`, too.
-fn transactions() needs { sql.Db } fails { sql.Error } {
+priv fn transactions() needs { sql.Db } fails { sql.Error } {
     transfer("ada", "bob", 3)?
     assert money()? == "ada7 bob3"
     // The first of its two changes doesn't stay.
@@ -77,7 +77,7 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
 }
 
 /// What D1 does instead.
-fn no_transactions() needs { sql.Db } {
+priv fn no_transactions() needs { sql.Db } {
     assert (try sql.tx() { mut _tx => }) == .Err(.Usage)
     assert (try sql.migrate([.{ version: 1, name: "accounts", up: "CREATE TABLE accounts (a)" }])) == .Err(.Usage)
     assert (try sql.Db.run(.In(1), .Exec, "SELECT 1", [], 0)) == .Err(.Transaction)
@@ -87,7 +87,7 @@ fn no_transactions() needs { sql.Db } {
 }
 
 /// Transactions in a Durable Object, where they go further than those of `sql.sqlite.Memory`.
-fn in_objects() needs { sql.Db } fails { sql.Error } {
+priv fn in_objects() needs { sql.Db } fails { sql.Error } {
     // When a batch fails, the rest of the transaction still counts.
     sql.tx() { mut tx =>
         let _ = tx.exec(sql"UPDATE accounts SET money = money + 1")?

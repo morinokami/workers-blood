@@ -1,10 +1,10 @@
 /// SQL on D1 and in a Durable Object, for `test/workerd/sql.test.js`.
 namespace sql_fixture
 
-const BANKS: workers.DurableObject.Namespace = workers.durable_objects("BANKS")
-const WITHOUT_SQL: workers.DurableObject.Namespace = workers.durable_objects("WITHOUT_SQL")
+priv const BANKS: workers.DurableObject.Namespace = workers.durable_objects("BANKS")
+priv const WITHOUT_SQL: workers.DurableObject.Namespace = workers.durable_objects("WITHOUT_SQL")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let name = req.query("name") ?? ""
     match req.path() {
         "/d1" => provide { workers.sql.D1(req.query("binding") ?? "DB") } { in_database(req)? }
@@ -14,7 +14,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
     }
 }
 
-fn in_database(req: workers.Request) -> workers.Response needs { sql.Db, workers.Live } fails { workers.Error } {
+priv fn in_database(req: workers.Request) -> workers.Response needs { sql.Db, workers.Live } fails { workers.Error } {
     let text = try {
         match req.query("do") ?? "" {
             "money" => money()?
@@ -27,7 +27,7 @@ fn in_database(req: workers.Request) -> workers.Response needs { sql.Db, workers
     workers.Response.text(text)
 }
 
-fn failed(e: sql.Error) -> workers.Error { workers.Error { message: "the database failed: $e" } }
+priv fn failed(e: sql.Error) -> workers.Error { workers.Error { message: "the database failed: $e" } }
 
 pub fn main() {
     provide { workers.Live } {

@@ -1,10 +1,10 @@
 namespace http_fixture
 
 /// What `/pull/{case}` can send. The number of a flight is an index in here.
-fn streams() -> Vec<str> { ["pieces", "wait", "abort", "trap", "forever"] }
+priv fn streams() -> Vec<str> { ["pieces", "wait", "abort", "trap", "forever"] }
 
 /// Does what the path of a request says, and logs how that ended.
-layer Probe: http.Exchange needs { workers.Live } {
+priv layer Probe: http.Exchange needs { workers.Live } {
     let pulls: Mutex<u64> = Mutex.new(0)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -71,14 +71,14 @@ layer Probe: http.Exchange needs { workers.Live } {
 }
 
 /// Says what arrived.
-fn echo(req: http.Request) -> http.Response {
+priv fn echo(req: http.Request) -> http.Response {
     let body = req.body_bytes()
     let text = if body.len() < 100 { std.text.from_utf8_lossy(body) } else { "${body.len()} bytes" }
     let seen = [req.header(name) ?? "-" for name in ["host", "content-type", "cookie"]]
     http.Response.ok("${http.method_name(req.method())} ${std.text.from_utf8_lossy(req.query())} $seen $text")
 }
 
-fn reply(case: str) -> http.Response needs { std.sys.Clock } {
+priv fn reply(case: str) -> http.Response needs { std.sys.Clock } {
     match case {
         "cookies" => http.Response.ok("two")
             .with_added_header("Set-Cookie", "a=1; Path=/, x")

@@ -1,18 +1,18 @@
 /// A Worker that rewrites pages, for `test/workerd/html.test.js`.
 namespace html_fixture
 
-const PAGES: workers.Fetcher = workers.service_binding("PAGES")
-const OBJECTS: workers.DurableObject.Namespace = workers.durable_objects("OBJECTS")
-const SEEN: workers.Kv.Namespace = workers.kv("SEEN")
-const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const PAGES: workers.Fetcher = workers.service_binding("PAGES")
+priv const OBJECTS: workers.DurableObject.Namespace = workers.durable_objects("OBJECTS")
+priv const SEEN: workers.Kv.Namespace = workers.kv("SEEN")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
 
-const EDITS: [str; 13] = [
+priv const EDITS: [str; 13] = [
     "before", "after", "prepend", "append", "set-text", "set-html", "replace-text", "replace-html", "remove", "unwrap",
     "rename", "a", "hr",
 ]
 
 /// Does what the name of the element says.
-fn edit(mut element: workers.Element) {
+priv fn edit(mut element: workers.Element) {
     match element.selector {
         "before" => {
             element.before(.Text("<&>"))
@@ -45,7 +45,7 @@ fn edit(mut element: workers.Element) {
 }
 
 /// Says in front of the element what there is to see of it.
-fn show(mut element: workers.Element) {
+priv fn show(mut element: workers.Element) {
     let href = element.attribute("HREF") ?? "none"
     let seen = element.attribute("seen") ?? "none"
     element.before(.Html("[${element.selector}: ${element.tag_name}, href $href, seen by $seen]"))
@@ -55,7 +55,7 @@ fn show(mut element: workers.Element) {
 /// Numbers the paragraphs of a page of the other Worker, or of a file. At number `at`, it does what the query says in
 /// `do`. With a `key`, it notes how far it got, but not before the test asks for that. With `sent`, there is an answer
 /// already.
-fn number(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn number(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let count: u64 = 0
     let page = if req.path().starts_with("/files/") { FILES.respond(req, req.path()[7..])? } else { PAGES.fetch(req)? }
     if req.query("half") is .Some(_) { page.body = page.body.tee()?.0 }
@@ -80,7 +80,7 @@ fn number(req: workers.Request) -> workers.Response needs { workers.Live } fails
     rewritten?.with_header("x-late", "1")
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let r = workers.router(req)
     r.post("/edit") { _ => workers.rewrite_html(.html(req.text()?), EDITS) { element => edit(mut element) }? }?
     r.post("/show") { _ => workers.rewrite_html(.html(req.text()?), ["a", "[href]"]) { a => show(mut a) }? }?

@@ -1,10 +1,10 @@
 /// A Worker that adds spans to Cloudflare's traces, for `test/workerd/spans.test.js`.
 namespace spans_fixture
 
-const STOCK: workers.Kv.Namespace = workers.kv("STOCK")
+priv const STOCK: workers.Kv.Namespace = workers.kv("STOCK")
 
 /// Has spans inside each other, and calls KV in each of them and after them.
-fn order(tea: str) -> str needs { workers.Kv, std.Log } fails { workers.Error } {
+priv fn order(tea: str) -> str needs { workers.Kv, std.Log } fails { workers.Error } {
     let left = std.Log.with_span("order", [.Str("tea", tea), .Int("cups", 2), .Float("price", 2.5), .Bool("hot", true)]) {
         STOCK.put(tea, "5")?
         let left = std.Log.with_span("count") {
@@ -19,7 +19,7 @@ fn order(tea: str) -> str needs { workers.Kv, std.Log } fails { workers.Error } 
 }
 
 /// Has spans that overlap. The last one names another as its parent, and so does an event in the log.
-fn overlap() needs { workers.Kv, std.Log } fails { workers.Error } {
+priv fn overlap() needs { workers.Kv, std.Log } fails { workers.Error } {
     let first = std.Log.span("first")
     let second = std.Log.span("second")
     let third = std.Log.span_at(.Debug, "shop", first.context(), "third")
@@ -31,11 +31,11 @@ fn overlap() needs { workers.Kv, std.Log } fails { workers.Error } {
     let _ = tea?
 }
 
-fn sell() fails { workers.Error } { fail workers.Error { status: 409, message: "sold out" } }
+priv fn sell() fails { workers.Error } { fail workers.Error { status: 409, message: "sold out" } }
 
-fn trap(teas: [str]) -> str { teas[teas.len()].clone() }
+priv fn trap(teas: [str]) -> str { teas[teas.len()].clone() }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match req.path() {
         "/order" => .text(order("green")?)
         "/overlap" => {

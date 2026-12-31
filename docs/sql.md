@@ -94,7 +94,7 @@ workers.define_durable_object("Bank") { bank =>
 ```
 
 ```blood
-fn migrate() needs { sql.Db } fails { sql.Error } {
+priv fn migrate() needs { sql.Db } fails { sql.Error } {
     let _ = sql.migrate([
         .{
             version: 1
@@ -111,7 +111,7 @@ fn migrate() needs { sql.Db } fails { sql.Error } {
 Batches work as they do in D1. An object has transactions as well, in which the program can look at one result before it goes on to the next statement:
 
 ```blood
-fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
+priv fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
     sql.tx() { mut tx =>
         if tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")? == 0 { fail .NotFound }
         if tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")? == 0 { fail .NotFound }
@@ -154,7 +154,7 @@ It can't tell 21.0 from 21. So a field for fractions is a `workers.sql.Real`, wh
 
 ```blood
 @derive(sql.Row, Eq, Show)
-struct Reading { day: str, celsius: workers.sql.Real }
+priv struct Reading { day: str, celsius: workers.sql.Real }
 ```
 
 It also rounds integers from 2^53 on. They fail with `Decode` rather than arrive as another number. `CAST(id AS TEXT)` in the query gives you such an integer as text. Integers

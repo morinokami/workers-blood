@@ -2,8 +2,8 @@
 namespace http_fixture
 
 /// This Worker itself, so that its clients need no network.
-const SELF: workers.Fetcher = workers.service_binding("SELF")
-const SHELVES: workers.DurableObject.Namespace = workers.durable_objects("SHELVES")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const SHELVES: workers.DurableObject.Namespace = workers.durable_objects("SHELVES")
 
 pub fn main() {
     provide { workers.Live } {
@@ -18,7 +18,7 @@ pub fn main() {
 }
 
 /// Where the exchange pipes from.
-layer ToSelf: workers.Fetch needs { workers.Fetch } {
+priv layer ToSelf: workers.Fetch needs { workers.Fetch } {
     fn fetch(_to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
         SELF.fetch(request, options)?
     }

@@ -1,22 +1,22 @@
 /// Speaks to the server of `test/workerd/sockets.test.js`, over the sockets of the standard library.
 namespace sockets_fixture
 
-const LINES: workers.DurableObject.Namespace = workers.durable_objects("LINES")
+priv const LINES: workers.DurableObject.Namespace = workers.durable_objects("LINES")
 
-fn dial(port: u16, host: str = "localhost") -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+priv fn dial(port: u16, host: str = "localhost") -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let addresses = std.sys.Dns.resolve(host) catch { e => fail std.sys.io(.NotFound, "$e") }
     let address = std.sys.SocketAddr.parse_ip(addresses[0], port) catch { e => fail std.sys.io(.Invalid, "$e") }
     std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
 }
 
 /// What is left, in pieces of at most 5 bytes.
-fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
     let all = std.bytes.Bytes.new()
     while std.sys.Net.recv_upto(fd, mut all, 5)? > 0 {}
     std.text.from_utf8_lossy(all)
 }
 
-fn echo(port: u16, host: str = "localhost") -> str needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+priv fn echo(port: u16, host: str = "localhost") -> str needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let fd = dial(port, host)?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, "Hello, ")?
@@ -26,7 +26,7 @@ fn echo(port: u16, host: str = "localhost") -> str needs { std.sys.Net, std.sys.
 }
 
 /// Reads without waiting, and waits with a queue.
-fn poll(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails { std.sys.IoError } {
+priv fn poll(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails { std.sys.IoError } {
     let fd = dial(port)?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
@@ -53,7 +53,7 @@ fn poll(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll } fails
 }
 
 /// Asks again and again for what comes, without a queue.
-fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+priv fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
     let fd = dial(port)?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
@@ -73,7 +73,7 @@ fn insist(port: u16) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fa
 }
 
 /// Never closes its connection.
-fn hold(port: u16, then: str) -> str needs { workers.Live } fails { std.sys.IoError } {
+priv fn hold(port: u16, then: str) -> str needs { workers.Live } fails { std.sys.IoError } {
     let fd = workers.connect("localhost", port, tls: .Off)?
     defer { let _ = std.os.into_raw(move fd) }
     std.sys.Net.send(fd, "hello")?
@@ -86,7 +86,7 @@ fn hold(port: u16, then: str) -> str needs { workers.Live } fails { std.sys.IoEr
     "forgot it"
 }
 
-fn encrypted(port: u16) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+priv fn encrypted(port: u16) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
     let fd = workers.connect("localhost", port, timeout: .Some(std.time.millis(500)))?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, "secret")?
@@ -95,7 +95,7 @@ fn encrypted(port: u16) -> str needs { workers.Sockets, std.sys.Net } fails { st
 }
 
 /// A protocol that begins without encryption.
-fn upgrade(port: u16, early: bool = false) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
+priv fn upgrade(port: u16, early: bool = false) -> str needs { workers.Sockets, std.sys.Net } fails { std.sys.IoError } {
     let fd = workers.connect("localhost", port, tls: .StartTls)?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, "STARTTLS")?
@@ -112,7 +112,7 @@ fn upgrade(port: u16, early: bool = false) -> str needs { workers.Sockets, std.s
     std.text.from_utf8_lossy(answer)
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } {
     let port = std.num.parse_u16(req.query("port") ?? "") ?? 0
     let answer = try {
         match req.path() {
@@ -129,7 +129,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } {
 }
 
 /// Has an object do what comes after `/object`.
-fn route(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn route(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     if !req.path().starts_with("/object/") { return handle(req) }
     let url = req.url.replace("/object/", "/")
     LINES.get_by_name("one").fetch(workers.Request { url, ..req.clone() })?

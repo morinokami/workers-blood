@@ -1,24 +1,24 @@
 /// A Worker with a workflow that does what its parameters say, for `test/workerd/workflows.test.js`.
 namespace workflows_fixture
 
-const CASES: workers.Workflow = workers.workflow("CASES")
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const SELF: workers.Fetcher = workers.service_binding("SELF")
+priv const CASES: workers.Workflow = workers.workflow("CASES")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const SELF: workers.Fetcher = workers.service_binding("SELF")
 
 @derive(std.Json, Eq, Show)
-struct Params { case: str, nap: i64 = 0, order: i64 = 0 }
+priv struct Params { case: str, nap: i64 = 0, order: i64 = 0 }
 
 @derive(std.Json, Eq, Show)
-struct Order { id: i64, items: Vec<str> }
+priv struct Order { id: i64, items: Vec<str> }
 
 /// More than a double can hold.
-const ORDER_ID: i64 = 9_007_199_254_740_993
+priv const ORDER_ID: i64 = 9_007_199_254_740_993
 
-const SOON: std.time.Duration = std.time.millis(10)
+priv const SOON: std.time.Duration = std.time.millis(10)
 
 /// Writes nothing where there should be JSON.
 @derive(Copy)
-struct Broken {}
+priv struct Broken {}
 
 impl std.Json for Broken {
     fn to_json(_x: Broken, mut _out: [u8], mut _at: u64) {}
@@ -28,41 +28,41 @@ impl std.Json for Broken {
 }
 
 /// Leaves a line for the test, which finds them all under the ID of the instance.
-fn note(run: workers.Workflow.Run, text: str) needs { workers.Kv } fails { workers.Error } {
+priv fn note(run: workers.Workflow.Run, text: str) needs { workers.Kv } fails { workers.Error } {
     NOTES.put(run.id, "${NOTES.get(run.id)? ?? ""}$text\n")?
 }
 
 /// Notes all that a program can tell about a failure.
-fn note_failure<T>(run: workers.Workflow.Run, outcome: Result<T, workers.Error>) needs { workers.Kv } fails { workers.Error } {
+priv fn note_failure<T>(run: workers.Workflow.Run, outcome: Result<T, workers.Error>) needs { workers.Kv } fails { workers.Error } {
     let .Err(e) = outcome else { fail workers.Error { message: "there is no failure" } }
     note(run, "${e.name} | ${e.message} | ${e.status} | ${e.retryable}")?
 }
 
 /// Notes another attempt, and returns how many there were.
-fn attempt(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
+priv fn attempt(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
     note(run, "attempt")?
     (NOTES.get(run.id)? ?? "").count("attempt\n")
 }
 
 /// Works at the third attempt.
-fn flaky(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
+priv fn flaky(run: workers.Workflow.Run) -> u64 needs { workers.Kv } fails { workers.Error } {
     let n = attempt(run)?
     if n < 3 { fail workers.Error { name: "Flaky", message: "attempt $n failed" } }
     n
 }
 
-fn give_up(run: workers.Workflow.Run) needs { workers.Kv } fails { workers.Error } {
+priv fn give_up(run: workers.Workflow.Run) needs { workers.Kv } fails { workers.Error } {
     let _ = attempt(run)?
     fail workers.Error.non_retryable("the card was declined")
 }
 
-fn trap(n: u64) -> u8 {
+priv fn trap(n: u64) -> u8 {
     let none: Vec<u8> = []
     none[n]
 }
 
 /// Takes longer than its step may, at the first attempt.
-fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, workers.Fetch, std.sys.Clock } fails { workers.Error } {
+priv fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, workers.Fetch, std.sys.Clock } fails { workers.Error } {
     let n = attempt(run)?
     if n > 1 { return n }
     match how {
@@ -86,7 +86,7 @@ fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, workers.
     n
 }
 
-fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let params: Params = run.params()?
     let nap = std.time.millis(params.nap)
     match params.case {
@@ -220,15 +220,15 @@ fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
     }
 }
 
-fn fails(message: str) fails { workers.Error } { fail workers.Error { message: message.clone() } }
+priv fn fails(message: str) fails { workers.Error } { fail workers.Error { message: message.clone() } }
 
-fn status_of(instance: workers.Workflow.Instance) -> str needs { workers.Workflows } fails { workers.Error } {
+priv fn status_of(instance: workers.Workflow.Instance) -> str needs { workers.Workflows } fails { workers.Error } {
     let status = instance.status()?
     let error = if status.error is .Some(e) { "$e" } else { "nothing" }
     "${status.state} ${status.output ?? error}"
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let instance = CASES.get(req.query("id") ?? "")
     match req.path() {
         "/create" => {

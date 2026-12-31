@@ -2,16 +2,16 @@
 namespace fetch_fixture
 
 @derive(std.Json, Show, Eq)
-struct Note { title: str, tags: Vec<str> = [] }
+priv struct Note { title: str, tags: Vec<str> = [] }
 
 @derive(Copy, std.Json, Show, Eq)
-struct Numbers { small: i64, exact: i64, large: i64, least: i64, float: f64 }
+priv struct Numbers { small: i64, exact: i64, large: i64, least: i64, float: f64 }
 
 @derive(std.Json)
-struct Place { country: Option<str> = .None, city: Option<str> = .None }
+priv struct Place { country: Option<str> = .None, city: Option<str> = .None }
 
 @derive(Copy, Show)
-enum ShopError { SoldOut, Db }
+priv enum ShopError { SoldOut, Db }
 
 impl workers.Status for ShopError {
     fn status(e: Self) -> u16 {
@@ -22,11 +22,11 @@ impl workers.Status for ShopError {
     }
 }
 
-const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
-const UPSTREAM: workers.Fetcher = workers.service_binding("UPSTREAM")
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const UPSTREAM: workers.Fetcher = workers.service_binding("UPSTREAM")
 
 /// Sends the request on to `to`, or another one, in the way that the query says.
-fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let url = "https://upstream${req.query("to") ?? "/"}"
     let on = workers.Request { url: url.clone(), ..req.clone() }.with_header("x-by", "Blood")
     let limit = std.time.seconds(1)
@@ -59,7 +59,7 @@ fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fail
 }
 
 /// Has requests to the internet go to the other Worker. Unlike a real server, it knows how many bodies are open.
-fn replace_internet() needs { workers.Js } fails { workers.Error } {
+priv fn replace_internet() needs { workers.Js } fails { workers.Error } {
     let upstream = workers.Js.env("UPSTREAM")?
     let fetch = upstream.get_ref("fetch")?.call_ref("bind", [.Ref(upstream)])?
     workers.Js.global("globalThis")?.set("fetch", .Ref(fetch))?
@@ -67,7 +67,7 @@ fn replace_internet() needs { workers.Js } fails { workers.Error } {
 
 /// Keeps all responses while it asks for more, which only come when there is room for them. Then it uses the bodies, each
 /// in one of the ways that there are, and answers with half of the last one.
-fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let limit = std.time.seconds(5)
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..20]
@@ -109,7 +109,7 @@ fn hold_many() -> workers.Response needs { workers.Live } fails { workers.Error 
 }
 
 /// Reads a body whose time is over, after another response has needed its place.
-fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let limit = std.time.seconds(1)
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..9]
@@ -120,7 +120,7 @@ fn read_expired() -> workers.Response needs { workers.Live } fails { workers.Err
 }
 
 /// Gets as many responses as there is room for, and leaves them behind in all kinds of states.
-fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
     let requests = [workers.Request.get("https://upstream/crowded/$i") for i in 0..8]
     let answers = workers.fetch_all(requests, timeout: .Some(std.time.seconds(5)))
@@ -133,7 +133,7 @@ fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error
     workers.Response.text("${bodies.len()} bodies")
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match (req.method, req.path()) {
         (.Get, "/") => .text("Hello from Blood!\n")
         (.Post, "/echo") => .text(req.text()?)
@@ -298,12 +298,12 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
 
 /// Calls itself until there is no room left.
 @inline(never)
-fn sink(n: u64) -> u64 {
+priv fn sink(n: u64) -> u64 {
     let frame: [u8; 4096] = [1; 4096]
     frame[n % 4096].to_u64() + sink(n + 1)
 }
 
-fn shop(req: workers.Request) -> workers.Response fails { ShopError } {
+priv fn shop(req: workers.Request) -> workers.Response fails { ShopError } {
     if req.query("state") == .Some("sold-out") { fail .SoldOut } else { fail .Db }
 }
 

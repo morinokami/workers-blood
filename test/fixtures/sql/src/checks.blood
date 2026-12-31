@@ -2,7 +2,7 @@
 namespace sql_fixture
 
 @derive(sql.Row, Eq, Show)
-struct Sample {
+priv struct Sample {
     id: i64
     i: i64
     r: workers.sql.Real
@@ -14,20 +14,20 @@ struct Sample {
 }
 
 @derive(sql.Row, Eq, Show)
-struct Item { id: i64, name: str }
+priv struct Item { id: i64, name: str }
 
 @derive(sql.Row, Eq, Show)
-struct Photo { id: i64, bytes: Vec<u8> }
+priv struct Photo { id: i64, bytes: Vec<u8> }
 
 @derive(sql.Row, Eq, Show)
-struct Reading { day: str, celsius: workers.sql.Real }
+priv struct Reading { day: str, celsius: workers.sql.Real }
 
-fn real(value: f64) -> workers.sql.Real { .{ value } }
+priv fn real(value: f64) -> workers.sql.Real { .{ value } }
 
 @derive(sql.Row)
-struct Plan { detail: str }
+priv struct Plan { detail: str }
 
-fn check(name: str) needs { sql.Db } fails { sql.Error } {
+priv fn check(name: str) needs { sql.Db } fails { sql.Error } {
     match name {
         "values" => values()?
         "integers" => integers()?
@@ -47,7 +47,7 @@ fn check(name: str) needs { sql.Db } fails { sql.Error } {
     }
 }
 
-fn values() needs { sql.Db } fails { sql.Error } {
+priv fn values() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("""
         CREATE TABLE samples
         (id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, b BLOB, yes INTEGER, maybe INTEGER, half REAL)
@@ -75,7 +75,7 @@ fn values() needs { sql.Db } fails { sql.Error } {
 }
 
 /// JavaScript would make other numbers of these, or numbers with a point.
-fn integers() needs { sql.Db } fails { sql.Error } {
+priv fn integers() needs { sql.Db } fails { sql.Error } {
     let five: i64 = 5
     let made = sql"SELECT typeof($five) || $five || json_array($five) || ($five / 2) || typeof(${true})".scalar<str>()?
     assert made == "integer5[5]2integer"
@@ -92,7 +92,7 @@ fn integers() needs { sql.Db } fails { sql.Error } {
     assert sql.scalar<str>("SELECT ?2 || '?' || ?1 || ?2 /* ? */ -- ?", [sql.int(1), sql.int(2)])? == "2?12"
 }
 
-fn rows() needs { sql.Db } fails { sql.Error } {
+priv fn rows() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
     let none: Vec<Item> = []
     assert sql"SELECT * FROM items".query_as<Item>()? == none
@@ -110,7 +110,7 @@ fn rows() needs { sql.Db } fails { sql.Error } {
     assert (try sql"SELECT 1 AS id, 2 AS id, 'x' AS name".query_as<Item>()) == .Err(.Decode)
 }
 
-fn changes() needs { sql.Db } fails { sql.Error } {
+priv fn changes() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE stock (name TEXT UNIQUE, amount INTEGER)")?
     assert sql"INSERT INTO stock VALUES (${"tea"}, 1), (${"milk"}, 2)".exec()? == 2
     assert sql"UPDATE stock SET amount = amount".exec()? == 2
@@ -122,7 +122,7 @@ fn changes() needs { sql.Db } fails { sql.Error } {
     assert sql"DELETE FROM stock".exec()? == 1
 }
 
-fn batches() needs { sql.Db } fails { sql.Error } {
+priv fn batches() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE lines (id INTEGER PRIMARY KEY, name TEXT, size INTEGER)")?
     let b = sql.batch()
     let add = b.exec(sql"INSERT INTO lines (name, size) VALUES (${"tea"}, ${5i64}), (${"milk"}, ${7i64})")
@@ -145,7 +145,7 @@ fn batches() needs { sql.Db } fails { sql.Error } {
     assert out.opt(empty)? == .Some(Photo { id: 2, bytes: [] })
 }
 
-fn scripts() needs { sql.Db } fails { sql.Error } {
+priv fn scripts() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("""
         -- A comment; with a semicolon.
         CREATE TABLE notes (
@@ -164,7 +164,7 @@ fn scripts() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(" ; -- nothing\n")?
 }
 
-fn errors() needs { sql.Db } fails { sql.Error } {
+priv fn errors() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("""
         CREATE TABLE tags (name TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK (size > 0));
         CREATE TABLE uses (tag TEXT REFERENCES tags (name));
@@ -192,7 +192,7 @@ fn errors() needs { sql.Db } fails { sql.Error } {
 }
 
 /// Where Cloudflare's databases differ from `sql.sqlite.Memory`.
-fn limits() needs { sql.Db } fails { sql.Error } {
+priv fn limits() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE pairs (name TEXT UNIQUE, n INTEGER)")?
     let most: i64 = 9_007_199_254_740_991
     let _ = sql"INSERT INTO pairs VALUES (${"a"}, ${most + 2}), (${"b"}, $most)".exec()?
@@ -233,16 +233,16 @@ fn limits() needs { sql.Db } fails { sql.Error } {
     assert (try sql.exec("SELECT ?", [sql.ext(.Postgres, 3802, false, [1u8])])) == .Err(.Usage)
 }
 
-const INFINITE: f64 = 1.0 / 0.0
+priv const INFINITE: f64 = 1.0 / 0.0
 
 /// Adding a row to `a` adds two to `b`.
-const TRIGGER: str = """
+priv const TRIGGER: str = """
     CREATE TABLE a (n);
     CREATE TABLE b (n);
     CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO b VALUES (1), (2); END
     """
 
-fn only_d1() needs { sql.Db } fails { sql.Error } {
+priv fn only_d1() needs { sql.Db } fails { sql.Error } {
     assert (try sql"SELECT $INFINITE".exec()) == .Err(.Usage)
     assert (try sql"SELECT ${-INFINITE}".exec()) == .Err(.Usage)
     sql.exec_script(TRIGGER)?
@@ -254,14 +254,14 @@ fn only_d1() needs { sql.Db } fails { sql.Error } {
     assert b.run()?.one(item)? == Item { id: 2, name: "x" }
 }
 
-fn only_storage() needs { sql.Db } fails { sql.Error } {
+priv fn only_storage() needs { sql.Db } fails { sql.Error } {
     assert sql"SELECT $INFINITE".scalar<f64>()? == INFINITE
     sql.exec_script(TRIGGER)?
     assert sql"INSERT INTO a VALUES (1)".exec()? == 1
 }
 
 /// For what the log has to say about them.
-fn mistakes() needs { sql.Db } fails { sql.Error } {
+priv fn mistakes() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE keys (key TEXT PRIMARY KEY, uses INTEGER)")?
     assert sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec()? == 1
     assert (try sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec()) == .Err(.UniqueViolation)

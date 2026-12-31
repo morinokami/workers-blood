@@ -1,7 +1,7 @@
 /// A Worker in a repository of two, which the other one calls.
 namespace web
 
-fn find(path: str) -> str fails { workers.Error } {
+priv fn find(path: str) -> str fails { workers.Error } {
     if path == "/tea" { "hot" } else { fail workers.Error { status: 404, message: "there is no note at $path" } }
 }
 

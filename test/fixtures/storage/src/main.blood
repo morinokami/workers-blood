@@ -2,9 +2,9 @@
 namespace storage_fixture
 
 @derive(std.Json, Show, Eq)
-struct Thing { name: str, small: i64, large: i64, ratio: f64, tags: Vec<str> = [], next: Option<str> = .None }
+priv struct Thing { name: str, small: i64, large: i64, ratio: f64, tags: Vec<str> = [], next: Option<str> = .None }
 
-fn said<T: Show>(result: Result<T, workers.Error>) -> str {
+priv fn said<T: Show>(result: Result<T, workers.Error>) -> str {
     match result {
         .Ok(value) => "$value"
         .Err(e) => "$e"
@@ -12,13 +12,13 @@ fn said<T: Show>(result: Result<T, workers.Error>) -> str {
 }
 
 /// The keys, and whether an alarm is set.
-fn look() -> str needs { workers.Storage } fails { workers.Error } {
+priv fn look() -> str needs { workers.Storage } fails { workers.Error } {
     let keys = [key.clone() for (key, _) in workers.Storage.list_values(.{})?]
     "${std.text.join(keys, ", ")}${if workers.Storage.alarm()? is .Some(_) { " and an alarm" } else { "" }}"
 }
 
 /// What storage answers to all sorts of calls. The layer in memory has to answer the same.
-fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     let out: Vec<str> = []
     out.push("missing: ${workers.Storage.get<i64>("a")?} ${workers.Storage.get_bytes("a")?}")
     workers.Storage.put<Option<i64>>("a", .None)?
@@ -94,7 +94,7 @@ fn answers() -> Vec<str> needs { workers.Storage, std.sys.Clock } fails { worker
 }
 
 /// Stores something of each kind, and says what JavaScript finds there.
-fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
+priv fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
     workers.Storage.put("thing", Thing { name: "é", small: -5, large: 9_007_199_254_740_993, ratio: 0.5, tags: ["a"] })?
     workers.Storage.put("text", "hello")?
     workers.Storage.put("yes", true)?
@@ -109,7 +109,7 @@ fn write_for_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fail
 }
 
 /// Has JavaScript store something of each kind, and says what is there for Blood.
-fn read_from_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
+priv fn read_from_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fails { workers.Error } {
     let context = workers.Js.context()
     let thing: Vec<(str, workers.Js.Value)> = [
         ("name", .Text("ada")), ("small", .Number(1.0)), ("large", .BigInt(std.i64.MIN))
@@ -125,7 +125,7 @@ fn read_from_javascript() -> Vec<str> needs { workers.Storage, workers.Js } fail
 }
 
 /// Adds one, and waits in the middle for `ms`.
-fn count(ms: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn count(ms: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     let count = workers.Storage.get<i64>("count")? ?? 0
     if ms > 0 { std.time.sleep(std.time.millis(ms)) }
     workers.Storage.put("count", count + 1)?
@@ -133,7 +133,7 @@ fn count(ms: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { worker
 }
 
 /// Writes, and ends in the way of `how`.
-fn write(how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+priv fn write(how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
     workers.Storage.put("one", 1i64)?
     if how == "wait and abort" { std.time.sleep(std.time.millis(1)) }
     workers.Storage.set_alarm_in(std.time.seconds(1000))?
@@ -147,7 +147,7 @@ fn write(how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { 
 }
 
 /// The same in this many transactions, one inside the other.
-fn write_in(transactions: i64, how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+priv fn write_in(transactions: i64, how: str) needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
     match transactions {
         0 => write(how)?
         1 => workers.Storage.transaction() { write(how)? }?
@@ -156,7 +156,7 @@ fn write_in(transactions: i64, how: str) needs { workers.Storage, workers.Js, st
 }
 
 /// A transaction that goes on after the one inside it failed.
-fn write_around() needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
+priv fn write_around() needs { workers.Storage, workers.Js, std.sys.Clock } fails { workers.Error } {
     workers.Storage.transaction() {
         workers.Storage.put("before", 1i64)?
         assert (try write_in(1, "fail")) is .Err(_)
@@ -166,19 +166,19 @@ fn write_around() needs { workers.Storage, workers.Js, std.sys.Clock } fails { w
 }
 
 /// Writes one half of something, waits for `ms`, and writes the other half.
-fn write_slowly(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn write_slowly(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     workers.Storage.put("half", 1i64)?
     std.time.sleep(std.time.millis(ms))
     workers.Storage.put("other half", 1i64)?
 }
 
 /// The same in a transaction.
-fn write_together(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn write_together(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     workers.Storage.transaction() { write_slowly(ms)? }?
 }
 
 /// How many tables there are before and after everything is deleted.
-fn delete_table() -> Vec<i64> needs { workers.Storage, workers.Js } fails { workers.Error } {
+priv fn delete_table() -> Vec<i64> needs { workers.Storage, workers.Js } fails { workers.Error } {
     let sql = workers.Js.context().get_ref("storage.sql")?
     sql.call("exec", [.Text("CREATE TABLE a (b TEXT)")])?
     let before = count_tables(sql)?
@@ -186,26 +186,26 @@ fn delete_table() -> Vec<i64> needs { workers.Storage, workers.Js } fails { work
     [before, count_tables(sql)?]
 }
 
-fn count_tables(sql: workers.Js.Ref) -> i64 needs { workers.Js } fails { workers.Error } {
+priv fn count_tables(sql: workers.Js.Ref) -> i64 needs { workers.Js } fails { workers.Error } {
     let query = "SELECT count(*) FROM sqlite_master WHERE name = 'a'"
     let rows: Vec<Vec<i64>> = sql.call_ref("exec", [.Text(query)])?.call_ref("raw")?.call_json("toArray")?
     rows[0][0]
 }
 
 /// Whether as many bytes come back.
-fn put_large(size: u64) -> bool needs { workers.Storage } fails { workers.Error } {
+priv fn put_large(size: u64) -> bool needs { workers.Storage } fails { workers.Error } {
     let bytes = Vec.filled<u8>(size, 7)
     workers.Storage.put_bytes("large", bytes)?
     workers.Storage.get_bytes("large")? == .Some(bytes)
 }
 
-fn set_alarm_in(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn set_alarm_in(ms: i64) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     workers.Storage.set_alarm_in(std.time.millis(ms))?
     if workers.Storage.alarm()? is .Some(at) { workers.Storage.put("at", at.ns)? }
 }
 
 /// Writes down what it knows about the alarm, and fails the first time.
-fn ring(alarm: workers.DurableObject.Alarm) needs { workers.Storage } fails { workers.Error } {
+priv fn ring(alarm: workers.DurableObject.Alarm) needs { workers.Storage } fails { workers.Error } {
     let at = workers.Storage.get<i64>("at")? ?? 0
     let on_time = alarm.scheduled_time == .Some(std.time.Timestamp { ns: at })
     let rings = workers.Storage.get<Vec<str>>("rings")? ?? []
@@ -214,7 +214,7 @@ fn ring(alarm: workers.DurableObject.Alarm) needs { workers.Storage } fails { wo
     if alarm.retry_count == 0 { fail workers.Error { message: "not yet" } }
 }
 
-fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
+priv fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
     memo.on_call("answers") { _ => try answers() }
     memo.on_call("answersInMemory") { _ => provide { workers.Storage.Memory } { try answers() } }
     memo.on_call("look") { _ => try look() }
@@ -240,7 +240,7 @@ fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
 }
 
 /// Counts how often it is started. It has nothing for an alarm to run.
-fn define_starter(starter: workers.DurableObject) needs { workers.Live } {
+priv fn define_starter(starter: workers.DurableObject) needs { workers.Live } {
     starter.on_start() {
         // Whatever comes in the meantime has to wait.
         std.time.sleep(std.time.millis(50))
@@ -250,11 +250,11 @@ fn define_starter(starter: workers.DurableObject) needs { workers.Live } {
     starter.on_command("setAlarmIn") { call => try { set_alarm_in(call.arg(0)?)? } }
 }
 
-fn number(req: workers.Request, name: str) -> i64 { (req.query(name) ?? "").parse_i64() ?? 0 }
+priv fn number(req: workers.Request, name: str) -> i64 { (req.query(name) ?? "").parse_i64() ?? 0 }
 
 /// `/outside` uses storage where there is none. Any other request goes on to an object, which has as long as
 /// `patience` to answer.
-fn forward(req: workers.Request) -> workers.Response needs { workers.Storage, workers.Fetch } fails { workers.Error } {
+priv fn forward(req: workers.Request) -> workers.Response needs { workers.Storage, workers.Fetch } fails { workers.Error } {
     if req.path() == "/outside" { return workers.Response.text("${workers.Storage.get<str>("a")?}") }
     let class = if req.path() == "/start" { "STARTERS" } else { "MEMOS" }
     let object = workers.durable_objects(class).get_by_name(req.query("name") ?? "")
