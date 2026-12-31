@@ -156,7 +156,7 @@ pub layer Console: std.Log, std.sys.Stdio needs { Js } {
             .Error => "error"
         }
         let args = args().text(ctx.span_id.to_hex()).value(.Object([field_entry(field) for field in fields])).text(code)
-        let _ = Js.send(.Call, EVENT, "spans.end", args.out, [], .Nothing) ?? return
+        tell(EVENT, "spans.end", args) ?? ()
     }
 
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }

@@ -118,37 +118,31 @@ pub layer Streams.Live: Streams needs { Js } {
 
     fn send(move response: Response) -> Response fails { Error } {
         let args = args().int(response.status.to_i64()).headers(response.headers).body(response.body)
-        let _ = Js.send(.Call, EVENT, "respond", args.out, payload_of(response.body), .Nothing)?
+        tell(EVENT, "respond", args, payload_of(response.body))?
         response.body = .Sent
         response
     }
 
     fn open(head: Response) -> Writer fails { Error } {
         let args = args().int(head.status.to_i64()).headers(head.headers)
-        let sink = match Js.send(.Call, EVENT, "stream", args.out, [], .Ref)? {
-            .Ref(ref) => ref
-            .Bytes(_) | .Nothing => fail Error { message: "the response has no stream" }
+        let .Ref(sink) = Js.send(.Call, EVENT, "stream", args.out, [], .Ref)? else {
+            fail Error { message: "the response has no stream" }
         }
         Writer { sink, written: Response { status: head.status, headers: head.headers.clone(), body: .Sent } }
     }
 
     fn write(mut w: Writer, bytes: [u8]) fails { Error } {
-        if bytes.is_empty() {
-            // An empty chunk would end some streams.
-            let _ = Js.send(.Call, EVENT, "expectClient", [], [], .Nothing)?
-            return
-        }
-        let _ = Js.send(.Call, w.sink, "write", args().payload().out, bytes, .Nothing)?
+        // An empty chunk would end some streams.
+        if bytes.is_empty() { return tell(EVENT, "expectClient", args())? }
+        tell(w.sink, "write", args().payload(), bytes)?
     }
 
     fn close(w: Writer) -> Response fails { Error } {
-        let _ = Js.send(.Call, w.sink, "close", [], [], .Nothing)?
+        tell(w.sink, "close", args())?
         w.written.clone()
     }
 
-    fn abort(w: Writer) {
-        let _ = Js.send(.Call, w.sink, "abort", args().text("the handler failed").out, [], .Nothing) ?? return
-    }
+    fn abort(w: Writer) { tell(w.sink, "abort", args().text("the handler failed")) ?? () }
 }
 
 /// Bodies in memory, for tests: what `workers.send` and `workers.stream` return is the whole response. A body that a

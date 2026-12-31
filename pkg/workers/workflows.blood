@@ -330,27 +330,27 @@ pub layer Workflows.Live: Workflows needs { Js } {
             if text_in(Js.send(.Call, step, "next", [], [], .Bytes)?) is .Some(result) { return result }
             match work() {
                 // This fails when a `to_json` that someone wrote by hand gave something else than JSON.
-                .Ok(result) => Workflows.tell(step, "reply", args().json(result)) catch { e =>
-                    Workflows.tell(step, "fail", args().text("$e"))?
+                .Ok(result) => tell(step, "reply", args().json(result)) catch { e =>
+                    tell(step, "fail", args().text("$e"))?
                 }
-                .Err(why) => Workflows.tell(step, "fail", args().text(why))?
+                .Err(why) => tell(step, "fail", args().text(why))?
             }
         }
     }
 
     fn sleep(_run: str, name: str, duration: std.time.Duration) fails { Error } {
-        Workflows.tell(EVENT, "sleep", args().text(name).int(ms_of(duration)))?
+        tell(EVENT, "sleep", args().text(name).int(ms_of(duration)))?
     }
 
     fn sleep_until(_run: str, name: str, at: std.time.Timestamp) fails { Error } {
-        Workflows.tell(EVENT, "sleepUntil", args().text(name).timestamp(at))?
+        tell(EVENT, "sleepUntil", args().text(name).timestamp(at))?
     }
 
     fn wait_for_event(_run: str, name: str, options: Workflow.EventOptions) -> str fails { Error } {
         EVENT.call_bytes("waitForEvent", [.text(name), .text(options.type), .int(ms_of(options.timeout))])?.into_str_lossy()
     }
 
-    fn set_output(_run: str, output: str) fails { Error } { Workflows.tell(EVENT, "setOutput", args().json(output))? }
+    fn set_output(_run: str, output: str) fails { Error } { tell(EVENT, "setOutput", args().json(output))? }
 }
 
 /// Calls a function of `src/runtime/bindings/workflows.js`.
@@ -364,11 +364,6 @@ priv fn Workflows.status_for(message: str) -> u16 {
     if message.contains("instance.already_exists") { return 409 }
     if message.contains("instance.invalid_id") { return 400 }
     500
-}
-
-/// Calls a method in `src/runtime/events/workflow.js` that returns nothing.
-priv fn Workflows.tell(target: Js.Ref, method: str, args: workers.internal.Args) needs { Js } fails { Error } {
-    let _ = Js.send(.Call, target, method, args.out, [], .Nothing)?
 }
 
 priv fn Workflow.Instance.State.from_name(name: str) -> Workflow.Instance.State {

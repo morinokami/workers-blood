@@ -259,6 +259,11 @@ priv fn take_error(len: i32) -> Error needs { Imports } {
     }
 }
 
+/// Calls a method for what it does, and not for what it returns.
+priv fn tell(target: Js.Ref, name: str, args: workers.internal.Args, payload: [u8] = []) needs { Js } fails { Error } {
+    let _ = Js.send(.Call, target, name, args.out, payload, .Nothing)?
+}
+
 // The next five call a function of `src/runtime/host.js`, and differ in what comes back.
 
 /// A list with a value for each thing there is to know, or null.
@@ -268,7 +273,7 @@ priv fn call_host(name: str, args: workers.internal.Args, payload: [u8] = []) ->
 
 /// Nothing.
 priv fn tell_host(name: str, args: workers.internal.Args, payload: [u8] = []) needs { Js } fails { Error } {
-    let _ = Js.send(.Call, HOST, name, args.out, payload, .Nothing)?
+    tell(HOST, name, args, payload)?
 }
 
 /// Bytes, or the UTF-8 of a string.

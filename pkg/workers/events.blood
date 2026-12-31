@@ -145,8 +145,11 @@ priv fn finish<O: Outcome>(outcome: O) needs { Js } {
 }
 
 /// Makes the event fail, for JavaScript and for Cloudflare.
-priv fn fail_event(e: Error) needs { Js } {
-    let _ = Js.send(.Call, EVENT, "fail", args().text("$e").int(e.status.to_i64()).out, [], .Nothing) ?? return
+priv fn fail_event(e: Error) needs { Js } { tell(EVENT, "fail", args().text("$e").int(e.status.to_i64())) ?? () }
+
+/// Calls a method of the event for an operation that can't fail. When the method does, so does the event.
+priv fn tell_event(method: str, args: workers.internal.Args) needs { Js } {
+    tell(EVENT, method, args) catch { e => fail_event(e) }
 }
 
 /// The request that is being handled. Its head comes as lines: the method, the URL, and then each

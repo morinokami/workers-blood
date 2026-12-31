@@ -203,10 +203,6 @@ pub layer Queues.Live: Queues needs { Js } {
     fn at(id: Option<str>) { tell_event("at", args().option_text(id)) }
 }
 
-priv fn tell_event(method: str, args: workers.internal.Args) needs { Js } {
-    let _ = Js.send(.Call, EVENT, method, args.out, [], .Nothing) catch { e => return fail_event(e) }
-}
-
 /// What `Queues.Memory` was told. Its functions, such as `Queues.Memory.sent`, read it.
 pub shareable service Queues.TestControl {
     /// Each message with its delay.

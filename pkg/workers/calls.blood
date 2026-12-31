@@ -32,10 +32,7 @@ pub fn on_command<A: Answer<()> + Storable>(method: str, handler: Call -> A) nee
 priv fn answer_call<T: std.Json, E: Status + Show>(class: str, method: str, handler: Call -> Result<T, E>) needs { Js } {
     if !is_event("call", class, method) { return }
     match handler(Call { method: method.clone() }) {
-        .Ok(value) => {
-            let args = args().json(std.json.encode(value))
-            let _ = Js.send(.Call, EVENT, "reply", args.out, [], .Nothing) catch { e => return fail_event(e) }
-        }
+        .Ok(value) => tell_event("reply", args().json(std.json.encode(value)))
         .Err(e) => fail_event(Error { message: "$e", status: Status.status<E>(e) })
     }
 }

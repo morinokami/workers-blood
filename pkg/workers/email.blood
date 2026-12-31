@@ -156,20 +156,18 @@ pub layer Email.Live: Email needs { Js } {
     }
 
     fn forward(to: str, headers: Headers) fails { Error } {
-        let _ = Js.send(.Call, EVENT, "forward", args().text(to).headers(headers).out, [], .Nothing)?
+        tell(EVENT, "forward", args().text(to).headers(headers))?
     }
 
     fn reply(reply: Email.Reply) fails { Error } {
-        let _ = Js.send(.Call, EVENT, "reply", args().mail(reply.as_mail()).out, [], .Nothing)?
+        tell(EVENT, "reply", args().mail(reply.to_mail()))?
     }
 
-    fn reject(reason: str) {
-        let _ = Js.send(.Call, EVENT, "reject", args().text(reason).out, [], .Nothing) catch { e => return fail_event(e) }
-    }
+    fn reject(reason: str) { tell_event("reject", args().text(reason)) }
 }
 
 /// The reply as a mail without a recipient. Cloudflare knows who gets it.
-priv fn Email.Reply.as_mail(r: Email.Reply) -> Email.Outgoing {
+priv fn Email.Reply.to_mail(r: Email.Reply) -> Email.Outgoing {
     let own = r.clone()
     Email.Outgoing {
         from: own.from, reply_to: own.reply_to, subject: own.subject, text: own.text, html: own.html,
