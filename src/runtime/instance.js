@@ -5,7 +5,7 @@
 // one's frames, and could read or overwrite them. So an instance serves one event at a time, and
 // `Pool` hands each event an instance of its own.
 
-import { asBytes, decodeText, decodeValues, encodeText, Writer } from "./codec.js";
+import { asBytes, decodeText, encodeText, Reader, Writer } from "./codec.js";
 import { describeError } from "./error.js";
 import { host } from "./host.js";
 import { json } from "./json.js";
@@ -46,7 +46,9 @@ const FAILED = -3;
 
 /** How many idle instances wait for the next event. Any number run at once when they have to. */
 const MAX_IDLE_INSTANCES = 16;
-/** An instance whose memory grew past this isn't kept, so that idle ones never take up more than half of the 128 MB. */
+/**
+ * An instance whose memory grew past this isn't kept, so that idle ones never take up much more than half of the 128 MB.
+ */
 const MAX_IDLE_MEMORY = 4 * 1024 * 1024;
 
 export class Instance {
@@ -64,6 +66,12 @@ export class Instance {
   #nextRef = REF_FIRST_FREE;
   /** The result Blood is about to collect with `take`. @type {Uint8Array | undefined} */
   #result;
+  #reader = new Reader({
+    ref: (id) => this.#deref(id),
+    body: (id) => this.#handOver(id),
+    binding: (name) => bindingOf(this.#refs.get(REF_ENV), this.#refs.get(REF_CTX), name),
+  });
+  #writer = new Writer((value) => this.#ref(value));
   /** The promise Blood is about to `wait` for. @type {{ promise: PromiseLike<unknown>, want: number } | undefined} */
   #pending;
   /** Throws at the point where Blood waits, if it does. @type {((reason: unknown) => void) | undefined} */
@@ -302,12 +310,13 @@ export class Instance {
       }
       const bytes = this.#bytes();
       const name = decodeText(bytes, namePtr >>> 0, nameLen >>> 0);
-      const args = decodeValues(bytes, argsPtr >>> 0, (argsPtr >>> 0) + (argsLen >>> 0), {
-        ref: (id) => this.#deref(id),
-        body: (id) => this.#handOver(id),
-        binding: (name) => bindingOf(this.#refs.get(REF_ENV), this.#refs.get(REF_CTX), name),
-        payload: bytes.subarray(payloadPtr >>> 0, (payloadPtr >>> 0) + (payloadLen >>> 0)),
-      });
+      const args = this.#reader.read(
+        bytes,
+        argsPtr >>> 0,
+        (argsPtr >>> 0) + (argsLen >>> 0),
+        payloadPtr >>> 0,
+        (payloadPtr >>> 0) + (payloadLen >>> 0),
+      );
       const act = () => operate(op, this.#deref(target >>> 0), name, args);
       const result = this.#spans ? this.#spans.within(act) : act();
       if (op === OP_START) {
@@ -415,11 +424,8 @@ export class Instance {
         if (text === undefined) throw new TypeError(`${describe(value)} has no JSON form`);
         return this.#give(encodeText(text));
       }
-      case WANT_VALUE: {
-        const writer = new Writer((object) => this.#ref(object));
-        writer.value(value);
-        return this.#give(writer.finish());
-      }
+      case WANT_VALUE:
+        return this.#give(this.#writer.write(value));
       default:
         throw new Error(`workers-blood: unknown result kind ${want}`);
     }
@@ -436,9 +442,7 @@ export class Instance {
    * @returns {number}
    */
   #fail(error) {
-    const writer = new Writer(() => 0);
-    for (const value of describeError(error)) writer.value(value);
-    return FAILED - this.#give(writer.finish());
+    return FAILED - this.#give(this.#writer.write(...describeError(error)));
   }
 }
 

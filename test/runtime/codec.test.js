@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { test } from "vite-plus/test";
-import { asBytes, decodeValues, MAX_DEPTH, Writer } from "../../src/runtime/codec.js";
+import { asBytes, MAX_DEPTH, Reader, Writer } from "../../src/runtime/codec.js";
 
 /** Values and the bytes they cross as, in both directions. `pkg/workers/value_tests.blood` has the same bytes. @type {[unknown, string][]} */
 const VALUES = [
@@ -48,12 +51,12 @@ const bytesOf = (hex) => Uint8Array.from(Buffer.from(hex.replaceAll(" ", ""), "h
 const decode = (hex) => {
   // In wasm memory the values are somewhere in the middle.
   const memory = Uint8Array.from([255, ...bytesOf(hex), 255]);
-  return decodeValues(memory, 1, memory.length - 1, {
+  const reader = new Reader({
     ref: (id) => `reference ${id}`,
     body: (id) => `body ${id}`,
     binding: (name) => `binding ${name}`,
-    payload: memory.subarray(0, 1),
   });
+  return reader.read(memory, 1, memory.length - 1, 0, 1);
 };
 
 /** @param {unknown} value */
@@ -61,8 +64,7 @@ const encode = (value) => {
   /** @type {object[]} */
   const refs = [];
   const writer = new Writer((object) => refs.push(object) + 40);
-  writer.value(value);
-  return { hex: Buffer.from(writer.finish()).toString("hex"), refs };
+  return { hex: Buffer.from(writer.write(value)).toString("hex"), refs };
 };
 
 test("puts values into the same bytes as Blood, and gets them out again", () => {
@@ -100,13 +102,8 @@ test("knows what only Blood sends", () => {
 
 test("copies what it takes out of the memory of Blood", () => {
   const memory = bytesOf("07 01000000 05 0c");
-  const payload = memory.subarray(5, 6);
-  const values = decodeValues(memory, 0, memory.length, {
-    ref: String,
-    body: String,
-    binding: String,
-    payload,
-  });
+  const reader = new Reader({ ref: String, body: String, binding: String });
+  const values = reader.read(memory, 0, memory.length, 5, 6);
   memory.fill(9);
   assert.deepEqual(values, [Uint8Array.of(5), Uint8Array.of(5)]);
 });
@@ -164,18 +161,50 @@ test("has room for the little that follows something large", () => {
   for (const large of [new Uint8Array(300_000), "血".repeat(100_000)]) {
     const writer = new Writer(() => 0);
     // KV takes no metadata that is longer.
-    writer.value([large, "x".repeat(1024)]);
+    const { buffer } = writer.write([large, "x".repeat(1024)]);
     // It would have twice the size if it had to grow again.
-    assert.ok(writer.finish().buffer.byteLength < 310_000);
+    assert.ok(buffer.byteLength < 310_000);
   }
 });
 
 test("has no room behind each value of a long list", () => {
   const writer = new Writer(() => 0);
-  writer.value(Array.from({ length: 64 }, () => new Uint8Array(4096)));
-  const { length, buffer } = writer.finish();
+  const { length, buffer } = writer.write(Array.from({ length: 64 }, () => new Uint8Array(4096)));
   // From the size of the first value, doubling it leads to the size of them all. With room, it would miss that.
   assert.ok(buffer.byteLength < 1.1 * length);
+});
+
+test("reads one call after another, also when the memory of Blood has grown", () => {
+  const reader = new Reader({ ref: String, body: String, binding: String });
+  const memory = bytesOf("06 01000000 61 06 01000000 62");
+  assert.deepEqual(reader.read(memory, 0, 6, 0, 0), ["a"]);
+  assert.deepEqual(reader.read(memory, 6, 12, 0, 0), ["b"]);
+  assert.deepEqual(reader.read(memory, 0, 12, 0, 0), ["a", "b"]);
+  assert.throws(() => reader.read(memory, 0, 5, 0, 0), /runs past its end/);
+  const grown = bytesOf("04 000000000000f83f 0c 01020304");
+  assert.deepEqual(reader.read(grown, 0, 10, 10, 12), [1.5, Uint8Array.of(1, 2)]);
+  assert.deepEqual(reader.read(grown, 9, 10, 12, 14), [Uint8Array.of(3, 4)]);
+});
+
+test("writes one call after another to the same buffer, but keeps no large one", async () => {
+  const writer = new Writer(() => 0);
+  const first = writer.write("a longer text", [1, 2]);
+  const second = writer.write("b");
+  assert.equal(second.buffer, first.buffer);
+  assert.equal(Buffer.from(second).toString("hex"), "060100000062");
+  assert.throws(() => writer.write("c", Symbol("x")), TypeError);
+  assert.equal(Buffer.from(writer.write(null, true)).toString("hex"), "0103");
+
+  const large = new WeakRef(writer.write(new Uint8Array(1_000_000)).buffer);
+  setFlagsFromString("--expose-gc");
+  const collectGarbage = runInNewContext("gc");
+  // V8 itself can hold on to something for a moment, such as while it optimizes a function.
+  for (let i = 0; i < 50 && large.deref(); i++) {
+    await setTimeout(10);
+    collectGarbage();
+  }
+  assert.equal(large.deref(), undefined);
+  assert.equal(Buffer.from(writer.write("d")).toString("hex"), "060100000064");
 });
 
 test("refuses what has no form in Blood", () => {

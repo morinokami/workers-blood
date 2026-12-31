@@ -45,6 +45,11 @@ const ROOM = 4096;
 /** What is large enough for that. In a long list, the buffer doubles again and again, and the room along with it. */
 const LARGE = 32 * 1024;
 
+/** How large the buffer of a `Writer` is at first. */
+const SMALL = 1024;
+/** Up to this size it stays for what comes next. An instance that waits for an event would hold on to a larger one. */
+const KEPT = 32 * 1024;
+
 /** Up to this many characters, text that is ASCII gets into a buffer sooner one by one than with a TextEncoder. */
 const SHORT = 48;
 
@@ -97,32 +102,72 @@ function setOwn(object, key, value) {
  * @property {(id: number) => unknown} ref
  * @property {(id: number) => unknown} body
  * @property {(name: string) => unknown} binding
- * @property {Uint8Array} payload still in wasm memory
  */
 
-/**
- * Decodes the values Blood wrote at `start..end`. Everything is copied out of wasm memory, which
- * the instance goes on to reuse.
- * @param {Uint8Array} bytes
- * @param {number} start
- * @param {number} end
- * @param {Context} context
- * @returns {unknown[]}
- */
-export function decodeValues(bytes, start, end, context) {
-  if (start === end) return [];
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let at = start;
+/** Decodes the values that Blood writes to its memory, for one call after another. */
+export class Reader {
+  #context;
+  /** Blood's memory. @type {Uint8Array} */
+  #bytes = new Uint8Array(0);
+  /** @type {DataView} */
+  #view = new DataView(this.#bytes.buffer);
+  #at = 0;
+  #payloadStart = 0;
+  #payloadEnd = 0;
 
-  const text = () => {
-    const length = view.getUint32(at, true);
-    at += 4 + length;
-    return decodeText(bytes, at - length, length);
-  };
+  /** @param {Context} context */
+  constructor(context) {
+    this.#context = context;
+  }
+
+  /**
+   * The values at `start..end`. Everything is copied out of `bytes`, which Blood goes on to reuse.
+   * @param {Uint8Array} bytes
+   * @param {number} start
+   * @param {number} end
+   * @param {number} payloadStart where the bytes are that travel next to the values
+   * @param {number} payloadEnd
+   */
+  read(bytes, start, end, payloadStart, payloadEnd) {
+    /** @type {unknown[]} */
+    const values = [];
+    if (start === end) return values;
+    // It is the same memory every time, unless it has grown.
+    if (bytes !== this.#bytes) {
+      this.#bytes = bytes;
+      this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    this.#at = start;
+    this.#payloadStart = payloadStart;
+    this.#payloadEnd = payloadEnd;
+    while (this.#at < end) values.push(this.#value());
+    if (this.#at !== end) throw new Error("workers-blood: a value from Blood runs past its end");
+    return values;
+  }
+
+  /** Moves past the next `count` bytes, and returns where they begin. @param {number} count */
+  #skip(count) {
+    const start = this.#at;
+    this.#at = start + count;
+    return start;
+  }
+
+  #u32() {
+    return this.#view.getUint32(this.#skip(4), true);
+  }
+
+  #f64() {
+    return this.#view.getFloat64(this.#skip(8), true);
+  }
+
+  #text() {
+    const length = this.#u32();
+    return decodeText(this.#bytes, this.#skip(length), length);
+  }
 
   /** @returns {unknown} */
-  const value = () => {
-    const tag = bytes[at++];
+  #value() {
+    const tag = this.#bytes[this.#at++];
     switch (tag) {
       case TAG_UNDEFINED:
         return undefined;
@@ -133,77 +178,77 @@ export function decodeValues(bytes, start, end, context) {
       case TAG_TRUE:
         return true;
       case TAG_NUMBER:
-        at += 8;
-        return view.getFloat64(at - 8, true);
+        return this.#f64();
       case TAG_BIGINT:
-        at += 8;
-        return view.getBigInt64(at - 8, true);
+        return this.#view.getBigInt64(this.#skip(8), true);
       case TAG_TEXT:
-        return text();
+        return this.#text();
       case TAG_BYTES: {
-        const length = view.getUint32(at, true);
-        at += 4 + length;
-        return bytes.slice(at - length, at);
+        const length = this.#u32();
+        return this.#bytes.slice(this.#skip(length), this.#at);
       }
       case TAG_DATE:
-        at += 8;
-        return new Date(view.getFloat64(at - 8, true));
+        return new Date(this.#f64());
       case TAG_LIST: {
-        const count = view.getUint32(at, true);
-        at += 4;
+        const count = this.#u32();
         const list = [];
-        for (let i = 0; i < count; i++) list.push(value());
+        for (let i = 0; i < count; i++) list.push(this.#value());
         return list;
       }
       case TAG_OBJECT: {
-        const count = view.getUint32(at, true);
-        at += 4;
+        const count = this.#u32();
         /** @type {Record<string, unknown>} */
         const object = {};
         for (let i = 0; i < count; i++) {
-          const key = text();
-          setOwn(object, key, value());
+          const key = this.#text();
+          setOwn(object, key, this.#value());
         }
         return object;
       }
       case TAG_REF:
-        at += 4;
-        return context.ref(view.getUint32(at - 4, true));
+        return this.#context.ref(this.#u32());
       case TAG_PAYLOAD:
-        return context.payload.slice();
+        return this.#bytes.slice(this.#payloadStart, this.#payloadEnd);
       case TAG_JSON:
-        return parseJson(text());
+        return parseJson(this.#text());
       case TAG_BINDING:
-        return context.binding(text());
+        return this.#context.binding(this.#text());
       case TAG_BODY:
-        at += 4;
-        return context.body(view.getUint32(at - 4, true));
+        return this.#context.body(this.#u32());
       default:
         throw new Error(`workers-blood: unknown tag ${tag} in a value from Blood`);
     }
-  };
-
-  const values = [];
-  while (at < end) values.push(value());
-  if (at !== end) throw new Error("workers-blood: a value from Blood runs past its end");
-  return values;
+  }
 }
 
-/** Encodes JavaScript values into one growing buffer. */
+/** Encodes JavaScript values into a growing buffer, and uses it again for the next ones. */
 export class Writer {
-  /** @type {Uint8Array} */
-  #bytes;
-  /** @type {DataView} */
-  #view;
-  #at = 0;
-  /** @type {(value: object) => number} */
   #ref;
+  #bytes = new Uint8Array(SMALL);
+  #view = new DataView(this.#bytes.buffer);
+  #at = 0;
 
   /** @param {(value: object) => number} ref gives a value that stays in JavaScript a table index */
   constructor(ref) {
-    this.#bytes = new Uint8Array(256);
-    this.#view = new DataView(this.#bytes.buffer);
     this.#ref = ref;
+  }
+
+  /**
+   * The bytes of some values, one after another. The next call can overwrite them.
+   * @param {unknown[]} values
+   */
+  write(...values) {
+    this.#at = 0;
+    for (const value of values) this.#value(value, 0);
+    const written = this.#bytes.subarray(0, this.#at);
+    if (this.#bytes.length > KEPT) this.#allocate(SMALL);
+    return written;
+  }
+
+  /** @param {number} size */
+  #allocate(size) {
+    this.#bytes = new Uint8Array(size);
+    this.#view = new DataView(this.#bytes.buffer);
   }
 
   /** @param {number} extra */
@@ -211,10 +256,9 @@ export class Writer {
     const want = this.#at + extra;
     if (want <= this.#bytes.length) return;
     const room = extra < LARGE ? 0 : ROOM;
-    const grown = new Uint8Array(Math.max(want + room, this.#bytes.length * 2));
-    grown.set(this.#bytes.subarray(0, this.#at));
-    this.#bytes = grown;
-    this.#view = new DataView(grown.buffer);
+    const before = this.#bytes.subarray(0, this.#at);
+    this.#allocate(Math.max(want + room, this.#bytes.length * 2));
+    this.#bytes.set(before);
   }
 
   /** @param {number} tag */
@@ -260,9 +304,9 @@ export class Writer {
 
   /**
    * @param {unknown} value
-   * @param {number} [depth]
+   * @param {number} depth
    */
-  value(value, depth = 0) {
+  #value(value, depth) {
     switch (typeof value) {
       case "undefined":
         return this.#tag(TAG_UNDEFINED);
@@ -295,7 +339,7 @@ export class Writer {
       if (depth >= MAX_DEPTH) throw tooDeep();
       this.#tag(TAG_LIST);
       this.#u32(object.length);
-      for (const item of object) this.value(item, depth + 1);
+      for (const item of object) this.#value(item, depth + 1);
       return;
     }
     const bytes = asBytes(object);
@@ -314,17 +358,12 @@ export class Writer {
       this.#u32(entries.length);
       for (const [key, item] of entries) {
         this.#text(key);
-        this.value(item, depth + 1);
+        this.#value(item, depth + 1);
       }
       return;
     }
     this.#tag(TAG_REF);
     this.#u32(this.#ref(object));
-  }
-
-  /** The bytes written so far, in a buffer of their own. */
-  finish() {
-    return this.#bytes.subarray(0, this.#at);
   }
 }
 
