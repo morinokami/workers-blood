@@ -160,9 +160,13 @@ export class FetchEvent extends Event {
         : new FixedLengthStream(Number(headers[length + 1]));
     this.answer(status, headers, readable);
     const writer = writable.getWriter();
-    // This does nothing to a body that is complete.
-    this.atEnd(() => writer.abort(new Error("the handler ended before the response did")));
-    const wrapUp = () => this.wrapUp();
+    const forget = this.atEnd(() =>
+      writer.abort(new Error("the handler ended before the response did")),
+    );
+    const wrapUp = () => {
+      forget();
+      this.wrapUp();
+    };
     writer.closed.then(wrapUp, wrapUp);
     return writer;
   }

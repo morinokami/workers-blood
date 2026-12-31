@@ -123,6 +123,26 @@ test("lets go of a response that Cloudflare drops", async () => {
   }
 });
 
+test("breaks a body off at the end of the event, unless it is complete", async () => {
+  vi.stubGlobal("IdentityTransformStream", TransformStream);
+  for (const isComplete of [true, false]) {
+    const request = new Request("https://example.com/");
+    const event = new FetchEvent({ owner: "", env: {}, ctx: {} }, request);
+    const writer = event.stream(200, []);
+    const abort = vi.spyOn(writer, "abort");
+    const text = (await event.response).text();
+    await writer.write(new TextEncoder().encode("tea"));
+    if (isComplete) {
+      await writer.close();
+      assert.equal(await text, "tea");
+    }
+    event.end();
+    if (!isComplete) await assert.rejects(text, /the handler ended before the response did/);
+    // It would do nothing to a complete one, but the error for it takes time to make.
+    assert.equal(abort.mock.calls.length, isComplete ? 0 : 1);
+  }
+});
+
 test("stores the body of a request as it came", () => {
   const request = new Request("https://example.com/", { method: "PUT", body: "tea" });
   const event = new FetchEvent({ owner: "", env: {}, ctx: {} }, request);
