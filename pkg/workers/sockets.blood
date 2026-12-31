@@ -113,9 +113,7 @@ pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
 
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
         if max_bytes == 0 { return 0 }
-        let came = try {
-            bytes_from_host("sockets.read", args().fd(fd).int(max_bytes.to_i64()))?
-        } catch { e => fail broken(e) }
+        let came = bytes_from_host("sockets.read", args().fd(fd).int(max_bytes.to_i64())) catch { e => fail broken(e) }
         if came is .Some(bytes) {
             into.push_bytes(bytes)
             return bytes.len()
@@ -125,10 +123,8 @@ pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
     }
 
     fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
-        try {
-            let r = call_host("sockets.unread", args().fd(fd))?
-            r.int()
-        } catch { e => fail broken(e) }
+        let r = call_host("sockets.unread", args().fd(fd)) catch { e => fail broken(e) }
+        r.int()
     }
 
     fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { tell_socket("sockets.end", args().fd(fd))? }
@@ -240,7 +236,7 @@ priv fn open_socket(
         .StartTls => "starttls"
     }
     let args = args().ref(EVENT).text(host).int(port.to_i64()).text(encryption).option_ms(timeout)
-    let socket = try { ref_from_host("sockets.connect", args)? } catch {
+    let socket = ref_from_host("sockets.connect", args) catch {
         e => fail std.sys.io_of(std.os.ECONNREFUSED, "$host:$port: ${e.message}")
     }
     if socket is .Some(ref) { std.os.from_raw(ref.id.to_i32()) } else { fail std.sys.io_of(std.os.ETIMEDOUT, "$host:$port") }
@@ -250,15 +246,17 @@ priv fn duration_of(t: std.os.Timespec) -> std.time.Duration { std.time.Duration
 
 priv fn write_socket(fd: std.os.Fd, bytes: [u8]) needs { Js } fails { std.sys.IoError } {
     if bytes.is_empty() { return }
-    try { tell_host("sockets.write", args().fd(fd).payload(), bytes)? } catch { e => fail broken(e) }
+    tell_host("sockets.write", args().fd(fd).payload(), bytes) catch { e => fail broken(e) }
 }
 
 priv fn tell_socket(name: str, args: workers.internal.Args) needs { Js } fails { std.sys.IoError } {
-    try { tell_host(name, args)? } catch { e => fail broken(e) }
+    tell_host(name, args) catch { e => fail broken(e) }
 }
 
 /// The JavaScript object behind a socket.
-priv fn workers.internal.Args.fd(move a: workers.internal.Args, fd: std.os.Fd) -> workers.internal.Args { a.ref(ref_of(fd.borrow().raw_fd().to_u32())) }
+priv fn workers.internal.Args.fd(move a: workers.internal.Args, fd: std.os.Fd) -> workers.internal.Args {
+    a.ref(ref_of(fd.borrow().raw_fd().to_u32()))
+}
 
 priv fn broken(e: Error) -> std.sys.IoError { std.sys.io_of(std.os.ECONNRESET, e.message) }
 
@@ -281,7 +279,7 @@ priv fn tell_what_happened(mut p: std.sys.Poller, fds: [i32], timeout_ns: Option
     let args = args()
     args = if has_writer { args.int(0) } else if timeout_ns is .Some(ns) { args.number((ns.to_f64() / 1e6).ceil()) } else { args.undefined() }
     for fd in readers { args = args.ref(ref_of(fd.to_u32())) }
-    let r = try { call_host("sockets.wait", args)? } catch { e => fail broken(e) }
+    let r = call_host("sockets.wait", args) catch { e => fail broken(e) }
     for fd in readers {
         if r.bool() {
             let ready = std.sys.ReadySet.of(.Readable)
