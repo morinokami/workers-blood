@@ -107,7 +107,7 @@ A binding is a service in `pkg/workers`, with a layer that calls JavaScript and 
 functions in `src/runtime/bindings`. `kv.blood` and `kv.js` are a good example to follow. Cloudflare's documentation leaves
 things out, so begin by trying in workerd what the functions do with odd input. Then:
 
-- add both layers to the bundles in `pkg/workers/live.blood`, and the real one to the list of layers in `main` of
+- add both layers to `Live` and `Memory` in `pkg/workers/live.blood`, and the real one to the list of layers in `main` of
   `test/fixtures/compat`, which has to provide all of `workers.Live`
 - add the JavaScript functions to `src/runtime/host.js`, and test in `test/runtime` what they decide by themselves
 - test the memory layer in `pkg/workers/<name>_tests.blood`

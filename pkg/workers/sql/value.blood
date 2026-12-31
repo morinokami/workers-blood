@@ -46,7 +46,7 @@ priv fn param_value(param: sql.Val) -> workers.Js.Value fails { workers.Error } 
         .Real(x) => .Number(x)
         .Text(text) => .Text(text.clone())
         .Bytes(bytes) => .Bytes(bytes.clone())
-        .Ext { .. } => fail wrong("a sql.ext parameter is for another kind of database")
+        .Ext => fail wrong("a sql.ext parameter is for another kind of database")
     }
 }
 

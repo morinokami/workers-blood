@@ -72,7 +72,7 @@ fn describe(meta: http.RequestMeta, req: http.Request, body: http.CompletedBody)
     let kind = match body {
         .Empty => "empty"
         .Buffered => "buffered"
-        .Spooled { .. } => "spooled"
+        .Spooled => "spooled"
     }
     let path = std.text.from_utf8_lossy(req.path())
     let target = "$path ${req.param(0) ?? "-"} ${req.param(1) ?? "-"} ${std.text.from_utf8_lossy(req.query())}"
@@ -122,7 +122,7 @@ layer Plain: http.App {
 }
 
 /// What a native server and `ours` say to the same request, in the same form.
-fn both(req: workers.Request, native: (http.TestReq) -> http.TestRes, ours: (workers.Request) -> workers.Response fails E) -> (str, str)
+fn both(req: workers.Request, native: http.TestReq -> http.TestRes, ours: workers.Request -> workers.Response fails E) -> (str, str)
     needs { Journal, workers.Streams } fails { workers.Error, E } {
     let _ = Journal.lines()
     let target = if req.query_string() == "" { req.path().to_owned() } else { "${req.path()}?${req.query_string()}" }

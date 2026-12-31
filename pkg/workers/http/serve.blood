@@ -60,10 +60,10 @@ pub fn answer_exchange(req: workers.Request) -> workers.Response
                 step
             }?
             .Pipe { upstream, flight } => pipe(meta, req, upstream, flight)?
-            .Sse { .. } => fail workers.Error {
+            .Sse => fail workers.Error {
                 message: "nothing keeps an `Sse` outcome open here: return `Pull` with `http.ResponseHead.sse()`"
             }
-            .Upgrade { .. } => fail workers.Error { message: "a Worker can't hand its connection over" }
+            .Upgrade => fail workers.Error { message: "a Worker can't hand its connection over" }
             .Abort => {
                 http.Exchange.on_close(meta, .Closed)
                 fail workers.Error { message: "the exchange aborted the request" }
@@ -164,7 +164,7 @@ priv fn route(router: http.Router, mut req: http.Request) -> http.PolicySummary 
             req.match_status = 404
             http.PolicySummary {}
         }
-        .BadTarget | .OptionsStar { .. } => fail Refused { status: 400 }
+        .BadTarget | .OptionsStar => fail Refused { status: 400 }
     }
 }
 

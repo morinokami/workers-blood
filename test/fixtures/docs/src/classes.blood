@@ -40,7 +40,7 @@ impl workers.Status for ShopError {
     fn status(e: Self) -> u16 { if e is .Worker(e) { e.status } else { 409 } }
 }
 
-fn reserve(item: str) -> i64 fails { ShopError } { if item == "tea" { fail ShopError.SoldOut } else { 1 } }
+fn reserve(item: str) -> i64 fails { ShopError } { if item == "tea" { fail .SoldOut } else { 1 } }
 
 pub fn main() {
     provide { workers.Live } {

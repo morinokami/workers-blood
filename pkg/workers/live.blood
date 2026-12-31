@@ -3,7 +3,7 @@ namespace workers
 /// Everything a Worker can use, for `main` to provide. What the Worker doesn't use takes no space in it.
 ///
 /// `needs { workers.Live }` is short for all of these services, for a function that shouldn't have to list its own.
-pub bundle Live = {
+pub layer Live = {
     Js.Live, Platform.Live, Streams.Live, Fetch.Live, WebSockets.Live,
     Kv.Live, R2.Live, Storage.Live, Queues.Live, Caches.Live, Workflows.Live, Email.Live,
     Sockets.Live, SocketPoll, std.sys.TlsRoots.Empty,
@@ -17,7 +17,7 @@ pub bundle Live = {
 ///
 /// To change any of it, provide another layer inside:
 /// `provide { workers.Memory } { provide { std.sys.Env.Fixed(map) } { … } }`.
-pub bundle Memory = {
+pub layer Memory = {
     Js.Denied, Platform.Memory, Streams.Memory, Fetch.Denied, WebSockets.Memory,
     Kv.Memory, R2.Memory, Storage.Memory, Queues.Memory, Caches.Memory, Workflows.Memory, Email.Memory,
     Sockets.Denied, std.sys.Poll.Test, std.sys.TlsRoots.Empty,

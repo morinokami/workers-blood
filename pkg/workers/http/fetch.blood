@@ -175,5 +175,5 @@ priv fn failure(method: http.Method, url: str, e: workers.Error, move kind: http
         "TypeError" => .InvalidUrl { detail: e.message.clone() }
         _ => kind
     }
-    http.ClientError.Request { method, url: url.clone(), kind: known }
+    .Request { method, url: url.clone(), kind: known }
 }

@@ -178,7 +178,7 @@ fn errors() needs { sql.Db } fails { sql.Error } {
     assert (try sql"INSERT INTO tags VALUES (${"b"}, ${-1i64})".exec()) == .Err(.Constraint)
     assert sql"INSERT INTO tags VALUES (${"b"}, 2)".exec()? == 1
     assert (try sql"INSERT INTO tags VALUES (${"c"}, 2)".exec()) == .Err(.Constraint)
-    assert (try sql"SELECT ${1i64}, ${2i64} FORM tags".query_as<Item>()) is .Err(.Syntax { .. })
+    assert (try sql"SELECT ${1i64}, ${2i64} FORM tags".query_as<Item>()) is .Err(.Syntax)
     assert (try sql.exec("SELECT ?, ?", [sql.int(1)])) == .Err(.Usage)
     assert (try sql.exec("SELECT ?", [])) == .Err(.Usage)
     assert (try sql.exec("SELECT 1", [sql.int(1)])) == .Err(.Usage)
