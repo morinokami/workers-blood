@@ -233,7 +233,8 @@ pub fn lists() needs { workers.R2 } fails { workers.Error } {
 pub fn uploads() needs { workers.R2, workers.Streams } fails { workers.Error } {
     let large = Vec.filled<u8>(5 * 1024 * 1024, 'x')
     let upload = FILES.create_multipart_upload("film", content_type: .Some("video/mp4"), custom: [("by", "ada")])?
-    let two = upload.upload_part(2, .Text("not the end"))?
+    // The second one takes the place of the first.
+    let _ = upload.upload_part(2, .Text("not the end"))?
     let two = upload.upload_part(2, .Text("the end"))?
     let one = FILES.resume_multipart_upload(upload.key, upload.upload_id).upload_part(1, .Bytes(large.clone()))?
     assert (one.part_number, two.part_number) == (1, 2)

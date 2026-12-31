@@ -263,9 +263,10 @@ fn only_storage() needs { sql.Db } fails { sql.Error } {
 /// For what the log has to say about them.
 fn mistakes() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE keys (key TEXT PRIMARY KEY, uses INTEGER)")?
-    for _ in 0..2 { let _ = try sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec() }
-    let _ = try sql"SELECT ${1i64} FORM keys WHERE key = ${"secret"}".exec()
-    let _ = try sql"DELETE FROM keys WHERE uses IN ${sql.list([i for i in 0i64..101])}".exec()
+    assert sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec()? == 1
+    assert (try sql"INSERT INTO keys VALUES (${"secret"}, ${0i64})".exec()) == .Err(.UniqueViolation)
+    assert (try sql"SELECT ${1i64} FORM keys WHERE key = ${"secret"}".exec()) is .Err(.Syntax)
+    assert (try sql"DELETE FROM keys WHERE uses IN ${sql.list([i for i in 0i64..101])}".exec()) == .Err(.Usage)
 }
 
 test "what holds for every database" {

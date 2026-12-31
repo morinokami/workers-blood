@@ -78,7 +78,7 @@ fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, workers.
             // Goes on after each interruption, until the engine has asked for a third attempt.
             for _ in 0..2 {
                 std.time.sleep(std.time.seconds(20))
-                let _ = try note(run, "this gets lost")
+                note(run, "this gets lost") ?? ()
             }
         }
     }
@@ -127,10 +127,10 @@ fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
         "tries patiently" => {
             for backoff in [workers.Workflow.Backoff.Constant, .Linear] {
                 let options = workers.Workflow.StepOptions { retries: 2, retry_delay: std.time.millis(600), backoff }
-                let _ = try run.command("$backoff", options) { try {
+                run.command("$backoff", options) { try {
                     note(run, "${std.sys.Clock.wall().ns / 1_000_000}")?
                     fails("not yet")?
-                } }
+                } } ?? ()
             }
         }
         "fails for good" => {

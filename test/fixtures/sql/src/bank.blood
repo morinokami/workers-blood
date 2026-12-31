@@ -54,11 +54,11 @@ fn move_slowly(req: workers.Request) -> str needs { sql.Db, std.sys.Clock } fail
 /// Traps in a transaction of `workers.Storage` that is inside one of SQL, or the other way around.
 fn trap_in_two(sql_is_inside: bool) needs { sql.Db, workers.Storage } fails { sql.Error } {
     if sql_is_inside {
-        let _: Option<()> = try workers.Storage.transaction() { trap_in_sql()? }
+        workers.Storage.transaction() { trap_in_sql()? } ?? ()
     }
     sql.tx() { mut tx =>
         let _ = tx.exec(sql"UPDATE accounts SET money = 0")?
-        let _ = try workers.Storage.transaction() { assert false }
+        workers.Storage.transaction() { assert false } ?? ()
     }?
 }
 

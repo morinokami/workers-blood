@@ -249,7 +249,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
             std.Log.warn("with numbers", numbers)
             std.Log.log(.Error, "shop.payments", "with a target", [.Str("message", "card declined"), .Bool("target", true)])
             std.sys.Stdio.eprintln("to stderr")
-            let _ = try std.sys.Stdio.write_out("to stdout\n")
+            std.sys.Stdio.write_out("to stdout\n") ?? ()
             workers.Response.empty(204)
         }
         (_, "/big-numbers") => {
