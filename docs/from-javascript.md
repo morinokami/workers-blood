@@ -230,17 +230,17 @@ pub fn main() {
 
 ## JavaScript's own functions
 
-| In JavaScript                                           | In Blood                                                                      |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `console.log("an order", { id })`, `console.error`      | `std.Log.info("an order", [.Str("id", id)])`, `std.Log.error("no order", [])` |
-| `tracing.enterSpan("refresh", async (span) => { … })`   | `std.Log.with_span("refresh", [.Str("day", day)]) { … }?`                     |
-| `JSON.stringify(order)`, `JSON.parse(text)`             | `std.json.encode(order)`, `std.json.decode<Order>(text)?`                     |
-| `Date.now()`, `new Date().toISOString()`                | `std.sys.Clock.wall()`, `std.time.format_rfc3339(…)`                          |
-| `await scheduler.wait(1000)`, `setTimeout`              | `std.time.sleep(std.time.seconds(1))`                                         |
-| `crypto.randomUUID()`, `crypto.getRandomValues(…)`      | `std.Uuid.v4()?`, `std.sys.Random.bytes(32)?`                                 |
-| `crypto.subtle.digest("SHA-256", …)`, `sign("HMAC", …)` | `std.crypto.sha256(text)`, `std.crypto.hmac_sha256(secret, text)`             |
-| `crypto.subtle.timingSafeEqual(a, b)`                   | `std.crypto.ct_eq(a, b)`                                                      |
-| `btoa(…)`, `Buffer.from(…).toString("base64")`          | `std.enc.base64_str(a, .Standard)`                                            |
+| In JavaScript                                           | In Blood                                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `console.log("an order", { id })`, `console.error`      | `std.Log.info("an order", [.Str("id", id)])`, `std.Log.error("no order")` |
+| `tracing.enterSpan("refresh", async (span) => { … })`   | `std.Log.with_span("refresh", [.Str("day", day)]) { … }?`                 |
+| `JSON.stringify(order)`, `JSON.parse(text)`             | `std.json.encode(order)`, `std.json.decode<Order>(text)?`                 |
+| `Date.now()`, `new Date().toISOString()`                | `std.sys.Clock.wall()`, `std.time.format_rfc3339(…)`                      |
+| `await scheduler.wait(1000)`, `setTimeout`              | `std.time.sleep(std.time.seconds(1))`                                     |
+| `crypto.randomUUID()`, `crypto.getRandomValues(…)`      | `std.Uuid.v4()?`, `std.sys.Random.bytes(32)?`                             |
+| `crypto.subtle.digest("SHA-256", …)`, `sign("HMAC", …)` | `std.crypto.sha256(text)`, `std.crypto.hmac_sha256(secret, text)`         |
+| `crypto.subtle.timingSafeEqual(a, b)`                   | `std.crypto.ct_eq(a, b)`                                                  |
+| `btoa(…)`, `Buffer.from(…).toString("base64")`          | `std.enc.base64_str(a, .Standard)`                                        |
 
 ## Types
 

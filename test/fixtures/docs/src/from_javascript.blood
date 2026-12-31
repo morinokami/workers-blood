@@ -48,7 +48,7 @@ pub fn define() needs { workers.Live } {
     workers.on_scheduled { event => std.Log.info("tick", [.Str("at", std.time.format_rfc3339(event.scheduled_time))]) }
     workers.on_queue { batch => batch.each { message => try ship(message) } }
     workers.on_email { message => try sort_out(message) }
-    workers.on_tail { traces => std.Log.info("${traces.len()} events", []) }
+    workers.on_tail { traces => std.Log.info("${traces.len()} events") }
     workers.on_call("count") { call => count(call) }
     workers.on_command("reset") { _ => try NOTES.delete("last") }
     workers.define_entrypoint("Admin") { admin => admin.on_call("count") { call => count(call) } }
@@ -57,10 +57,10 @@ pub fn define() needs { workers.Live } {
         room.on_start() { try workers.Storage.put("count", 0i64) }
         room.on_fetch { req => try join(req) }
         room.on_call("count") { call => count(call) }
-        room.on_alarm { alarm => std.Log.info("alarm ${alarm.retry_count}", []) }
+        room.on_alarm { alarm => std.Log.info("alarm ${alarm.retry_count}") }
         room.on_websocket_message { socket, message => try hear(socket, message) }
-        room.on_websocket_close { _, close => std.Log.info("closed with ${close.code}", []) }
-        room.on_websocket_error { _, error => std.Log.error("$error", []) }
+        room.on_websocket_close { _, close => std.Log.info("closed with ${close.code}") }
+        room.on_websocket_error { _, error => std.Log.error("$error") }
     }
 }
 
@@ -320,7 +320,7 @@ fn dial_securely(host: str, port: u16) needs { workers.Live } fails { std.sys.Io
 
 fn standard(id: str, order: Order, text: str, secret: str, a: [u8], b: [u8]) needs { workers.Live } fails { workers.Error, std.os.Errno, std.json.Bad } {
     std.Log.info("an order", [.Str("id", id)])
-    std.Log.error("no order", [])
+    std.Log.error("no order")
     let _ = std.json.encode(order)
     let _ = std.json.decode<Order>(text)?
     let _ = std.Uuid.v4()?
