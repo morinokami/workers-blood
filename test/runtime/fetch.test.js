@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { afterEach, test, vi } from "vite-plus/test";
 import { fetching } from "../../src/runtime/bindings/fetch.js";
 import { Event } from "../../src/runtime/event.js";
@@ -120,6 +121,26 @@ test("lets go of a response that Cloudflare drops", async () => {
     // Cloudflare sends no response of a Durable Object before the storage has all that was written.
     client.abort();
     assert.equal(isWanted, false);
+  }
+});
+
+test("listens for a client that leaves only when somebody waits for the end of the body", async () => {
+  const bytes = new TextEncoder().encode("tea");
+  for (const [body, count] of /** @type {const} */ ([
+    [null, 0],
+    [bytes, 0],
+    [new Response("tea"), 1],
+    [new Response("tea").body, 1],
+  ])) {
+    const { signal } = new AbortController();
+    const event = new FetchEvent(
+      { owner: "", env: {}, ctx: {} },
+      new Request("https://example.com/", { signal }),
+    );
+    event.respond(200, [], body);
+    assert.equal(getEventListeners(event.request.signal, "abort").length, count);
+    assert.equal(await (await event.response).text(), body ? "tea" : "");
+    event.end();
   }
 });
 

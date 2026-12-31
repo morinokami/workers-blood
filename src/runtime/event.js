@@ -24,6 +24,8 @@ export class Event {
   interrupt = () => {};
   /** `Instance.cancel` of that instance. @type {(reason: unknown) => void} */
   cancel = () => {};
+  /** `Instance.whenWaiting` of that instance. @type {(act: () => void) => void} */
+  whenWaiting = (act) => act();
   /** Whether the answer is out. From then on the handler doesn't stop because the client leaves. */
   answered = false;
   /** What the handler failed with. @type {Error | undefined} */
@@ -159,7 +161,7 @@ export class Event {
     // A Durable Object can go on for as long as it likes.
     if (this.#isWrappingUp || this.ctx.storage) return;
     this.#isWrappingUp = true;
-    this.limit("the handler went on for 30 seconds after the answer");
+    this.whenWaiting(() => this.limit("the handler went on for 30 seconds after the answer"));
   }
 
   /**

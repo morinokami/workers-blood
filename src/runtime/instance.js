@@ -66,8 +66,10 @@ export class Instance {
   #result;
   /** The promise Blood is about to `wait` for. @type {{ promise: PromiseLike<unknown>, want: number } | undefined} */
   #pending;
-  /** Throws at the point where Blood waits. @type {((reason: unknown) => void) | undefined} */
+  /** Throws at the point where Blood waits, if it does. @type {((reason: unknown) => void) | undefined} */
   #interrupt;
+  /** What to do as soon as Blood waits for something. @type {(() => void)[]} */
+  #atWait = [];
   /** @type {{ reason: unknown } | undefined} */
   #cancelled;
   /** What the next wait fails with. @type {Error | undefined} */
@@ -131,9 +133,8 @@ export class Instance {
       this.#numbers = new Map();
       this.#result = undefined;
       this.#pending = undefined;
-      // It would keep what the last wait brought.
-      this.#interrupt = undefined;
       this.#interruption = undefined;
+      this.#atWait = [];
     }
   }
 
@@ -185,6 +186,17 @@ export class Instance {
   cancel(reason) {
     this.#cancelled = { reason };
     this.#interrupt?.(reason);
+  }
+
+  /**
+   * Does `act` while Blood waits for something: now, or as soon as it does. Nothing else can happen before that, and on
+   * Cloudflare the clock stands still too. So a listener or a timer is only needed then. Many programs never wait, or not
+   * any more once they have answered.
+   * @param {() => void} act
+   */
+  whenWaiting(act) {
+    if (this.#interrupt) act();
+    else this.#atWait.push(act);
   }
 
   /**
@@ -329,6 +341,8 @@ export class Instance {
       if (this.#cancelled) throw this.#cancelled.reason;
       if (error === this.#interruption) this.#interruption = undefined;
       return this.#fail(error);
+    } finally {
+      this.#interrupt = undefined;
     }
     try {
       return this.#settle(value, pending.want);
@@ -350,6 +364,8 @@ export class Instance {
       // A Durable Object couldn't sleep before it goes off.
       clearTimeout(timer);
       if (this.#cancelled) throw this.#cancelled.reason;
+    } finally {
+      this.#interrupt = undefined;
     }
   }
 
@@ -360,6 +376,8 @@ export class Instance {
    * @returns {Promise<T>}
    */
   #interruptible(promise) {
+    for (const act of this.#atWait) act();
+    this.#atWait.length = 0;
     return new Promise((resolve, reject) => {
       this.#interrupt = reject;
       promise.then(resolve, reject);
@@ -561,16 +579,25 @@ export class Pool {
     event.begin(this.#tracing);
     event.interrupt = (error) => instance.interrupt(error);
     event.cancel = (reason) => instance.cancel(reason);
-    const leave = () => (event.answered ? event.wrapUp() : event.cancel(event.signal?.reason));
-    if (event.signal?.aborted) leave();
-    else event.signal?.addEventListener("abort", leave);
+    event.whenWaiting = (act) => instance.whenWaiting(act);
+    const { signal } = event;
+    const leave = () => (event.answered ? event.wrapUp() : event.cancel(signal?.reason));
+    let isListening = false;
+    if (signal?.aborted) leave();
+    else if (signal)
+      instance.whenWaiting(() => {
+        // Something that the program called can have aborted it.
+        if (signal.aborted) return leave();
+        isListening = true;
+        signal.addEventListener("abort", leave);
+      });
     try {
       // When this throws, the instance is left to the garbage collector.
       await instance.run(event);
     } finally {
       // From here on, the instance can have another event.
-      event.interrupt = event.cancel = () => {};
-      event.signal?.removeEventListener("abort", leave);
+      event.interrupt = event.cancel = event.whenWaiting = () => {};
+      if (isListening) signal?.removeEventListener("abort", leave);
       event.end();
     }
     if (instance.isReusable && this.#idle.length < MAX_IDLE_INSTANCES) this.#idle.push(instance);

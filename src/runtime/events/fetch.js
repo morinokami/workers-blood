@@ -139,6 +139,8 @@ export class FetchEvent extends Event {
     this.#response.resolve(response);
     this.webSocket = response.webSocket;
     this.answered = true;
+    // Nobody waits for the end of a body that is complete.
+    if (body === null || body instanceof Uint8Array) return;
     // Cloudflare drops the response when the client is gone by now, or leaves before Cloudflare sends it.
     const { signal } = this.#request;
     if (signal?.aborted) void abandon(response);

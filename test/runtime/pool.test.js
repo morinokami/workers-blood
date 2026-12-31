@@ -4,6 +4,9 @@ import { afterEach, beforeEach, test, vi } from "vite-plus/test";
 import { Event } from "../../src/runtime/event.js";
 import { IMPORT_MODULE, Pool } from "../../src/runtime/instance.js";
 
+// Without a limit, one that hangs would do so for minutes.
+vi.setConfig({ testTimeout: 5000 });
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -24,7 +27,7 @@ beforeEach(() => {
 });
 
 const I32 = 0x7f;
-const number = (/** @type {number} */ value) => [0x41, value];
+const number = (/** @type {number} */ value) => [0x41, value & 0x7f];
 const text = (/** @type {string} */ value) => [value.length, ...Buffer.from(value)];
 const section = (/** @type {number} */ id, /** @type {number[][]} */ ...parts) => [
   id,
@@ -32,25 +35,40 @@ const section = (/** @type {number} */ id, /** @type {number[][]} */ ...parts) =
   ...parts.flat(),
 ];
 
-// Calls the method `work` of the event, and traps when that throws.
-const main = [
-  [0],
-  [0, 1, 0, "work".length, 0, 0, 0, 0, 0].flatMap(number),
-  [0x10, 0],
+/** Calls a method of the event, waits for it when it returns a promise, and traps when it fails. */
+const calling = (/** @type {number} */ name) => [
+  [0, 1, name, 4, 0, 0, 0, 0, 0].flatMap(number),
+  [0x10, 0, 0x22, 0],
+  [...number(-2), 0x46, 0x04, I32, 0x10, 1, 0x05, 0x20, 0, 0x0b],
   [...number(0), 0x48, 0x04, 0x40, 0x00, 0x0b],
-  [...number(0), 0x0b],
-].flat();
+];
+// The names of the methods are `work` and `more`, and have four letters each.
+const main = [[0], ...calling(0), ...calling(4), [...number(0), 0x0b]].flat();
 const program = new wasm.Module(
   Uint8Array.from(
     [
       [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
-      section(1, [2, 0x60, 9, ...Array(9).fill(I32), 1, I32, 0x60, 3, I32, I32, I32, 1, I32]),
-      section(2, [1], text(IMPORT_MODULE), text("call"), [0, 0]),
-      section(3, [1, 1]),
+      section(
+        1,
+        [3, 0x60, 9, ...Array(9).fill(I32), 1, I32],
+        [0x60, 0, 1, I32],
+        [0x60, 3, I32, I32, I32, 1, I32],
+      ),
+      section(
+        2,
+        [2],
+        text(IMPORT_MODULE),
+        text("call"),
+        [0, 0],
+        text(IMPORT_MODULE),
+        text("wait"),
+        [0, 1],
+      ),
+      section(3, [1, 2]),
       section(5, [1, 0, 1]),
-      section(7, [2], text("main"), [0, 1], text("memory"), [2, 0]),
+      section(7, [2], text("main"), [0, 2], text("memory"), [2, 0]),
       section(10, [1, main.length], main),
-      section(11, [1, 0, ...number(0), 0x0b], text("work")),
+      section(11, [1, 0, ...number(0), 0x0b], text("workmore")),
     ].flat(),
   ),
 );
@@ -59,18 +77,25 @@ const program = new wasm.Module(
 const waited = [];
 
 /**
- * @param {(event: Event) => void} work what Blood does about the event
+ * @param {(event: Event) => unknown} work what Blood does about the event. For a promise, it waits
  * @param {AbortSignal} [signal]
+ * @param {(event: Event) => unknown} [more] what it does after that
  */
-function eventThat(work, signal) {
+function eventThat(work, signal, more = () => {}) {
   const ctx = { waitUntil: (/** @type {Promise<unknown>} */ promise) => waited.push(promise) };
   const event = new Event("fetch", { owner: "", env: {}, ctx });
-  return Object.assign(event, { signal, work: () => work(event) });
+  return Object.assign(event, { signal, work: () => work(event), more: () => more(event) });
 }
 
 const breaks = () => {
   throw new Error("this makes the program trap");
 };
+
+/** Resolves when the program waits for the `work` that calls this. */
+const waiting = () => Promise.resolve();
+
+/** What never comes. */
+const forever = new Promise(() => {});
 
 test("keeps an instance after a handler failed, and drops it after a trap", async () => {
   const pool = new Pool(program);
@@ -101,9 +126,10 @@ test("gives a handler some time when the client leaves after the answer", async 
   const client = new AbortController();
   /** @type {unknown[]} */
   const reasons = [];
-  const event = eventThat(() => {
+  const event = eventThat(async () => {
     event.answered = true;
     event.cancel = (reason) => reasons.push(reason);
+    await waiting();
     client.abort();
     vi.advanceTimersByTime(28_999);
     assert.deepEqual(reasons, []);
@@ -113,20 +139,103 @@ test("gives a handler some time when the client leaves after the answer", async 
   assert.match(String(reasons), /^Error: the handler went on for 30 seconds after the answer/);
 });
 
+test("gives a handler the same time when the client left before the first wait", async () => {
+  vi.useFakeTimers();
+  const pool = new Pool(program);
+  const client = new AbortController();
+  const answers = eventThat(async (event) => {
+    event.answered = true;
+    client.abort(new Error("the client left"));
+    await waiting();
+    assert.equal(vi.getTimerCount(), 1);
+    vi.advanceTimersByTime(29_000);
+    await forever;
+  }, client.signal);
+  await assert.rejects(pool.run(answers), /the handler went on for 30 seconds after the answer/);
+});
+
+test("has a timer for the time after the answer only if the handler still waits for something", async () => {
+  vi.useFakeTimers();
+  const pool = new Pool(program);
+  await pool.run(eventThat((event) => event.wrapUp()));
+  assert.equal(vi.getTimerCount(), 0);
+  const late = pool.run(
+    eventThat(async (event) => {
+      event.wrapUp();
+      assert.equal(vi.getTimerCount(), 0);
+      await waiting();
+      assert.equal(vi.getTimerCount(), 1);
+      vi.advanceTimersByTime(29_000);
+      await forever;
+    }),
+  );
+  await assert.rejects(late, /the handler went on for 30 seconds after the answer/);
+  const answersLater = eventThat(async (event) => {
+    await waiting();
+    event.wrapUp();
+    assert.equal(vi.getTimerCount(), 1);
+  });
+  await pool.run(answersLater);
+  assert.equal(vi.getTimerCount(), 0);
+  const waitsTwice = eventThat(
+    (event) => (event.wrapUp(), Promise.resolve()),
+    undefined,
+    async () => {
+      await waiting();
+      assert.equal(vi.getTimerCount(), 1);
+    },
+  );
+  await pool.run(waitsTwice);
+});
+
+test("stops where it waits when the client leaves, and listens for that only then", async () => {
+  const pool = new Pool(program);
+  const client = new AbortController();
+  const listeners = () => getEventListeners(client.signal, "abort").length;
+  const left = pool.run(
+    eventThat(async () => {
+      assert.equal(listeners(), 0);
+      await waiting();
+      assert.equal(listeners(), 1);
+      client.abort(new Error("the client left"));
+      await forever;
+    }, client.signal),
+  );
+  await assert.rejects(left, /the client left/);
+  assert.equal(listeners(), 0);
+  await pool.run(eventThat(() => {}));
+  assert.equal(instances, 2);
+});
+
+test("stops where it waits when the client left before that", async () => {
+  const pool = new Pool(program);
+  const client = new AbortController();
+  const leaves = () => (client.abort(new Error("the client left")), forever);
+  await assert.rejects(pool.run(eventThat(leaves, client.signal)), /the client left/);
+});
+
 test("forgets a client that got its answer", async () => {
   const pool = new Pool(program);
   const client = new AbortController();
+  const listeners = () => getEventListeners(client.signal, "abort").length;
+  await pool.run(eventThat(() => Promise.resolve(), client.signal));
+  assert.equal(listeners(), 0);
+  // Without a wait, nobody listened, and then it is too late.
   await pool.run(eventThat(() => {}, client.signal));
-  assert.equal(getEventListeners(client.signal, "abort").length, 0);
+  const next = eventThat(async () => {
+    await waiting();
+    assert.equal(listeners(), 0);
+  });
+  await pool.run(next);
   client.abort();
   await pool.run(eventThat(() => {}));
   assert.equal(instances, 1);
 });
 
-test("doesn't hand on an instance whose client left at the very end", async () => {
+test("doesn't hand on an instance that was cancelled after its last wait", async () => {
   const pool = new Pool(program);
-  const client = new AbortController();
-  await pool.run(eventThat(() => client.abort(new Error("the first client left")), client.signal));
+  const cancelled = (/** @type {Event} */ event) => event.cancel(new Error("the time is up"));
+  await pool.run(eventThat(() => Promise.resolve(), undefined, cancelled));
   await pool.run(eventThat(() => {}));
   assert.equal(instances, 2);
 });
