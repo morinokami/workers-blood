@@ -5,9 +5,9 @@ SQLite database of its own. For both, you write queries with Blood's package [`s
 
 ```blood
 @derive(sql.Row, std.Json, Eq, Show)
-struct Note { id: i64, text: str, written_at: str }
+priv struct Note { id: i64, text: str, written_at: str }
 
-fn search(word: str) -> Vec<Note> needs { sql.Db } fails { sql.Error } {
+priv fn search(word: str) -> Vec<Note> needs { sql.Db } fails { sql.Error } {
     sql"SELECT * FROM notes WHERE instr(text, $word) ORDER BY id DESC LIMIT 50".query_as<Note>()?
 }
 ```
@@ -67,7 +67,7 @@ A batch sends several statements at once, and either all of them count or none:
 
 ```blood
 /// Moves a note to the trash. A batch does everything or nothing, so no note gets lost on the way.
-fn throw_away(id: i64) needs { sql.Db } fails { sql.Error } {
+priv fn throw_away(id: i64) needs { sql.Db } fails { sql.Error } {
     let batch = sql.batch()
     let _ = batch.exec(sql"INSERT INTO trash SELECT * FROM notes WHERE id = $id")
     let deleted = batch.exec(sql"DELETE FROM notes WHERE id = $id")
@@ -136,7 +136,7 @@ When the query works, but its rows don't fit the program, there is nothing in th
 What a client gets to know is up to the handler:
 
 ```blood
-fn handle(req: workers.Request) -> workers.Response needs { sql.Db, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { sql.Db, workers.Streams } fails { workers.Error } {
     let text = req.text()?
     answer(req, text) catch {
         sql.Error.NotFound => fail workers.Error { status: 404, message: "there is no such note" }

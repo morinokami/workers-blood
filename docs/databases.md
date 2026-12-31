@@ -39,7 +39,7 @@ handled:
 Inside, whatever has `needs { sql.Db }` can use the database:
 
 ```blood
-fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
+priv fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
     let entries: Vec<Entry> = sql"SELECT id, name, said FROM guestbook ORDER BY id DESC LIMIT 20".query_as()?
     workers.Response.json(entries)
 }

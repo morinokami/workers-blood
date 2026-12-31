@@ -1,6 +1,6 @@
 namespace app
 
-fn handle(req: workers.Request) -> workers.Response {
+priv fn handle(req: workers.Request) -> workers.Response {
     match req.path() {
         "/" => .text("Hello from Blood!\n")
         _ => .text("Not found\n", status: 404)

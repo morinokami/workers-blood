@@ -6,9 +6,9 @@
 ///     curl http://localhost:8787/
 namespace kv_example
 
-const LINKS: workers.Kv.Namespace = workers.kv("LINKS")
+priv const LINKS: workers.Kv.Namespace = workers.kv("LINKS")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Streams } fails { workers.Error } {
     let slug = req.path()[1..].clone()
     match req.method {
         .Get if slug == "" => .json([key.name.clone() for key in LINKS.list()?.keys])

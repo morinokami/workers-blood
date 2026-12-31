@@ -15,25 +15,25 @@
 namespace d1_example
 
 @derive(sql.Row, std.Json, Eq, Show)
-struct Note { id: i64, text: str, written_at: str }
+priv struct Note { id: i64, text: str, written_at: str }
 
-fn search(word: str) -> Vec<Note> needs { sql.Db } fails { sql.Error } {
+priv fn search(word: str) -> Vec<Note> needs { sql.Db } fails { sql.Error } {
     sql"SELECT * FROM notes WHERE instr(text, $word) ORDER BY id DESC LIMIT 50".query_as<Note>()?
 }
 
-fn write(text: str) -> Note needs { sql.Db } fails { sql.Error } {
+priv fn write(text: str) -> Note needs { sql.Db } fails { sql.Error } {
     sql"INSERT INTO notes (text) VALUES ($text) RETURNING *".returning_one<Note>()?
 }
 
 /// Moves a note to the trash. A batch does everything or nothing, so no note gets lost on the way.
-fn throw_away(id: i64) needs { sql.Db } fails { sql.Error } {
+priv fn throw_away(id: i64) needs { sql.Db } fails { sql.Error } {
     let batch = sql.batch()
     let _ = batch.exec(sql"INSERT INTO trash SELECT * FROM notes WHERE id = $id")
     let deleted = batch.exec(sql"DELETE FROM notes WHERE id = $id")
     if batch.run()?.exec(deleted)? == 0 { fail .NotFound }
 }
 
-fn answer(req: workers.Request, text: str) -> workers.Response needs { sql.Db } fails { sql.Error } {
+priv fn answer(req: workers.Request, text: str) -> workers.Response needs { sql.Db } fails { sql.Error } {
     match (req.method, req.path()) {
         (.Get, "/notes") => .json(search(req.query("search") ?? "")?)
         (.Post, "/notes") => .json(write(text)?, status: 201)
@@ -48,7 +48,7 @@ fn answer(req: workers.Request, text: str) -> workers.Response needs { sql.Db } 
 }
 
 /// Queries fail with a `sql.Error`. Here it becomes what the client gets to know.
-fn handle(req: workers.Request) -> workers.Response needs { sql.Db, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { sql.Db, workers.Streams } fails { workers.Error } {
     let text = req.text()?
     answer(req, text) catch {
         sql.Error.NotFound => fail workers.Error { status: 404, message: "there is no such note" }

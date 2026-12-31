@@ -6,7 +6,7 @@
 ///     curl -c jar -b jar http://localhost:8787/items
 namespace router_example
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fails { workers.Error } {
     // The client can send any cookie, so one that is no list is as good as none.
     let items: Vec<str> = std.json.decode(req.cookie("items") ?? "[]") ?? []
 
@@ -26,7 +26,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Streams } fa
     r.finish()
 }
 
-fn save(items: Vec<str>) -> workers.Response {
+priv fn save(items: Vec<str>) -> workers.Response {
     let month = std.time.seconds(30 * 24 * 60 * 60)
     workers.Response.json(items).with_cookie("items", std.json.encode(items), max_age: .Some(month))
 }

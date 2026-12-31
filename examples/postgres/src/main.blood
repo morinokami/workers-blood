@@ -10,26 +10,26 @@
 namespace postgres_example
 
 @derive(std.Json)
-struct Visit { name: str, said: str }
+priv struct Visit { name: str, said: str }
 
 @derive(Show, sql.Row, std.Json)
-struct Entry { id: i64, name: str, said: str }
+priv struct Entry { id: i64, name: str, said: str }
 
-const DB: workers.Hyperdrive = workers.hyperdrive("DB")
+priv const DB: workers.Hyperdrive = workers.hyperdrive("DB")
 
-const TABLE: str = "CREATE TABLE IF NOT EXISTS guestbook (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, said TEXT NOT NULL)"
+priv const TABLE: str = "CREATE TABLE IF NOT EXISTS guestbook (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, said TEXT NOT NULL)"
 
-fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
+priv fn entries() -> workers.Response needs { sql.Db } fails { sql.Error } {
     let entries: Vec<Entry> = sql"SELECT id, name, said FROM guestbook ORDER BY id DESC LIMIT 20".query_as()?
     workers.Response.json(entries)
 }
 
-fn sign(visit: Visit) -> workers.Response needs { sql.Db } fails { sql.Error } {
+priv fn sign(visit: Visit) -> workers.Response needs { sql.Db } fails { sql.Error } {
     let query = sql"INSERT INTO guestbook (name, said) VALUES (${visit.name}, ${visit.said}) RETURNING id, name, said"
     workers.Response.json(query.returning_one<Entry>()?, status: 201)
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let visit: Option<Visit> = if req.method is .Post { .Some(req.json()?) } else { .None }
     let url = DB.connection_string()?
     let config = pg.Config.from_url(url) catch { e => fail workers.Error { message: "$e" } }

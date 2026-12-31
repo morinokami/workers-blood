@@ -62,11 +62,11 @@ end of the connection, and the response that takes the other end to the client:
 ```blood
 /// What a room keeps with the socket of everybody in it.
 @derive(std.Json)
-struct Member { name: str }
+priv struct Member { name: str }
 
 // ...
 
-fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     let name = req.query("name") ?? fail workers.Error { status: 400, message: "say who you are, as in ?name=Ada" }
     let (socket, response) = workers.accept_websocket(req)?
     socket.attach(Member { name })?
@@ -78,7 +78,7 @@ fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } f
 An object has no memory between two events. What it should know about a client goes into `attach`, and `workers.websockets` finds the clients again:
 
 ```blood
-fn tell(news: News) needs { workers.WebSockets } fails { workers.Error } {
+priv fn tell(news: News) needs { workers.WebSockets } fails { workers.Error } {
     for socket in workers.websockets()? { socket.send_json(news)? }
 }
 ```

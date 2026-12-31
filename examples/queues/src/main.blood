@@ -7,13 +7,13 @@
 /// It has 100 of everything. When somebody orders more, the log shows how it tries that order again.
 namespace queues_example
 
-const ORDERS: workers.Queue = workers.queue("ORDERS")
-const PARCELS: workers.Kv.Namespace = workers.kv("PARCELS")
+priv const ORDERS: workers.Queue = workers.queue("ORDERS")
+priv const PARCELS: workers.Kv.Namespace = workers.kv("PARCELS")
 
 @derive(std.Json, Eq, Show)
-struct Order { id: str, item: str, count: u64 }
+priv struct Order { id: str, item: str, count: u64 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Queues, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.Queues, workers.Streams } fails { workers.Error } {
     let id = req.path()[1..].clone()
     match req.method {
         .Post => {
@@ -30,7 +30,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Kv, workers.
     }
 }
 
-fn pack(message: workers.Queue.Message) needs { workers.Kv } fails { workers.Error } {
+priv fn pack(message: workers.Queue.Message) needs { workers.Kv } fails { workers.Error } {
     let order: Order = message.json()?
     if order.count > 100 { fail workers.Error { message: "there aren't ${order.count} of ${order.item}" } }
     PARCELS.put(order.id, "${order.count} x ${order.item}\n")?

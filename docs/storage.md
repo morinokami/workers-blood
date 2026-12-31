@@ -13,10 +13,10 @@ exports: { Counter: exports.durableObject({ storage: "sqlite" }) },
 This counter starts again from zero when nobody has counted for five seconds:
 
 ```blood
-fn count() -> i64 needs { workers.Storage } fails { workers.Error } { workers.Storage.get<i64>("count")? ?? 0 }
+priv fn count() -> i64 needs { workers.Storage } fails { workers.Error } { workers.Storage.get<i64>("count")? ?? 0 }
 
 /// However many requests come at once, nobody else counts between these lines.
-fn add(n: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn add(n: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     let total = count()? + n
     workers.Storage.put("count", total)?
     // This moves the alarm if it is already set.

@@ -47,7 +47,7 @@ Declare the API as a service, implement it as a layer, and let `workers.http.on_
 
 ```blood
 @derive(http.Api)
-service Notes {
+pub service Notes {
     @http.get(path: "/notes")
     fn list() -> Vec<str> fails { StoreError }
 
@@ -62,15 +62,15 @@ service Notes {
 
 /// The notes are out of reach. Clients only see the status.
 @derive(Copy, Show)
-struct StoreError {}
+pub struct StoreError {}
 
 impl http.Status for StoreError {
     fn status(_e: Self) -> u16 { 503 }
 }
 
-const STORE: workers.Kv.Namespace = workers.kv("NOTES")
+priv const STORE: workers.Kv.Namespace = workers.kv("NOTES")
 
-layer Notes.InKv: Notes needs { workers.Kv, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer Notes.InKv: Notes needs { workers.Kv, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     // ...
     fn get(id: str) -> Note fails { NotFound, StoreError } {
         let note = STORE.get_json<Note>(id) catch { e => fail store_error(e) }
@@ -79,7 +79,7 @@ layer Notes.InKv: Notes needs { workers.Kv, std.sys.Clock, std.sys.Random, std.s
     // ...
 }
 
-fn store_error(e: workers.Error) -> StoreError needs { std.sys.Stdio } {
+priv fn store_error(e: workers.Error) -> StoreError needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("KV: $e")
     StoreError {}
 }

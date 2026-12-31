@@ -5,27 +5,27 @@
 ///     npx wscat -c 'ws://localhost:8787/rooms/blood?name=Ada'
 namespace chat_example
 
-const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
+priv const ROOMS: workers.DurableObject.Namespace = workers.durable_objects("Room")
 
 /// What a room keeps with the socket of everybody in it.
 @derive(std.Json)
-struct Member { name: str }
+priv struct Member { name: str }
 
 /// What a room tells everybody in it.
 @derive(std.Json)
 @std.Json(tag: "type", rename_all: "lowercase")
-enum News {
+priv enum News {
     /// Who is there now, because somebody came or went.
     Here { names: Vec<str> }
     Said { name: str, text: str }
 }
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
     let room = req.path().strip_prefix("/rooms/") ?? return .empty(404)
     ROOMS.get_by_name(room).fetch(req)?
 }
 
-fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
+priv fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } fails { workers.Error } {
     let name = req.query("name") ?? fail workers.Error { status: 400, message: "say who you are, as in ?name=Ada" }
     let (socket, response) = workers.accept_websocket(req)?
     socket.attach(Member { name })?
@@ -33,24 +33,24 @@ fn join(req: workers.Request) -> workers.Response needs { workers.WebSockets } f
     response
 }
 
-fn hear(
+priv fn hear(
     from: workers.WebSocket, message: workers.WebSocket.Message,
 ) needs { workers.WebSockets } fails { workers.Error } {
     if message is .Text(text) { tell(.Said { name: name_of(from)?, text: text.clone() })? }
 }
 
-fn tell_who_is_here() needs { workers.WebSockets } fails { workers.Error } {
+priv fn tell_who_is_here() needs { workers.WebSockets } fails { workers.Error } {
     let names = [name_of(socket)? for socket in workers.websockets()?]
     names.sort()
     tell(.Here { names })?
 }
 
-fn name_of(socket: workers.WebSocket) -> str needs { workers.WebSockets } fails { workers.Error } {
+priv fn name_of(socket: workers.WebSocket) -> str needs { workers.WebSockets } fails { workers.Error } {
     let member: Option<Member> = socket.attachment()?
     if member is .Some(m) { m.name.clone() } else { "somebody" }
 }
 
-fn tell(news: News) needs { workers.WebSockets } fails { workers.Error } {
+priv fn tell(news: News) needs { workers.WebSockets } fails { workers.Error } {
     for socket in workers.websockets()? { socket.send_json(news)? }
 }
 

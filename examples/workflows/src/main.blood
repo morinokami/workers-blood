@@ -14,15 +14,15 @@
 ///         -d $'From: ada@example.com\nTo: leave@example.com\nMessage-ID: <1@example.com>\n\nEnough'
 namespace workflows_example
 
-const SIGNUPS: workers.Workflow = workers.workflow("Signup")
-const MAIL: workers.Email.Binding = workers.email("MAIL")
-const READERS: workers.Kv.Namespace = workers.kv("READERS")
+priv const SIGNUPS: workers.Workflow = workers.workflow("Signup")
+priv const MAIL: workers.Email.Binding = workers.email("MAIL")
+priv const READERS: workers.Kv.Namespace = workers.kv("READERS")
 
 /// Where people reach this Worker. The link in the mail begins with it, so before you deploy, write the address on
 /// Cloudflare here.
-const SITE: str = "http://localhost:8787"
+priv const SITE: str = "http://localhost:8787"
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let id = req.path()[1..].clone()
     match req.method {
         .Post if id == "" => {
@@ -47,7 +47,7 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails
 
 /// What happens to a sign-up. After the wait, Cloudflare may start this again from the top, but the steps that are done
 /// only return their results then. So the mail isn't sent again.
-fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+priv fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
     let address: str = run.params()?
     run.do("ask") { try ask(address, run.id) }?
     let answer = try run.wait_for_event<bool>("the answer", type: "yes", timeout: std.time.seconds(3 * 24 * 60 * 60))
@@ -57,7 +57,7 @@ fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Err
     run.command("put on the list") { try READERS.put(address, "") }?
 }
 
-fn ask(address: str, id: str) -> str needs { workers.Live } fails { workers.Error } {
+priv fn ask(address: str, id: str) -> str needs { workers.Live } fails { workers.Error } {
     MAIL.send(
         from: .{ email: "news@example.com", name: .Some("The newsletter") },
         to: [.new(address)],
@@ -68,7 +68,7 @@ fn ask(address: str, id: str) -> str needs { workers.Live } fails { workers.Erro
 }
 
 /// Anybody can send a mail in the name of somebody else. All that comes of it here is one newsletter less.
-fn leave(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
+priv fn leave(message: workers.Email.Incoming) needs { workers.Live } fails { workers.Error } {
     if message.to != "leave@example.com" { return message.reject("nobody reads this mail") }
     READERS.delete(message.from)?
 }

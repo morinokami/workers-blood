@@ -7,9 +7,9 @@
 ///     curl -X DELETE http://localhost:8787/photo.png
 namespace r2_example
 
-const FILES: workers.R2.Bucket = workers.r2("FILES")
+priv const FILES: workers.R2.Bucket = workers.r2("FILES")
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.R2, workers.Streams } fails { workers.Error } {
     let name = ""
     std.enc.push_percent_decode_lossy(mut name, req.path()[1..])
     match req.method {

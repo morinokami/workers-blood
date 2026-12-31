@@ -14,17 +14,17 @@ triggers: [triggers.queue({ name: "orders" })],
 `npx cf queues create --queue-name orders` before you deploy it.
 
 ```blood
-const ORDERS: workers.Queue = workers.queue("ORDERS")
-const PARCELS: workers.Kv.Namespace = workers.kv("PARCELS")
+priv const ORDERS: workers.Queue = workers.queue("ORDERS")
+priv const PARCELS: workers.Kv.Namespace = workers.kv("PARCELS")
 
 @derive(std.Json, Eq, Show)
-struct Order { id: str, item: str, count: u64 }
+priv struct Order { id: str, item: str, count: u64 }
 ```
 
 A request sends an order with `ORDERS.send_json(order)?` and is done. The queue hands it to `pack`, a moment later:
 
 ```blood
-fn pack(message: workers.Queue.Message) needs { workers.Kv } fails { workers.Error } {
+priv fn pack(message: workers.Queue.Message) needs { workers.Kv } fails { workers.Error } {
     let order: Order = message.json()?
     if order.count > 100 { fail workers.Error { message: "there aren't ${order.count} of ${order.item}" } }
     PARCELS.put(order.id, "${order.count} x ${order.item}\n")?

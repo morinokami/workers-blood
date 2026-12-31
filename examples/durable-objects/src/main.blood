@@ -6,11 +6,11 @@
 ///     sleep 6; curl http://localhost:8787/apples
 namespace durable_objects_example
 
-const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
+priv const COUNTERS: workers.DurableObject.Namespace = workers.durable_objects("Counter")
 
 // What the Worker does.
 
-fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fails { workers.Error } {
     let counter = COUNTERS.get_by_name(req.path())
     let count: i64 = match req.method {
         .Get => counter.call("count")?
@@ -22,10 +22,10 @@ fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch } fail
 
 // What a counter does.
 
-fn count() -> i64 needs { workers.Storage } fails { workers.Error } { workers.Storage.get<i64>("count")? ?? 0 }
+priv fn count() -> i64 needs { workers.Storage } fails { workers.Error } { workers.Storage.get<i64>("count")? ?? 0 }
 
 /// However many requests come at once, nobody else counts between these lines.
-fn add(n: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+priv fn add(n: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     let total = count()? + n
     workers.Storage.put("count", total)?
     // This moves the alarm if it is already set.
