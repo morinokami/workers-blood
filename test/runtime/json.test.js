@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "vite-plus/test";
+import { afterEach, test, vi } from "vite-plus/test";
 import { json, parseJson } from "../../src/runtime/json.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 test("keeps every digit of an integer, in both directions", () => {
   for (const text of [
@@ -12,6 +16,41 @@ test("keeps every digit of an integer, in both directions", () => {
   }
   assert.equal(parseJson("9007199254740993"), 9007199254740993n);
   assert.equal(parseJson("9007199254740991"), 9007199254740991);
+});
+
+test("finds a large integer wherever a number can begin", () => {
+  // JavaScript would round each of them: the smallest one, and those around the first with 17 digits.
+  for (const digits of ["9007199254740993", "9999999999999999", "10000000000000001"]) {
+    for (const integer of [digits, `-${digits}`]) {
+      for (const text of [
+        integer,
+        `\r\n\t ${integer}`,
+        `[${integer}]`,
+        `[ ${integer}, "1" ]`,
+        `["1",${integer}]`,
+        `["1",\n  ${integer}\n]`,
+        `{"id":${integer}}`,
+        `{"id" : ${integer}}`,
+      ]) {
+        assert.equal(json(parseJson(text)), text.replaceAll(/\s/g, ""));
+      }
+    }
+  }
+});
+
+test("goes through the values only when there can be a large integer", () => {
+  const parse = vi.spyOn(JSON, "parse");
+  const stringify = vi.spyOn(JSON, "stringify");
+  for (const text of [
+    '{"1234567890123456789":"1234567890123456789"}',
+    "[0.8444218515250481,-1.2345678901234568e+26]",
+    '{"at":1767225600000000}',
+  ]) {
+    assert.equal(json(parseJson(text)), text);
+  }
+  for (const [, eachValue] of [...parse.mock.calls, ...stringify.mock.calls])
+    assert.equal(eachValue, undefined);
+  assert.equal(parse.mock.calls.length + stringify.mock.calls.length, 6);
 });
 
 test("leaves other numbers to JavaScript", () => {
@@ -32,6 +71,8 @@ test("doesn't pass a number for an integer that it may not have been", () => {
     json({ id: 2n ** 60n, size: 2 ** 60 }),
     '{"id":1152921504606846976,"size":1.152921504606847e+18}',
   );
+  assert.equal(json(2 ** 53), "9.007199254740992e+15");
+  assert.equal(json({ size: 2 ** 60 }), '{"size":1.152921504606847e+18}');
   assert.equal(
     json({ 1234567890123456: "1234567890123456", n: 1.5 }),
     '{"1234567890123456":"1234567890123456","n":1.5}',

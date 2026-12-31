@@ -1,15 +1,27 @@
 // JSON that doesn't round. Blood's integers have 64 bits, and a JavaScript number is exact only up to 2^53, so
 // an integer past that is a BigInt in JavaScript. A number past 2^53 is one that may have been rounded before.
 
-/** JSON without a long run of digits has no such integer, and `JSON.parse` is much quicker alone. */
-const LONG_NUMBER = /\d{16}/;
+/** Every integer past 2^53 has at least so many. Among other numbers, V8 finds them several times as fast as `\d{16}`. */
+const SIXTEEN_DIGITS = new RegExp("\\d".repeat(16));
+/**
+ * The beginning of a number that can be one: with 17 digits, or with 16 from 9 on. An ID in quotes doesn't begin like
+ * that, nor does a fraction or a time in microseconds. A string can look as if it had such a number, which only takes
+ * longer.
+ */
+const LARGE_INTEGER = /(?:^|[[:,])\s*-?(?:9\d{15}|\d{17})/;
+
+/**
+ * Whether there can be an integer past 2^53 in JSON. Without one, `JSON.parse` and `JSON.stringify` are much quicker alone.
+ * @param {string} text
+ */
+const mayHaveLargeInteger = (text) => SIXTEEN_DIGITS.test(text) && LARGE_INTEGER.test(text);
 
 /**
  * @param {string} text
  * @returns {any}
  */
 export function parseJson(text) {
-  return LONG_NUMBER.test(text)
+  return mayHaveLargeInteger(text)
     ? JSON.parse(text, /** @type {any} */ (reviveInteger))
     : JSON.parse(text);
 }
@@ -23,7 +35,7 @@ export function json(value) {
   if (value === undefined || value === null) return undefined;
   try {
     const text = JSON.stringify(value);
-    if (!LONG_NUMBER.test(text)) return text;
+    if (!mayHaveLargeInteger(text)) return text;
   } catch {
     // It has a BigInt, or something else that has no JSON form, about which this throws again.
   }
