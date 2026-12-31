@@ -13,10 +13,10 @@ fn migrate() needs { sql.Db } fails { sql.Error } {
 }
 
 fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         if tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")? == 0 { fail .NotFound }
         if tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")? == 0 { fail .NotFound }
-    })?
+    }?
 }
 
 fn transfer_as_asked(call: workers.Call) needs { sql.Db, workers.Js } fails { workers.Error } {
@@ -37,14 +37,14 @@ fn give(to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
 /// Takes its time in a transaction, and may trap there.
 fn move_slowly(req: workers.Request) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     give("ada", 1)?
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         provide { sql.InTx(tx.id()) } {
             give("ada", -1)?
             std.time.sleep(std.time.millis(300))
             assert req.query("do") != .Some("trap")
             give("bob", 1)?
         }
-    })?
+    }?
     // Without a client, it ends here.
     std.time.sleep(std.time.millis(10))
     give("bob", 1)?
@@ -56,14 +56,14 @@ fn trap_in_two(sql_is_inside: bool) needs { sql.Db, workers.Storage } fails { sq
     if sql_is_inside {
         let _: Option<()> = try workers.Storage.transaction() { trap_in_sql()? }
     }
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         let _ = tx.exec(sql"UPDATE accounts SET money = 0")?
         let _ = try workers.Storage.transaction() { assert false }
-    })?
+    }?
 }
 
 fn trap_in_sql() needs { sql.Db } fails { sql.Error } {
-    sql.tx(|mut tx: sql.Tx| -> () { assert tx.exec(sql"UPDATE accounts SET money = 0")? == 0 })?
+    sql.tx() { mut tx => assert tx.exec(sql"UPDATE accounts SET money = 0")? == 0 }?
 }
 
 /// Leaves a transaction open, with a savepoint in it.

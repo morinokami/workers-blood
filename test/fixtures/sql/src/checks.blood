@@ -38,7 +38,7 @@ fn check(name: str) needs { sql.Db } fails { sql.Error } {
         "errors" => errors()?
         "limits" => limits()?
         "transactions" => transactions()?
-        "no-transactions" => no_transactions()?
+        "no-transactions" => no_transactions()
         "in-objects" => in_objects()?
         "only-d1" => only_d1()?
         "only-storage" => only_storage()?

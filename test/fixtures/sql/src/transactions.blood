@@ -14,7 +14,7 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
     assert money()? == "ada7 bob3"
 
     // Savepoints: one that is kept, one that isn't, and the transaction goes on after both.
-    sql.tx_write(|mut tx: sql.Tx| -> () {
+    sql.tx_write() { mut tx =>
         let _ = tx.exec(sql"INSERT INTO accounts VALUES ('eve', 0)")?
         provide { sql.InTx(tx.id()) } {
             transfer("ada", "eve", 2)?
@@ -22,19 +22,19 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
             assert money()? == "ada5 bob3 eve2"
         }
         assert tx.exec(sql"DELETE FROM accounts WHERE name = 'bob'")? == 1
-    })?
+    }?
     assert money()? == "ada5 eve2"
 
     // A savepoint that is kept goes with the transaction.
-    let failed = try sql.tx(|mut tx: sql.Tx| -> () {
+    let failed: Result<(), sql.Error> = try sql.tx() { mut tx =>
         provide { sql.InTx(tx.id()) } { transfer("ada", "eve", 1)? }
         fail .NotFound
-    })
+    }
     assert failed == .Err(.NotFound)
     assert money()? == "ada5 eve2"
 
     // There is no way around a transaction that is open.
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         assert (try give("ada", 1)) == .Err(.Busy)
         let b = sql.batch()
         let _ = b.exec(sql"DELETE FROM accounts")
@@ -42,7 +42,7 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
         assert (try sql.exec_script("DELETE FROM accounts")) == .Err(.Busy)
         assert (try transfer("ada", "eve", 1)) == .Err(.Busy)
         assert tx.scalar<i64>(sql"SELECT money FROM accounts WHERE name = 'ada'")? == 5
-    })?
+    }?
 
     // A transaction that is over, and one that never was.
     let id = sql.Db.begin(.Immediate)?
@@ -63,22 +63,22 @@ fn transactions() needs { sql.Db } fails { sql.Error } {
 
     // More rows than fit in a query.
     let rows = [i for i in 0i64..500]
-    assert sql.insert_many_chunked("accounts", ["name", "money"], rows, 100, |i, mut row| {
+    assert sql.insert_many_chunked("accounts", ["name", "money"], rows, 100) { i, mut row =>
         row.push(sql.text("n$i"))
         row.push(sql.int(i))
-    })? == 500
+    }? == 500
     let bad = [i - 250 for i in 0i64..500]
-    let inserted = try sql.insert_many_chunked("accounts", ["name", "money"], bad, 100, |i, mut row| {
+    let inserted = try sql.insert_many_chunked("accounts", ["name", "money"], bad, 100) { i, mut row =>
         row.push(sql.text("m$i"))
         row.push(sql.int(-i))
-    })
+    }
     assert inserted == .Err(.Constraint)
     assert sql"SELECT count(*) FROM accounts".scalar<i64>()? == 502
 }
 
 /// What D1 does instead.
-fn no_transactions() needs { sql.Db } fails { sql.Error } {
-    assert (try sql.tx(|mut _tx: sql.Tx| -> () { () })) == .Err(.Usage)
+fn no_transactions() needs { sql.Db } {
+    assert (try sql.tx() { mut _tx => }) == .Err(.Usage)
     assert (try sql.migrate([.{ version: 1, name: "accounts", up: "CREATE TABLE accounts (a)" }])) == .Err(.Usage)
     assert (try sql.Db.run(.In(1), .Exec, "SELECT 1", [], 0)) == .Err(.Transaction)
     assert (try sql.Db.run_batch(.In(1), [])) == .Err(.Transaction)
@@ -89,13 +89,13 @@ fn no_transactions() needs { sql.Db } fails { sql.Error } {
 /// Transactions in a Durable Object, where they go further than those of `sql.sqlite.Memory`.
 fn in_objects() needs { sql.Db } fails { sql.Error } {
     // When a batch fails, the rest of the transaction still counts.
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         let _ = tx.exec(sql"UPDATE accounts SET money = money + 1")?
         let b = sql.batch()
         let _ = b.exec(sql"UPDATE accounts SET money = money + 1")
         let _ = b.exec(sql"UPDATE accounts SET money = -1")
         assert (try { let _ = b.run_in(tx)? }) == .Err(.Constraint)
-    })?
+    }?
     assert money()? == "ada11 bob1"
     // There is a limit to how deep savepoints can be, and the transaction goes on when it is reached.
     let id = sql.Db.begin(.Deferred)?

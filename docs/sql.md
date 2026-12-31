@@ -112,10 +112,10 @@ Batches work as they do in D1. An object has transactions as well, in which the 
 
 ```blood
 fn transfer(from: str, to: str, amount: i64) needs { sql.Db } fails { sql.Error } {
-    sql.tx(|mut tx: sql.Tx| -> () {
+    sql.tx() { mut tx =>
         if tx.exec(sql"UPDATE accounts SET money = money + $amount WHERE name = $to")? == 0 { fail .NotFound }
         if tx.exec(sql"UPDATE accounts SET money = money - $amount WHERE name = $from")? == 0 { fail .NotFound }
-    })?
+    }?
 }
 ```
 
