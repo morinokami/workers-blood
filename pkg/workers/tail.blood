@@ -36,10 +36,7 @@ pub struct Trace.Exception {
 /// Tells `handler` what other Workers did, after they did it: those that have this one in their configuration, as in
 /// `tailConsumers: [{ worker: "<this Worker>" }]`.
 pub fn on_tail<O: Outcome>(handler: [Trace] -> O) needs { Js } {
-    if !is_event("tail") { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    let traces = [r.trace() for _ in 0..r.int()]
-    finish(handler(traces))
+    on_event("tail") { r => handler([r.trace() for _ in 0..r.int()]) }
 }
 
 /// The other half of `describeTrace` in `src/runtime/events/tail.js`.

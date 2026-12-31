@@ -51,9 +51,9 @@ pub struct DurableObject.Alarm {
 /// Runs `handler` when the time comes that the object set an alarm to. When it fails, the alarm goes off up to
 /// six more times, first after two seconds and then twice as long each time.
 pub fn DurableObject.on_alarm<O: Outcome>(o: DurableObject, handler: DurableObject.Alarm -> O) needs { Js } {
-    if !is_event("alarm", o.name) { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    finish(handler(DurableObject.Alarm { retry_count: r.int(), scheduled_time: r.option_timestamp() }))
+    on_event("alarm", o.name) { r =>
+        handler(DurableObject.Alarm { retry_count: r.int(), scheduled_time: r.option_timestamp() })
+    }
 }
 
 /// Handles what clients send on the WebSockets that the object accepted. See `workers.accept_websocket`.
@@ -63,28 +63,19 @@ pub fn DurableObject.on_alarm<O: Outcome>(o: DurableObject, handler: DurableObje
 pub fn DurableObject.on_websocket_message<O: Outcome>(
     o: DurableObject, handler: (WebSocket, WebSocket.Message) -> O,
 ) needs { Js } {
-    if !is_event("webSocketMessage", o.name) { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    let socket = r.websocket()
-    finish(handler(socket, r.message()))
+    on_event("webSocketMessage", o.name) { r => handler(r.websocket(), r.message()) }
 }
 
 /// Runs `handler` when a client is gone, whether it left, lost its connection or was sent away with `socket.close`.
 /// The socket still has its attachment and its tags, but `workers.websockets` doesn't list it any more.
 pub fn DurableObject.on_websocket_close<O: Outcome>(o: DurableObject, handler: (WebSocket, WebSocket.Close) -> O) needs { Js } {
-    if !is_event("webSocketClose", o.name) { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    let socket = r.websocket()
-    finish(handler(socket, r.close()))
+    on_event("webSocketClose", o.name) { r => handler(r.websocket(), r.close()) }
 }
 
 /// Takes over from `on_websocket_close` for connections that end with an error, such as a message of more than 32 MiB.
 /// Without this, `on_websocket_close` gets those too, with code 1006.
 pub fn DurableObject.on_websocket_error<O: Outcome>(o: DurableObject, handler: (WebSocket, Error) -> O) needs { Js } {
-    if !is_event("webSocketError", o.name) { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    let socket = r.websocket()
-    finish(handler(socket, r.error()))
+    on_event("webSocketError", o.name) { r => handler(r.websocket(), r.error()) }
 }
 
 /// The ID of the Durable Object that is handling the event.

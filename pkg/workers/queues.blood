@@ -162,14 +162,14 @@ pub fn Queue.Batch.each<O: Outcome>(b: Queue.Batch, handler: Queue.Message -> O)
 /// When the handler returns, all messages of the batch are done. When it fails, all are delivered again. `ack` and
 /// `retry` decide otherwise about a single message, and `Queue.Batch.each` about every one.
 pub fn on_queue<O: Outcome>(handler: Queue.Batch -> O) needs { Js } {
-    if !is_event("queue") { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    let queue = r.text()
-    let messages = [
-        Queue.Message { id: r.text(), timestamp: r.timestamp(), attempts: r.int(), body: r.message_body() }
-        for _ in 0..r.int()
-    ]
-    finish(handler(Queue.Batch { queue, messages }))
+    on_event("queue") { r =>
+        let queue = r.text()
+        let messages = [
+            Queue.Message { id: r.text(), timestamp: r.timestamp(), attempts: r.int(), body: r.message_body() }
+            for _ in 0..r.int()
+        ]
+        handler(Queue.Batch { queue, messages })
+    }
 }
 
 priv fn workers.internal.Reader.message_body(mut r: workers.internal.Reader) -> Queue.Message.Body {

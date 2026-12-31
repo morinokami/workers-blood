@@ -117,9 +117,14 @@ pub struct Scheduled {
 /// Runs `handler` on the schedules in the Worker's configuration, such as
 /// `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]`.
 pub fn on_scheduled<O: Outcome>(handler: Scheduled -> O) needs { Js } {
-    if !is_event("scheduled") { return }
+    on_event("scheduled") { r => handler(Scheduled { cron: r.text(), scheduled_time: r.timestamp() }) }
+}
+
+/// Runs `handler` when the event is a `kind`, with what there is to know about it.
+priv fn on_event<O: Outcome>(kind: str, class: str = "", handler: (mut workers.internal.Reader) -> O) needs { Js } {
+    if !is_event(kind, class) { return }
     let r = event_details() catch { e => return fail_event(e) }
-    finish(handler(Scheduled { cron: r.text(), scheduled_time: r.timestamp() }))
+    finish(handler(mut r))
 }
 
 /// Whether the event that woke the Worker is a `kind`, for `class` or for the Worker itself. While the

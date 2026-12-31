@@ -40,9 +40,8 @@ pub shareable service Workflows {
 /// A failure of `handler` ends the instance, and so does a trap. When someone pauses, restarts or terminates the
 /// instance, `handler` ends where it waits, without a failure that it could catch.
 pub fn define_workflow<O: Outcome>(name: str, handler: Workflow.Run -> O) needs { Js } {
-    if !is_class("workflow", name) || !is_event("run", name) { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    finish(handler(Workflow.Run { id: r.text(), timestamp: r.timestamp(), payload: r.text() }))
+    if !is_class("workflow", name) { return }
+    on_event("run", name) { r => handler(Workflow.Run { id: r.text(), timestamp: r.timestamp(), payload: r.text() }) }
 }
 
 /// An instance of a workflow while it runs.

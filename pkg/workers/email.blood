@@ -89,15 +89,15 @@ pub struct Email.Attachment {
 /// When the handler fails, the server that sent the mail learns that it should try again later. So the same mail can
 /// come more than once.
 pub fn on_email<O: Outcome>(handler: Email.Incoming -> O) needs { Js } {
-    if !is_event("email") { return }
-    let r = event_details() catch { e => return fail_event(e) }
-    finish(handler(Email.Incoming {
-        from: r.text()
-        to: r.text()
-        size: r.int()
-        raw: .Stream(Stream { source: r.ref() })
-        headers: Headers { entries: r.pairs() }
-    }))
+    on_event("email") { r =>
+        handler(Email.Incoming {
+            from: r.text()
+            to: r.text()
+            size: r.int()
+            raw: .Stream(Stream { source: r.ref() })
+            headers: headers_of(r.pairs())
+        })
+    }
 }
 
 /// A mail that arrived.
