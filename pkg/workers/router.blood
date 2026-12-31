@@ -119,12 +119,14 @@ priv fn Router.match_path(r: Router, pattern: str) -> Option<Router.Path> {
     // A name is `:id` here, and not `{id}` as in Blood's package `http`. That would only match itself.
     assert !pattern.contains("{")
     let params: Vec<(str, str)> = []
-    let parts = pattern.split_views("/")
-    for i in 0..parts.len() {
-        let part = parts[i]
+    let (i, start) = (0u64, 0u64)
+    loop {
+        let end = pattern.find_byte_in(start, pattern.len(), '/')
+        let part = pattern[start..end]
+        let is_last = end == pattern.len()
         if part.starts_with("*") {
             // It would match whatever comes after it, and not only what the pattern says.
-            assert i + 1 == parts.len()
+            assert is_last
             if part == "*" { return .Some(Router.Path { params }) }
             let rest = std.text.join(r.segments[i..].to_vec(), "/")
             if rest.is_empty() { return .None }
@@ -138,8 +140,10 @@ priv fn Router.match_path(r: Router, pattern: str) -> Option<Router.Path> {
         } else if part != r.segments[i] {
             return .None
         }
+        i += 1
+        if is_last { return if i == r.segments.len() { .Some(Router.Path { params }) } else { .None } }
+        start = end + 1
     }
-    if parts.len() == r.segments.len() { .Some(Router.Path { params }) } else { .None }
 }
 
 /// Text without its percent-encoding, the way browsers read it: a stray `%` stays as it is.
