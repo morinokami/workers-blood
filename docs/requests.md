@@ -94,7 +94,7 @@ fn from_form(req: workers.Request) -> workers.Response needs { workers.Kv, worke
     let form = req.form()?
     let note = Note { title: form.get("title") ?? "" }
     NOTES.put_json(note.title, note)?
-    return .redirect("/notes", 303)
+    workers.Response.redirect("/notes", 303)
 }
 ```
 
@@ -125,7 +125,7 @@ fn from_server(req: workers.Request, secret: str) -> workers.Response needs { wo
     let read = workers.Request { body: .Bytes(bytes), ..req.clone() }
     let note: Note = read.json()?
     NOTES.put_json(note.title, note)?
-    return .empty(204)
+    workers.Response.empty(204)
 }
 ```
 

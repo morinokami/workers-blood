@@ -37,7 +37,7 @@ fn reset() fails { workers.Error } {}
 enum ShopError { SoldOut, Worker(workers.Error) }
 
 impl workers.Status for ShopError {
-    fn status(e: Self) -> u16 { if e is .Worker(e) { e.status } else { 409 } }
+    fn status(e: Self) -> u16 { if e is .Worker(error) { error.status } else { 409 } }
 }
 
 fn reserve(item: str) -> i64 fails { ShopError } { if item == "tea" { fail .SoldOut } else { 1 } }

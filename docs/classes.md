@@ -58,7 +58,7 @@ failure is a `workers.Error`. When the method fails with [an error type of your 
 enum ShopError { SoldOut, Worker(workers.Error) }
 
 impl workers.Status for ShopError {
-    fn status(e: Self) -> u16 { if e is .Worker(e) { e.status } else { 409 } }
+    fn status(e: Self) -> u16 { if e is .Worker(error) { error.status } else { 409 } }
 }
 ```
 
