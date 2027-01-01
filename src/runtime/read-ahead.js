@@ -1,6 +1,6 @@
 // Bodies that nobody has read yet can keep other responses from coming, so this reads them ahead.
 
-import { readerOf, stream, streamOf } from "./body.js";
+import { readAll, readerOf, streamOf } from "./body.js";
 
 /** @typedef {import("./event.js").Event} Event */
 /** @typedef {import("./body.js").BodyReader} BodyReader */
@@ -102,7 +102,8 @@ class ResponseBody {
 
   arrayBuffer() {
     this.#uses.take();
-    return stream.read(this.#whole ?? this.#source);
+    const source = this.#whole ?? this.#source;
+    return source instanceof ReadableStream ? readAll(readerOf(source)) : source.arrayBuffer();
   }
 
   getReader() {

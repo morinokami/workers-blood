@@ -119,6 +119,17 @@ priv fn read_expired() -> workers.Response needs { workers.Live } fails { worker
     workers.Response.text(expired[0].clone()?.body.text()?)
 }
 
+/// Reads a body that broke off after another response had needed its place.
+priv fn read_broken() -> workers.Response needs { workers.Live } fails { workers.Error } {
+    replace_internet()?
+    let paths = [if i == 0 { "breaks-off" } else { "crowded/$i" } for i in 0..9]
+    let requests = [workers.Request.get("https://upstream/$path") for path in paths]
+    let held = workers.fetch_all(requests[0..8])
+    workers.fetch(requests[8])?.body.cancel()
+    std.time.sleep(std.time.millis(200))
+    workers.Response.text(held[0].clone()?.body.text()?)
+}
+
 /// Gets as many responses as there is room for, and leaves them behind in all kinds of states.
 priv fn leave_many() -> workers.Response needs { workers.Live } fails { workers.Error } {
     replace_internet()?
@@ -204,8 +215,9 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
         (_, "/on") => send_on(req)?
         (_, "/held") => hold_many()?
         (_, "/expired") => read_expired()?
+        (_, "/broken-body") => read_broken()?
         (_, "/left") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
-        (_, "/made") => read_made()?
+        (_, "/made") => read_made(req)?
         (_, "/made-in-object") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
         (_, "/nobody") => {
             let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
@@ -311,14 +323,23 @@ priv fn sink(n: u64) -> u64 {
     frame[n % 4096].to_u64() + sink(n + 1)
 }
 
-/// Reads a stream of JavaScript that has more than text in it.
-priv fn read_made() -> workers.Response needs { workers.Live } fails { workers.Error } {
-    let parts: workers.Js.Value = .List([.text("one"), .Null, .text("two")])
-    let made = workers.Js.global("ReadableStream")?.call_ref("from", [parts])?
+/// Reads streams that JavaScript makes: one that has more than text in it, or what comes out of a pipe for the body of
+/// the request.
+priv fn read_made(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let how = req.query("as") ?? ""
+    if how == "gap" {
+        let parts: workers.Js.Value = .List([.text("one"), .Null, .text("two")])
+        let made = workers.Js.global("ReadableStream")?.call_ref("from", [parts])?
+        let body: workers.Body = .Stream(.from_js(made))
+        let seen = ""
+        let end: Result<(), workers.Error> = try body.each_chunk { chunk => seen.push(std.text.from_utf8_lossy(chunk)) }
+        return .text("$seen, then $end")
+    }
+    let .Stream(stream) = req.body else { return .empty(400) }
+    let pipe = workers.Js.construct("IdentityTransformStream")?
+    let made = stream.into_js()?.call_ref("pipeThrough", [.Ref(pipe)])?
     let body: workers.Body = .Stream(.from_js(made))
-    let seen = ""
-    let end: Result<(), workers.Error> = try body.each_chunk { chunk => seen.push(std.text.from_utf8_lossy(chunk)) }
-    workers.Response.text("$seen, then $end")
+    workers.Response.text(if how == "half" { body.tee()?.0.text()? } else { body.text()? })
 }
 
 priv fn shop(req: workers.Request) -> workers.Response fails { ShopError } {
@@ -332,7 +353,7 @@ pub fn main() {
             (try handle(req)).into_answer()
         }
         workers.define_durable_object("Leaver") { leaver =>
-            leaver.on_fetch { req => try { if req.path() == "/left" { leave_many()? } else { read_made()? } } }
+            leaver.on_fetch { req => try { if req.path() == "/left" { leave_many()? } else { read_made(req)? } } }
         }
     }
 }

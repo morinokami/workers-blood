@@ -11,6 +11,16 @@ const parts = (ms) =>
     },
   });
 
+/** A body that breaks off after its first part. */
+const broken = () =>
+  new ReadableStream({
+    async start(controller) {
+      controller.enqueue(new TextEncoder().encode("one "));
+      await scheduler.wait(50);
+      controller.error(new Error("the server is gone"));
+    },
+  });
+
 /** How many bodies of `/crowded` aren't at their end yet. */
 let open = 0;
 
@@ -29,6 +39,7 @@ export default {
     // More than one second, but not two.
     if (pathname === "/parts") return new Response(parts(1500));
     if (pathname === "/endless") return new Response(parts(5000));
+    if (pathname === "/breaks-off") return new Response(broken());
     if (pathname === "/same") return new Response(await request.text());
     if (pathname.startsWith("/crowded/")) {
       // On Cloudflare's network, no more can be open at a time.

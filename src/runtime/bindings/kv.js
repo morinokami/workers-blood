@@ -1,4 +1,4 @@
-import { streamOf } from "../body.js";
+import { known, streamOf } from "../body.js";
 import { isPlain } from "../codec.js";
 import { json } from "../json.js";
 
@@ -31,8 +31,10 @@ export const kv = {
    * @param {string} key
    * @param {number} [cacheTtl]
    */
-  getStream(namespace, key, cacheTtl) {
-    return namespace.get(key, { type: "stream", cacheTtl });
+  async getStream(namespace, key, cacheTtl) {
+    const body = await namespace.get(key, { type: "stream", cacheTtl });
+    if (body) known.add(body);
+    return body;
   },
 
   /**

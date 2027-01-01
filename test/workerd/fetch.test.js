@@ -246,6 +246,10 @@ test("gives up on what takes too long, the response and its body", async () => {
   assert.ok(performance.now() - started < 4000);
 });
 
+test("doesn't take what it has read ahead of a body that broke off for all of it", async () => {
+  await assert.rejects(get("/broken-body"), /the server is gone/);
+});
+
 test("gets more responses while it holds on to others", async () => {
   const response = await worker.getWorker().fetch("/held");
   assert.equal(await response.text(), "19 ".repeat(100_000));
@@ -304,13 +308,17 @@ test("finds nothing more in a body that it has read to the end", async () => {
   assert.equal((await get("/again", post("x".repeat(10_000)))).text, "10000, then 0");
 });
 
-test("fails when what JavaScript made has more than text in it", async () => {
-  for (const place of ["/made", "/made-in-object"])
-    assert.match(
-      (await get(place)).text,
-      /^one, then .*TypeError: expected text or bytes, not null/,
-      place,
-    );
+test("reads what JavaScript made, in the Worker and in an object", async () => {
+  for (const place of ["/made", "/made-in-object"]) {
+    const gap = (await get(`${place}?as=gap`, post(""))).text;
+    assert.match(gap, /^one, then .*TypeError: expected text or bytes, not null/, place);
+    // workerd has no pipe from one `IdentityTransformStream` to another.
+    for (const how of ["whole", "half"])
+      assert.equal(
+        (await get(`${place}?as=${how}`, post("through a pipe"))).text,
+        "through a pipe",
+      );
+  }
 });
 
 test("goes on after it answered", async () => {

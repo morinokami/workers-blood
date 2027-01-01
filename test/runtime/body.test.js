@@ -98,6 +98,8 @@ test("leaves the size of the pieces to a stream of JavaScript", async () => {
   };
   for (const bytes of [make(), new Response(make())])
     assert.deepEqual(await piecesOf(bytes), Array(3).fill(bytesOf(10_000)));
+  const all = new Uint8Array(await stream.read(make()));
+  assert.deepEqual(all, joined(Array(3).fill(bytesOf(10_000))));
 });
 
 test("fails when a stream has something else than text and bytes in it", async () => {
@@ -113,7 +115,115 @@ test("fails when a stream has something else than text and bytes in it", async (
     const body = streamWith("one", other, "two");
     assert.deepEqual(await stream.next(body), new TextEncoder().encode("one"));
     await assert.rejects(stream.next(body), error);
+    await assert.rejects(stream.read(streamWith("one", other, "two")), error);
   }
+});
+
+test("reads all of a stream, whatever kind of pieces it has", async () => {
+  const bytes = bytesOf(300);
+  const view = new DataView(bytes.slice().buffer, 100, 50);
+  const body = streamWith("zwölf", bytes, bytes.slice().buffer, view, "", bytesOf(100_000), bytes);
+  assert.deepEqual(
+    new Uint8Array(await stream.read(body)),
+    joined([
+      new TextEncoder().encode("zwölf"),
+      bytes,
+      bytes,
+      bytes.slice(100, 150),
+      bytesOf(100_000),
+      bytes,
+    ]),
+  );
+  assert.equal((await stream.read(streamWith())).byteLength, 0);
+
+  // Each piece can be in the memory of the one before.
+  for (const memory of [new Uint8Array(1), Buffer.alloc(1)]) {
+    const counting = new ReadableStream(
+      {
+        pull(controller) {
+          memory[0]++;
+          controller.enqueue(memory);
+          if (memory[0] === 3) controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assert.deepEqual([...new Uint8Array(await stream.read(counting))], [1, 2, 3]);
+  }
+});
+
+test("reads no more of a body than there is room for", async () => {
+  let pieces = 0;
+  /** @type {unknown} */
+  let reason;
+  const memory = new Uint8Array(50_000_000);
+  const endless = new ReadableStream(
+    {
+      pull(controller) {
+        pieces++;
+        controller.enqueue(memory);
+      },
+      cancel: (why) => void (reason = why),
+    },
+    { highWaterMark: 0 },
+  );
+  const error = await stream.read(endless).catch((error) => error);
+  assert.match(String(error), /^RangeError: a body of more than 128 MB is too large/);
+  assert.equal(reason, error);
+  assert.equal(pieces, 3);
+});
+
+test("doesn't take what came of a body that broke off for all of it", async () => {
+  /** @type {unknown} */
+  let reason;
+  const broken = new ReadableStream({
+    pull(controller) {
+      if (reason) controller.error(reason);
+      else controller.enqueue("the beginning");
+      reason = new Error("it broke off");
+    },
+  });
+  await assert.rejects(stream.read(broken), /^Error: it broke off$/);
+
+  // Whoever makes a stream learns why nobody reads the rest of it.
+  const odd = new ReadableStream({
+    pull: (controller) => controller.enqueue(/** @type {any} */ (7)),
+    cancel: (why) => void (reason = why),
+  });
+  const error = await stream.read(odd).catch((error) => error);
+  assert.ok(error instanceof TypeError);
+  assert.equal(reason, error);
+});
+
+test("takes larger and larger pieces of half a body from Cloudflare", async () => {
+  /** What somebody asks a body for that always has more, until it has given 100,000 bytes. */
+  const sizesOf = async (/** @type {(body: ReadableStream) => any} */ from) => {
+    /** @type {(number | undefined)[]} */
+    const sizes = [];
+    let left = 100_000;
+    const [half, other] = stream.tee(
+      from(
+        new ReadableStream({
+          type: "bytes",
+          pull(controller) {
+            const length = controller.byobRequest?.view?.byteLength;
+            sizes.push(length);
+            const size = Math.min(left, length ?? 4096);
+            left -= size;
+            if (size > 0) return controller.enqueue(new Uint8Array(size));
+            controller.close();
+            controller.byobRequest?.respond(0);
+          },
+        }),
+      ),
+    );
+    void stream.cancel(other);
+    assert.equal((await stream.read(half)).byteLength, 100_000);
+    return sizes;
+  };
+  assert.deepEqual(await sizesOf(stored), [4096, 16_384, 65_536, 65_536, 65_536]);
+  // That of JavaScript may not look how much room there is.
+  assert.ok((await sizesOf((body) => body)).every((size) => size === undefined));
 });
 
 test("gives up on a body that it has begun", async () => {

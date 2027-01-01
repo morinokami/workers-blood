@@ -26,6 +26,9 @@ import { Event } from "./event.js";
 const FIRST_PIECE = 4 * 1024;
 const LARGEST_PIECE = 64 * 1024;
 
+/** All the memory of a Worker. Cloudflare ends one that takes more, and with it the other events that it handles. */
+const MEMORY = 128 * 1024 * 1024;
+
 /** What a reader takes from a stream piece by piece. */
 export class Pieces {
   #reader;
@@ -61,8 +64,9 @@ export class Pieces {
     return value;
   }
 
-  cancel() {
-    return this.#reader.cancel();
+  /** @param {unknown} [reason] */
+  cancel(reason) {
+    return this.#reader.cancel(reason);
   }
 
   /** Leaves the rest of the stream to somebody else. */
@@ -76,6 +80,9 @@ const begun = new WeakMap();
 
 /** How the bodies are compressed that `tee` made of compressed ones. @type {WeakMap<object, string>} */
 const encodings = new WeakMap();
+
+/** Streams of Cloudflare that don't show where they are from, such as half of a body. @type {WeakSet<object>} */
+export const known = new WeakSet();
 
 /** @param {BodySource} source */
 export function streamOf(source) {
@@ -121,6 +128,38 @@ export function encodingOf(body) {
   return encodings.get(body) ?? (body?.httpMetadata?.contentEncoding || undefined);
 }
 
+/**
+ * Everything that is left of a stream. Of a body that broke off, a `Response` would take what `tee` has kept as if that
+ * were all. A pipe wouldn't, but workerd has none from one `IdentityTransformStream` to another.
+ * @param {BodyReader} reader
+ */
+export async function readAll(reader) {
+  const pieces = new Pieces(reader);
+  const kept = [];
+  let size = 0;
+  try {
+    for (let piece; (piece = await pieces.next());) {
+      size += piece.length;
+      if (size > MEMORY)
+        throw new RangeError(
+          "a body of more than 128 MB is too large for a Worker: take it piece by piece, with each_chunk",
+        );
+      // The next one can have the same memory. Of a `Buffer`, `slice` would make no copy.
+      kept.push(new Uint8Array(piece));
+    }
+  } catch (error) {
+    pieces.cancel(error).catch(() => {});
+    throw error;
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const piece of kept) {
+    all.set(piece, at);
+    at += piece.length;
+  }
+  return all.buffer;
+}
+
 /** `Streams.Live` in `pkg/workers/streams.blood` calls these. */
 export const stream = {
   of: streamOf,
@@ -128,8 +167,7 @@ export const stream = {
   /** @param {BodySource} source */
   read(source) {
     if (!(source instanceof ReadableStream)) return source.arrayBuffer();
-    // Of a body that broke off, workerd returns what `tee` has kept as if that were all. Through a pipe, it fails instead.
-    return new Response(source.pipeThrough(new IdentityTransformStream())).arrayBuffer();
+    return readAll(known.has(source) ? readerOf(source) : source.getReader());
   },
 
   /** @param {BodySource} source */
@@ -152,7 +190,11 @@ export const stream = {
   tee(source) {
     const halves = readableOf(source)?.tee() ?? [source, source];
     const encoding = encodingOf(source);
-    if (encoding) for (const half of halves) encodings.set(half, encoding);
+    const isKnown = isFromCloudflare(source) || known.has(source);
+    for (const half of halves) {
+      if (encoding) encodings.set(half, encoding);
+      if (isKnown) known.add(half);
+    }
     return halves;
   },
 

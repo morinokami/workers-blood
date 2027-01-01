@@ -1,4 +1,5 @@
 import { idOf, mailOf } from "../bindings/email.js";
+import { known } from "../body.js";
 import { Event } from "../event.js";
 import { headersOf } from "../http.js";
 
@@ -30,6 +31,7 @@ class EmailEvent extends Event {
       ...headers.flat(),
     ]);
     this.#message = message;
+    known.add(message.raw);
   }
 
   /**
