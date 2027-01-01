@@ -7,7 +7,7 @@
 - [A Worker with a `wrangler.jsonc`](#a-project-with-wranglerjsonc).
 
 Not all code can run in a Worker. There are no files, processes or threads, and nothing stays in memory from one event to the next. The page about [limits](limits.md) says more.
-The library also needs Blood 0.0.29, and all packages of a workspace are compiled by the same version. So yours have to work with this one.
+The library also needs Blood 0.0.30, and all packages of a workspace are compiled by the same version. So yours have to work with this one.
 
 ## A Worker next to your program
 
@@ -26,7 +26,7 @@ to it. If you have none, write it. This is for a project with one package, `hell
 
 ```blood
 Workspace {
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     members: [
         "."
         "worker/src"
@@ -84,7 +84,7 @@ The library is a package next to yours. A `workspace.blood` says so:
 
 ```blood
 Workspace {
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     members: [".", "node_modules/workers-blood/pkg/workers"]
 }
 ```

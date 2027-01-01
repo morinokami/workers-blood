@@ -75,7 +75,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 ## Tools
 
-- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.29. That is why `workspace.blood` names this
+- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.30. That is why `workspace.blood` names this
   version in a new project. When you have another one, the command in [Get started](../README.md#get-started) installs this one next to it. It also
   becomes the default for projects that ask for no version, such as those from `blood new`. Projects that ask for a newer one still get that. In those that ask for an
   older one, Blood says what to do.
