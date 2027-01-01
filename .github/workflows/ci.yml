@@ -41,6 +41,11 @@ jobs:
       - run: vp run test
 
   macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Side by side, because a runner with macOS has fewer cores, and took almost twice as long as the others.
+        tests: [blood, js]
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -54,4 +59,8 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
       - run: brew install llvm lld
       - run: vp run check
-      - run: vp run test
+        if: matrix.tests == 'blood'
+      # The tests in JavaScript need Blood's packages, which `check` downloads in the other job.
+      - run: blood pkg fetch
+        if: matrix.tests == 'js'
+      - run: vp run test:${{ matrix.tests }}
