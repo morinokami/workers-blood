@@ -72,7 +72,7 @@ The workspaces of npm put the library into the `node_modules` at the root of the
 
 ```blood
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     members: [
         "apps/api/src"
         "apps/web/src"
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.28
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
       - run: npm ci
       - run: blood test

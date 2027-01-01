@@ -14,3 +14,13 @@ test "knows made-up addresses from others" {
         assert host_of(hosts, std.sys.IpAddr.parse(address)?) == host
     }
 }
+
+test "finds the object behind a descriptor, and behind the number of one" {
+    for id in [0u32, 6, 1_000_000, 0x7fff_fc00] {
+        let fd = std.os.Fd.virtual(id) ?? { fail NotFound {} }
+        defer { let _ = std.os.into_raw(move fd) }
+        assert object_of(fd) == ref_of(id)
+        assert object_at(fd.borrow().raw_fd()) == ref_of(id)
+    }
+    for raw in [2i32, 0, -1, FIRST_FD + 1] { assert object_at(raw) == ref_of(0) }
+}

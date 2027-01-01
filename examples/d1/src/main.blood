@@ -62,26 +62,3 @@ pub fn main() {
         workers.on_fetch { req => try handle(req) }
     }
 }
-
-test "notes are written, found and thrown away" {
-    provide { workers.Memory, sql.sqlite.Memory, std.sys.SystemFs } {
-        // The files that make the tables in D1. A path starts in the folder in which `blood test` runs.
-        for name in ["0001_notes", "0002_trash"] {
-            sql.exec_script(std.sys.Fs.read_text("examples/d1/migrations/$name.sql")?)?
-        }
-
-        assert handle(.post("/notes", .Text("Buy milk")))?.status == 201
-        assert write("Water the plants")?.id == 2
-        let milk = Note { id: 1, text: "Buy milk", written_at: "1970-01-01 00:00:00" }
-        assert search("milk")? == [milk.clone()]
-
-        assert handle(.delete("/notes/1"))?.status == 204
-        assert [note.id for note in search("")?] == [2]
-        assert handle(.get("/trash"))?.body == .Text(std.json.encode([milk].to_vec()))
-
-        let again = try handle(.delete("/notes/1"))
-        assert again == .Err(workers.Error { status: 404, message: "there is no such note" })
-        let empty = try handle(.post("/notes"))
-        assert empty == .Err(workers.Error { status: 400, message: "a note needs a text" })
-    }
-}

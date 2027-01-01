@@ -38,7 +38,7 @@ Blood is new to you, `blood guide language` and `blood guide effects` explain wh
 
 - **Waiting is invisible.** `LINKS.get` returns the value, not a promise. The Worker handles other requests in the meantime.
 - **Tests need no Cloudflare.** KV, R2, D1, queues and most other bindings have a version in memory, and `blood test` runs in milliseconds.
-- **Small.** The Worker above is 36 KiB when compressed, JavaScript included.
+- **Small.** The Worker above is 35 KiB when compressed, JavaScript included.
 - **Every event is on its own.** It gets an instance of the program that no other event is using, in about 50 microseconds.
 - **It uses Cloudflare's own tools.** [`cf`](https://developers.cloudflare.com/cf/) runs and deploys the Worker, and `cloudflare.config.ts` looks the same as for any other.
 
@@ -52,10 +52,10 @@ Blood is new to you, `blood guide language` and `blood guide effects` explain wh
 You need
 
 - Linux, or macOS 15 or newer on Apple silicon. So far, Linux on ARM is untested. Windows isn't supported
-- [Blood](https://blood-lang.org) 0.0.28. This installs it as the default, also next to a newer one:
+- [Blood](https://blood-lang.org) 0.0.29. This installs it as the default, also next to a newer one:
 
   ```bash
-  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+  curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.29
   ```
 
 - Clang 16 or newer, and LLVM's linker for WebAssembly: `apt install clang lld`, or `brew install llvm lld`. Those of Ubuntu 22.04

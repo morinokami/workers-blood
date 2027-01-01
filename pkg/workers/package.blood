@@ -7,6 +7,8 @@ Package {
     caps: [.Clock]
     ffi: Ffi {
         symbols: ["workers_blood_*"]
-        common: Link { c_sources: ["host.c"], c_flags: ["-O2"] }
+        links: [
+            Link { c_sources: ["host.c"], c_flags: ["-O2"] }
+        ]
     }
 }

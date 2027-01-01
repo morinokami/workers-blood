@@ -94,10 +94,9 @@ function compile(source, entry, output, dev, stackKiB) {
       waitFor(Number(newer[1]));
       continue;
     }
-    const hint = explain(report, () => run(["--version"]).stdout);
-    throw new UserError(
-      `${path.join(source, "package.blood")} doesn't compile\n\n${report}${hint && `\n\n${hint}`}`,
-    );
+    const manifest = path.join(source, "package.blood");
+    const hint = explain(report, readFileSync(manifest, "utf8"), () => run(["--version"]).stdout);
+    throw new UserError(`${manifest} doesn't compile\n\n${report}${hint && `\n\n${hint}`}`);
   }
 }
 
@@ -141,9 +140,10 @@ function isRunning(pid) {
 /**
  * Says what to do about the mistakes whose reports don't.
  * @param {string} report
+ * @param {string} manifest what is in package.blood
  * @param {() => string} version of the compiler
  */
-function explain(report, version) {
+function explain(report, manifest, version) {
   const refused = /^blood: .* (pins Blood|is not installed)/m.test(report);
   // Another version may not understand the code of the library, or not know an option that `compile` uses.
   const strange = /node_modules\/workers-blood\/\S+\.blood:|^unknown flag /m.test(report);
@@ -181,6 +181,18 @@ function explain(report, version) {
       `${invalid ? "Delete package.lock, and run" : "Run"} \`${command}\`. A dev server that is running builds again ` +
       "when you save one of the program's files after that."
     );
+  }
+  // `blood build` loads only what the program depends on, and then stumbles over the tests in the program's files.
+  // `blood check` and `blood test` don't, so the report alone is hard to understand.
+  const [, onlyForTests = ""] = /\btest_deps:([^]*?)(?:\bdeps:|$)/.exec(manifest) ?? [];
+  for (const [, name] of onlyForTests.matchAll(/\bname: "(.+?)"/g)) {
+    if (report.includes(`unbound_name: ${name}.`) || report.includes(`unbound_name: ${name} `)) {
+      return (
+        `${name} is in \`test_deps\`, and Blood builds a Worker without those. Move the tests that use it into a file ` +
+        "that Blood leaves out as well, with a name such as main_tests.blood. A package that the Worker itself uses " +
+        "belongs in `deps`."
+      );
+    }
   }
   if (
     /^error: (expected exactly one build entry|package\.blood has no `entry:` field)/m.test(report)

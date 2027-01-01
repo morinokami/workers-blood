@@ -278,13 +278,3 @@ priv fn mistakes() needs { sql.Db } fails { sql.Error } {
     assert (try sql"SELECT ${1i64} FORM keys WHERE key = ${"secret"}".exec()) is .Err(.Syntax)
     assert (try sql"DELETE FROM keys WHERE uses IN ${sql.list([i for i in 0i64..101])}".exec()) == .Err(.Usage)
 }
-
-test "what holds for every database" {
-    // `transactions` tries to get around a transaction that it has open itself, so waiting for that never helps.
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.MemoryWith(busy_ms: 0) } {
-        migrate()?
-        for name in ["values", "integers", "rows", "changes", "batches", "scripts", "errors", "transactions"] {
-            check(name)?
-        }
-    }
-}

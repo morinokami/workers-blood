@@ -162,7 +162,8 @@ in parameters arrive as they are, however large.
 
 ## In a test
 
-`sql.sqlite` is SQLite written in Blood, and `sql.sqlite.Memory` is a database that starts empty:
+`sql.sqlite` is SQLite written in Blood, and `sql.sqlite.Memory` is a database that starts empty. Tests that use it go into a file such as `src/main_tests.blood`, with the same
+`namespace` as `main.blood`. Blood builds the Worker without such files, and without this package:
 
 ```blood
 test "notes are written, found and thrown away" {
@@ -188,9 +189,10 @@ It brings another one with it, which `workspace.blood` has to approve. That goes
 Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
 ```
 
-Then run `blood pkg lock` again. The first test takes about a minute to compile, and the next ones a few seconds.
+Then run `blood pkg lock` again. The first test takes about a minute to compile, and the next ones a few seconds. The file with the tests can use what is `priv` in
+`main.blood`, except for names with a dot, such as the one of a layer `Notes.InSql`. Those have to be `pub`.
 
-It differs from the databases on Cloudflare in a few ways. It has no limits, an `f64` takes 21.0, and `sql.tx` works even if your real database is a D1. It takes parameters
+`sql.sqlite.Memory` differs from the databases on Cloudflare in a few ways. It has no limits, an `f64` takes 21.0, and `sql.tx` works even if your real database is a D1. It takes parameters
 with names such as `:id`, which [the others refuse](#good-to-know). A batch that fails keeps what its first statements did. Where that matters, test in the
 [real runtime](testing.md#in-the-real-runtime).
 

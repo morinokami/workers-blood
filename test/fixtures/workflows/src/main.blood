@@ -56,6 +56,7 @@ priv fn give_up(run: workers.Workflow.Run) needs { workers.Kv } fails { workers.
     fail workers.Error.non_retryable("the card was declined")
 }
 
+@inline(never)
 priv fn trap(n: u64) -> u8 {
     let none: Vec<u8> = []
     none[n]

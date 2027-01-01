@@ -75,7 +75,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 ## Tools
 
-- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.28. That is why `workspace.blood` names this
+- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.29. That is why `workspace.blood` names this
   version in a new project. When you have another one, the command in [Get started](../README.md#get-started) installs this one next to it. It also
   becomes the default for projects that ask for no version, such as those from `blood new`. Projects that ask for a newer one still get that. In those that ask for an
   older one, Blood says what to do.
@@ -92,7 +92,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - On 2026-12-29, with an earlier version of Blood, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put
   the Workers there: those of the tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers,
   and from the internet to the `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
-- On 2026-12-31, R2 worked there too, with Blood 0.0.28 and in an ordinary account. The tests found a few differences from workerd: in
+- On 2026-12-31, R2 worked there too, with an earlier version of Blood and in an ordinary account. The tests found a few differences from workerd: in
   [uploads in parts](r2.md#large-files-in-parts), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
 - Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
   Cloudflare's refusal, because the account had no domain.

@@ -1,0 +1,7 @@
+namespace app
+
+test "says hello with the help of a database" {
+    provide { workers.Memory, sql.sqlite.Memory, Greetings.FromSql, Greetings.Http.App, http.Call.Loopback } {
+        assert Greetings.Http.Client { base: "http://localhost" }.hello("Ada")? == "Hello, Ada"
+    }
+}

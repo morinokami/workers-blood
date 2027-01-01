@@ -69,7 +69,7 @@ binding. Set it in the shell, because `cf dev` doesn't take it from a `.env` fil
 
 Three things to know:
 
-- The client adds about 180 KiB to the size of the compressed Worker.
+- The client adds about 160 KiB to the size of the compressed Worker.
 - Blood calls its own TLS an early, unaudited version, and so does this page. Between the Worker and Hyperdrive it isn't needed, and Hyperdrive encrypts
   the rest of the way. So `tls.Disabled` leaves it out. With `tls.Unaudited` in its place, the Worker would grow by another 350 KiB. Don't use that
   to reach a database over the internet.

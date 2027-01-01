@@ -65,7 +65,10 @@ test("has packages that can be dependencies from Git", () => {
   const source = (/** @type {string} */ name) =>
     `source: .Git { url: "file://${repository}", branch: "main", path: "pkg/${name.replace(".", "/")}" }`;
   edit("src/package.blood", (text) =>
-    text.replaceAll(/name: "(workers.*?)"/g, (dep, name) => `${dep}, ${source(name)}`),
+    text
+      .replaceAll(/name: "(workers.*?)"/g, (dep, name) => `${dep}, ${source(name)}`)
+      // A package from Git that hands `allow_ffi` on to `workers` has to have it, too.
+      .replaceAll(/(name: "workers\..*) }$/gm, "$1, allow_ffi: true }"),
   );
   run(project, "blood", "pkg", "lock");
   run(project, "blood", "check");

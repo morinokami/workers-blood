@@ -66,7 +66,7 @@ jobs:
           git grep -lF "$OURS" -- README.md docs .github '*workspace.blood' |
             xargs perl -pi -e "s/\Q$OURS\E/$VERSION/g"
       # This installs the version that workspace.blood names.
-      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - uses: anomalyco/blood/.github/actions/setup-blood@e81cbcb1b714fe58b5f7105029795fb684385674 # v0.0.29
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
       - name: Start Postgres for the example that needs it
         run: |

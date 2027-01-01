@@ -263,6 +263,15 @@ test("can use the other packages of the library, set up as the guide says", asyn
     [200, "Hello, Ada"],
     [404, "Not Found\n"],
   ]);
+  // `blood test` also takes the test next to the program, but then there is no Worker.
+  const tests = path.join(folder, "src/main_tests.blood");
+  const code = readFileSync(tests, "utf8").replace("namespace app\n", "");
+  appendFileSync(path.join(folder, "src/main.blood"), code);
+  rmSync(tests);
+  assertFails(
+    run("npx", ["--offline", "workers-blood", "build"], { cwd: folder }),
+    /\n\n.* unbound_name: sql\.sqlite\.Memory [^]*\n\nsql\.sqlite is in `test_deps`, .* main_tests\.blood\. .*\n$/,
+  );
 });
 
 test("compiles for speed of building or for size", () => {

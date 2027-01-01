@@ -57,8 +57,7 @@ pub fn Hyperdrive.connection_string(h: Hyperdrive) -> str needs { Platform } fai
 /// The sockets of Workers as the ones of the standard library. Packages that are the client of some server, such as
 /// `pg` and `redis`, work with them as they are. What Workers don't have, such as UDP, fails with `ENOTSUP`.
 ///
-/// A descriptor is the number of an object that stays in JavaScript: a `Connection` of
-/// `src/runtime/bindings/sockets.js`.
+/// A descriptor stands for an object that stays in JavaScript: a `Connection` of `src/runtime/bindings/sockets.js`.
 pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
     /// The names of the hosts that `resolve` gave addresses to.
     let hosts: Shared<Mutex<Vec<str>>> = Shared.new_mutex([])
@@ -130,8 +129,10 @@ pub layer Sockets.Live: Sockets, std.sys.Net, std.sys.Dns needs { Js } {
     fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { tell_socket("sockets.end", args().fd(fd))? }
 
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        let closed = try tell_host("sockets.close", args().fd(fd))
-        Js.release(Js.Ref { id: std.os.into_raw(move fd).to_u32() })
+        let socket = object_of(fd)
+        let _ = std.os.into_raw(move fd)
+        let closed = try tell_host("sockets.close", args().ref(socket))
+        Js.release(socket)
         if closed is .Err(e) { fail broken(e) }
     }
 
@@ -239,7 +240,10 @@ priv fn open_socket(
     let socket = ref_from_host("sockets.connect", args) catch {
         e => fail std.sys.io_of(std.os.ECONNREFUSED, "$host:$port: ${e.message}")
     }
-    if socket is .Some(ref) { std.os.from_raw(ref.id.to_i32()) } else { fail std.sys.io_of(std.os.ETIMEDOUT, "$host:$port") }
+    let .Some(ref) = socket else { fail std.sys.io_of(std.os.ETIMEDOUT, "$host:$port") }
+    // The numbers end after two billion objects.
+    let .Some(fd) = std.os.Fd.virtual(ref.id) else { fail std.sys.io_of(std.os.EMFILE, "$host:$port") }
+    fd
 }
 
 priv fn duration_of(t: std.os.Timespec) -> std.time.Duration { std.time.Duration { ns: t.sec * 1_000_000_000 + t.nsec } }
@@ -253,10 +257,16 @@ priv fn tell_socket(name: str, args: workers.internal.Args) needs { Js } fails {
     tell_host(name, args) catch { e => fail broken(e) }
 }
 
-/// The JavaScript object behind a socket.
-priv fn workers.internal.Args.fd(move a: workers.internal.Args, fd: std.os.Fd) -> workers.internal.Args {
-    a.ref(ref_of(fd.borrow().raw_fd().to_u32()))
-}
+priv fn workers.internal.Args.fd(move a: workers.internal.Args, fd: std.os.Fd) -> workers.internal.Args { a.ref(object_of(fd)) }
+
+/// The JavaScript object behind a socket. No object has the number 0, so JavaScript refuses what isn't a socket.
+priv fn object_of(fd: std.os.Fd) -> Js.Ref { ref_of(fd.borrow().virtual_id() ?? 0) }
+
+/// The same for a queue, which knows no more of a descriptor than the number `raw`. The standard library doesn't say
+/// what such a number was made of, but they count down from the first one.
+priv fn object_at(raw: i32) -> Js.Ref { ref_of(if raw > FIRST_FD { 0 } else { (FIRST_FD.to_i64() - raw.to_i64()).to_u32() }) }
+
+priv const FIRST_FD: i32 = if move std.os.Fd.virtual(0) is .Some(fd) { std.os.into_raw(move fd) } else { 0 }
 
 priv fn broken(e: Error) -> std.sys.IoError { std.sys.io_of(std.os.ECONNRESET, e.message) }
 
@@ -278,7 +288,7 @@ priv fn tell_what_happened(mut p: std.sys.Poller, fds: [i32], timeout_ns: Option
     }
     let args = args()
     args = if has_writer { args.int(0) } else if timeout_ns is .Some(ns) { args.number((ns.to_f64() / 1e6).ceil()) } else { args.undefined() }
-    for fd in readers { args = args.ref(ref_of(fd.to_u32())) }
+    for fd in readers { args = args.ref(object_at(fd)) }
     let r = call_host("sockets.wait", args) catch { e => fail broken(e) }
     for fd in readers {
         if r.bool() {
