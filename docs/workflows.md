@@ -64,6 +64,8 @@ No function stays in memory for a week. Cloudflare **runs yours again from the b
   bytes, or what a database says. The function has to go the same way whenever it runs.
 - Cloudflare knows a step by its name, and by its order among the steps with the same name. A name must not have anything in it that changes.
 - Only the result of a step is kept. What its closure does to a variable outside is lost the next time.
+- Start [several things at once](concurrency.md) in the step that waits for them, so that another attempt makes the calls again. What was started outside has its result only
+  once, and an attempt after that fails.
 
 `run.do` returns what the closure returned, as `step.do` does in JavaScript. A step without a result is a `run.command`. The compiler notices when you
 take the wrong one: with `no impl of std.Json for ()` it asks for `command`, and with `no impl of workers.Outcome for std.Result<…>` for `do`. Work that

@@ -41,7 +41,8 @@ pub fn main() {
 }
 ```
 
-- **There is no `await`.** `NOTES.get_json` returns the value. `?` hands a failure on to the caller, which an exception does by itself.
+- **There is no `await`.** `NOTES.get_json` returns the value. `?` hands a failure on to the caller, which an exception does by itself. For
+  [several things at once](concurrency.md), there are functions such as `start_get`.
 - **There is no `env` and no `ctx`.** A binding is a constant that every function can use, and `needs` says which services a function uses.
 - **Options stand at the end of the call**, by their names. One that is an `Option`, such as `ttl`, takes a `.Some(…)`. Any other, such as `status`, takes the value itself.
 - **What can be missing is an `Option`**, and not `null` or `undefined`. `??` says what to do then.
@@ -117,6 +118,8 @@ pub fn main() {
 | `env.ASSETS.fetch(request)`                                     | `workers.service_binding("ASSETS").fetch(req)?`                                                                     |
 | `await env.OTHER.add(1, 2)`                                     | `OTHER.call<i64>("add", [.int(1), .int(2)])?`                                                                       |
 | `await env.OTHER.reset()`, which returns nothing                | `OTHER.command("reset")?`                                                                                           |
+| `const count = env.OTHER.count()`, and later `await count`      | `let count = OTHER.start_call<i64>("count")`, and later `count.wait()?`                                             |
+| `await Promise.all([…])` for different things                   | `start_call`, `start_get_json` and the like for each of them, and [then `wait`](concurrency.md)                     |
 | `new HTMLRewriter().on("a[href]", …)`                           | `workers.rewrite_html(response, ["a[href]"]) { element => … }?`, which [answers the request](html.md) with the page |
 | `getAttribute("href")`, `setInnerContent(html, { html: true })` | `element.attribute("href")`, `element.set_inner_content(.Html(html))`                                               |
 | `caches.default`, `await caches.open("news")`                   | `workers.cache()`, `workers.cache("news")`                                                                          |
@@ -130,6 +133,7 @@ pub fn main() {
 | `get(key)`, `get(key, "json")`                                               | `NOTES.get(key)?`, `NOTES.get_json<Note>(key)?`                                                                                                  |
 | `get(key, "arrayBuffer")`, `get(key, "stream")`                              | `NOTES.get_bytes(key)?`, `NOTES.get_body(key)?`                                                                                                  |
 | `getWithMetadata(key)`                                                       | `NOTES.get_with_metadata(key)?`, and then `entry.text()`, `entry.json<Note>()?`, `entry.metadata_json<Player>()?`                                |
+| `const note = env.NOTES.get(key, "json")`, and later `await note`            | `let note = NOTES.start_get_json<Note>(key)`, and later `note.wait()?`                                                                           |
 | `get([a, b])`, `get([a, b], "json")`, `getWithMetadata([a, b])`              | `NOTES.get_many(keys)?`, `NOTES.get_many_json<Note>(keys)?`, `NOTES.get_many_with_metadata(keys)?`, which return a list in the order of the keys |
 | `put(key, text)`, `put(key, JSON.stringify(note))`, `put(key, request.body)` | `NOTES.put(key, text)?`, `NOTES.put_json(key, note)?`, `NOTES.put_body(key, req.body)?`                                                          |
 | `expirationTtl: 60`, `expiration`                                            | `ttl: .Some(std.time.seconds(60))`, `expires_at: .Some(at)`                                                                                      |

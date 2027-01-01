@@ -96,7 +96,7 @@ priv fn carry(n: i64, from: str, to: str) needs { workers.Storage } fails { work
 - An alarm that is set inside is undone too. `delete_all` fails inside.
 - When a transaction inside another one fails, it is undone alone.
 - The object takes no other event until the transaction is over, whatever it waits for. When that takes 30 seconds, everything is undone, and the handler fails. So fetch
-  what you need before.
+  what you need before it begins, and [wait](concurrency.md) for what you have started: its result can't arrive during the transaction.
 
 ## Alarms
 

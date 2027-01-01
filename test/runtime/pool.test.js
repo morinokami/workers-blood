@@ -42,36 +42,48 @@ const calling = (/** @type {number} */ name) => [
   [...number(-2), 0x46, 0x04, I32, 0x10, 1, 0x05, 0x20, 0, 0x0b],
   [...number(0), 0x48, 0x04, 0x40, 0x00, 0x0b],
 ];
+/** Calls a method of the event, and never waits for the promise that it returns. */
+const starting = (/** @type {number} */ name) => [
+  [4, 1, name, 4, 0, 0, 0, 0, 1].flatMap(number),
+  [0x10, 0, 0x1a],
+];
+/**
+ * A program that does `steps`.
+ * @param {number[][]} steps
+ */
+const programOf = (...steps) => {
+  const main = [[0], ...steps, [...number(0), 0x0b]].flat();
+  return new wasm.Module(
+    Uint8Array.from(
+      [
+        [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
+        section(
+          1,
+          [3, 0x60, 9, ...Array(9).fill(I32), 1, I32],
+          [0x60, 0, 1, I32],
+          [0x60, 3, I32, I32, I32, 1, I32],
+        ),
+        section(
+          2,
+          [2],
+          text(IMPORT_MODULE),
+          text("call"),
+          [0, 0],
+          text(IMPORT_MODULE),
+          text("wait"),
+          [0, 1],
+        ),
+        section(3, [1, 2]),
+        section(5, [1, 0, 1]),
+        section(7, [2], text("main"), [0, 2], text("memory"), [2, 0]),
+        section(10, [1, main.length], main),
+        section(11, [1, 0, ...number(0), 0x0b], text("workmore")),
+      ].flat(),
+    ),
+  );
+};
 // The names of the methods are `work` and `more`, and have four letters each.
-const main = [[0], ...calling(0), ...calling(4), [...number(0), 0x0b]].flat();
-const program = new wasm.Module(
-  Uint8Array.from(
-    [
-      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
-      section(
-        1,
-        [3, 0x60, 9, ...Array(9).fill(I32), 1, I32],
-        [0x60, 0, 1, I32],
-        [0x60, 3, I32, I32, I32, 1, I32],
-      ),
-      section(
-        2,
-        [2],
-        text(IMPORT_MODULE),
-        text("call"),
-        [0, 0],
-        text(IMPORT_MODULE),
-        text("wait"),
-        [0, 1],
-      ),
-      section(3, [1, 2]),
-      section(5, [1, 0, 1]),
-      section(7, [2], text("main"), [0, 2], text("memory"), [2, 0]),
-      section(10, [1, main.length], main),
-      section(11, [1, 0, ...number(0), 0x0b], text("workmore")),
-    ].flat(),
-  ),
-);
+const program = programOf(...calling(0), ...calling(4));
 
 /** Has C code that runs before `main`, and traps when the clock doesn't show 0. */
 const early = new wasm.Module(
@@ -154,6 +166,21 @@ test("keeps an instance after a handler failed, and drops it after a trap", asyn
   await assert.rejects(pool.run(eventThat(breaks)), /BloodTrap: unreachable/);
   await pool.run(eventThat(() => {}));
   assert.equal(instances, 2);
+});
+
+test("says nothing of a failure that the program doesn't wait for", async () => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  const note = (/** @type {unknown} */ reason) => unhandled.push(reason);
+  process.on("unhandledRejection", note);
+  const fails = () => Promise.reject(new Error("nobody waits for this"));
+  await new Pool(programOf(...starting(0), ...calling(4))).run(
+    eventThat(fails, undefined, waiting),
+  );
+  // Node.js tells after everything else that is ready.
+  await new Promise((resolve) => setImmediate(resolve));
+  process.off("unhandledRejection", note);
+  assert.deepEqual(unhandled, []);
 });
 
 test("never does what nobody waits for any more", async () => {

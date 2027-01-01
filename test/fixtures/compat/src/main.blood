@@ -435,9 +435,12 @@ test "with layers of its own" {
 }
 
 test "with operations that came later" {
-    // `NoKv` is from before them, so what they do comes from the service.
-    provide { NoKv } {
-        assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
+    // `NoKv` and `NoFetch` are from before them, so what they do comes from the service.
+    provide { workers.Memory } {
+        provide { NoKv, NoFetch } {
+            assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
+            assert NOTES.start_get("a").wait()? == .None && SHOP.start_call<str>("open").wait()? == "SHOP open"
+        }
     }
     provide { NoKv, LaterKv } {
         assert NOTES.get_many(["a"])? == [.Some("a")] && NOTES.get("a")? == .None

@@ -1,0 +1,44 @@
+/// The code in `docs/concurrency.md`.
+namespace docs_fixture.concurrency
+
+@derive(std.Json, Eq, Show)
+priv struct Note { title: str }
+
+@derive(Eq, Show)
+priv struct Page { note: Note, views: i64 }
+
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const VIEWS: workers.DurableObject.Namespace = workers.durable_objects("Views")
+
+/// A note, and how often it was read.
+priv fn page(id: str) -> Option<Page> needs { workers.Kv, workers.Fetch, workers.Js } fails { workers.Error } {
+    let views = VIEWS.get_by_name(id).start_call<i64>("count")
+    let note = NOTES.get_json<Note>(id)? ?? return .None
+    .Some(Page { note, views: views.wait()? })
+}
+
+/// How often these notes were read, all of them together.
+priv fn total_views(ids: [str]) -> i64 needs { workers.Fetch, workers.Js } fails { workers.Error } {
+    let counts = [VIEWS.get_by_name(id).start_call<i64>("count") for id in ids]
+    let total: i64 = 0
+    for count in counts { total += count.wait()? }
+    total
+}
+
+priv layer TwoViews: workers.Fetch {
+    fn call(_to: workers.Fetcher, method: str, _values: [workers.Js.Value]) -> str fails { workers.Error } {
+        assert method == "count"
+        "2"
+    }
+}
+
+test "a note comes with its views" {
+    provide { workers.Memory } {
+        provide { TwoViews } {
+            NOTES.put_json("tea", Note { title: "Tea" })?
+            assert page("tea")? == .Some(Page { note: Note { title: "Tea" }, views: 2 })
+            assert page("milk")? == .None
+            assert total_views(["tea", "milk", "bread"])? == 6
+        }
+    }
+}

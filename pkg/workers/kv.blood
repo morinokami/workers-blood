@@ -11,6 +11,9 @@ pub shareable service Kv {
     fn delete(binding: str, key: str) fails { Error }
     fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error }
 
+    /// Starts to read a value, and returns JavaScript's promise for it. With `.None`, `get` has to read it.
+    priv fn start_get(_binding: str, _key: str, _options: Kv.GetOptions) -> Option<Js.Promise> fails { Error } { .None }
+
     /// The values of many keys, in the order of the keys. KV hands them out as text, in which U+FFFD stands for what isn't
     /// UTF-8.
     fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {
@@ -124,6 +127,30 @@ pub fn Kv.Namespace.get_with_metadata(ns: Kv.Namespace, key: str, options: Kv.Ge
     Kv.get_with_metadata(ns.binding, copy_of(key), options)?
 }
 
+/// Starts to read the value of `key` as text. `wait` of the promise returns it, when it is there:
+///
+///     let note = NOTES.start_get(id)
+///     let count: i64 = ROOM.call("count")?
+///     let note = note.wait()?
+///
+/// For many keys, `get_many` needs fewer calls.
+pub fn Kv.Namespace.start_get(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Promise<Option<str>> needs { Kv } {
+    promise_of<Option<str>>(try begin_get(ns, key, options), "") { move _what, move value =>
+        .Ok(value.map { move bytes => bytes.into_str_lossy() })
+    }
+}
+
+/// Starts to read the value of `key`, and `wait` decodes it from JSON. See `Kv.Namespace.start_get`.
+pub fn Kv.Namespace.start_get_json<T: std.Json>(ns: Kv.Namespace, key: str, options: Kv.GetOptions = .{}) -> Promise<Option<T>> needs { Kv } {
+    promise_of<Option<T>>(try begin_get(ns, key, options), "the value of $key") { move what, move value =>
+        try { value.map { move bytes => decode_json<T>(what, bytes)? } }
+    }
+}
+
+priv fn begin_get(ns: Kv.Namespace, key: str, options: Kv.GetOptions) -> Begun needs { Kv } fails { Error } {
+    if Kv.start_get(ns.binding, key, options)? is .Some(promise) { .Later(promise) } else { .Now(Kv.get(ns.binding, key, options)?) }
+}
+
 /// The values of many keys as text, in the order of the keys, and `.None` for a key without a value. Cloudflare takes up
 /// to 100 keys in one call, and their values can have 25 MB together. For more keys, this makes several calls at the same
 /// time.
@@ -208,6 +235,10 @@ pub layer Kv.Live: Kv needs { Js } {
         let cursor = r.option_text()
         let keys = [Kv.Key { name: r.text(), expires_at: r.option_timestamp(), metadata: r.option_text() } for _ in 0..r.int()]
         Kv.Page { keys, cursor }
+    }
+
+    fn start_get(binding: str, key: str, options: Kv.GetOptions) -> Option<Js.Promise> fails { Error } {
+        .Some(start_host("kv.get", get_args(binding, key, options))?)
     }
 
     fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {

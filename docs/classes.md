@@ -85,7 +85,8 @@ priv fn sum() -> i64 needs { workers.Fetch } fails { workers.Error } {
 ```
 
 Annotate the type of the result, or write `MATH.call<i64>(…)`. `MATH.command(…)` is for methods that return nothing, and `MATH.fetch(req)` sends the other Worker an
-HTTP request. None of these goes over the network.
+HTTP request. None of these goes over the network. `MATH.start_call<i64>(…)` and `MATH.start_command(…)` don't wait for the method, so that
+[several calls](concurrency.md) can go on at once.
 
 On Cloudflare, one event can only call other Workers so often. Its documentation says
 [32 times](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits), but in a [temporary account](deploying.md#without-an-account)

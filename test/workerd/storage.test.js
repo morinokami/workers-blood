@@ -134,6 +134,21 @@ for (const memos of ["MEMOS", "OLD_MEMOS"]) {
     assert.equal(together, "half, other half");
   });
 
+  test(`${memos}: doesn't wait in a transaction for what was started before it`, async () => {
+    const refused =
+      "this was started before the transaction, and Cloudflare may hold its result back until that is over: " +
+      "wait for it before the transaction, or start it inside";
+    const nested = memos === "MEMOS";
+    assert.deepEqual(await memo("waiting").waitInside(nested), [
+      // Whether the result is there makes no difference.
+      `long before: ${refused}`,
+      `before: ${refused}`,
+      "inside: []",
+      ...(nested ? [`before the one inside: ${refused}`, "after the one inside: []"] : []),
+      "after it: [] []",
+    ]);
+  });
+
   test(`${memos}: has an alarm go off, and again when its handler fails`, async () => {
     const rings = async (
       /** @type {string} */ name,

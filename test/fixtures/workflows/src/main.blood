@@ -158,6 +158,12 @@ priv fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { worker
             note(run, "$outcome")?
             run.command("something else") { try note(run, "goes on") }?
         }
+        "waits for a call once more" => {
+            // The first attempt is over before there is an answer.
+            let answer = SELF.start_call<str>("answerLate")
+            let options = workers.Workflow.StepOptions { retries: 1, retry_delay: SOON, timeout: std.time.seconds(1) }
+            run.set_output(run.do("wait", options) { try { let _ = attempt(run)?; answer.wait()? } }?)?
+        }
         "listens too long" => {
             let echo = SELF.connect_websocket(.get("https://self/echo"))?
             let outcome = try run.command("listen", retries: 0, timeout: std.time.millis(300)) { try {
@@ -263,6 +269,10 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
 pub fn main() {
     provide { workers.Live } {
         workers.on_fetch { req => try handle(req) }
+        workers.on_call("answerLate") { _ =>
+            std.time.sleep(std.time.millis(1500))
+            Result<str, workers.Error>.Ok("here it is")
+        }
         workers.define_workflow("Case") { run => try perform(run) }
     }
 }

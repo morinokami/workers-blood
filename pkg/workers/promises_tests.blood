@@ -1,0 +1,95 @@
+namespace workers.promises_tests
+
+priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
+priv const ROOM: workers.Fetcher = workers.service_binding("ROOM")
+
+@derive(std.Json, Eq, Show)
+priv struct Note { title: str }
+
+/// A key or the name of a method can be a part of a request, and the promise can still be returned.
+priv struct Begun {
+    text: workers.Promise<Option<str>>, note: workers.Promise<Option<Note>>, count: workers.Promise<i64>, reset: workers.Promise<()>
+}
+
+priv fn begin(req: workers.Request) -> Begun needs { workers.Kv, workers.Fetch } {
+    Begun {
+        text: NOTES.start_get(req.path()), note: NOTES.start_get_json(req.path())
+        count: ROOM.start_call(req.path(), [.text(req.path())]), reset: ROOM.start_command(req.path())
+    }
+}
+
+/// Only has what a test has to have: `call` answers `start_call` too.
+priv layer Room: workers.Fetch {
+    fn call(_to: workers.Fetcher, method: str, values: [workers.Js.Value]) -> str fails { workers.Error } {
+        if method == "/broken" { fail workers.Error { status: 409, message: "the room is closed" } }
+        "${values.len()}"
+    }
+}
+
+test "has a result in memory right away" {
+    provide { workers.Memory } {
+        provide { Room } {
+            NOTES.put_json("/a", Note { title: "milk" })?
+            let begun = begin(.get("https://x/a"))
+            NOTES.delete("/a")?
+            assert begun.reset.wait()? == ()
+            assert begun.count.wait()? == 1
+            assert begun.note.wait()? == .Some(Note { title: "milk" })
+            assert begun.text.wait()? == .Some(r#"{"title":"milk"}"#)
+
+            let gone = begin(.get("https://x/a"))
+            assert gone.text.wait()? == .None && gone.note.wait()? == .None
+        }
+    }
+}
+
+/// Only changes one thing about KV, and has the layer outside do the rest.
+priv layer Broken: workers.Kv needs { workers.Kv } {
+    fn get(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } {
+        fail workers.Error { message: "KV is gone" }
+    }
+    ..
+}
+
+test "asks the same layer as the functions without `start_`" {
+    provide { workers.Memory } {
+        NOTES.put("a", "one")?
+        provide { Broken } { assert (try NOTES.start_get("a").wait()) == .Err(workers.Error { message: "KV is gone" }) }
+        assert NOTES.start_get("a").wait()? == .Some("one")
+    }
+}
+
+test "fails when it waits, and not before" {
+    provide { workers.Memory } {
+        provide { Room } {
+            NOTES.put("/broken", "[1")?
+            let begun = begin(.get("https://x/broken"))
+            assert begun.text.wait()? == .Some("[1")
+            assert (try begun.note.wait()) is .Err(e) && e.message.starts_with("the value of /broken isn't the expected JSON")
+            assert (try begun.count.wait()) is .Err(e) && e == workers.Error { status: 409, message: "the room is closed" }
+            assert (try begun.reset.wait()) is .Err(e) && e.status == 409
+
+            let letters = ROOM.start_call<str>("letters")
+            assert (try letters.wait()) is .Err(e) && e.message.starts_with("what letters returned isn't the expected JSON")
+        }
+        assert (try ROOM.start_command("reset").wait()) is .Err(e) && e.message == "no layer of this test answers a call of reset"
+    }
+}
+
+test "has its result once, also when there are two of the promise" {
+    provide { workers.Memory } {
+        NOTES.put("a", "one")?
+        let (first, second) = (NOTES.start_get("a"), NOTES.start_get("a"))
+        assert first.wait()? == .Some("one")
+        assert (try first.clone().wait()) is .Err(e) && e.message.starts_with("this promise is gone: somebody has waited for it before")
+        assert second.wait()? == .Some("one")
+    }
+}
+
+test "can be waited for while the client gets its answer" {
+    provide { workers.Memory } {
+        NOTES.put("a", "one")?
+        let note = NOTES.start_get("a")
+        assert workers.stream(.text("")) { out => out.write(note.wait()? ?? "-")? }?.body == .Text("one")
+    }
+}

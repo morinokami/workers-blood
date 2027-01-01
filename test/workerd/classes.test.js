@@ -34,6 +34,24 @@ test("passes failures of a call on", async () => {
   assert.equal(await text("/call"), "5 Point { x: 11, y: 2 }");
 });
 
+test("has calls and reads on their way at once, and passes their failures on later", async () => {
+  const { messages, ...rest } = JSON.parse(await text("/start"));
+  assert.deepEqual(rest, { count: 25, moved: { x: 11, y: 2 }, status: 503 });
+  assert.equal(messages[0], "-3 is negative");
+  assert.match(messages[1], /subtract/);
+  assert.match(messages[2], /what version returned isn't the expected JSON: expected i64/);
+  assert.match(messages[3], /neither a binding nor an export called NOWHERE/);
+});
+
+test("asks a layer around calls for what it starts too", async () => {
+  assert.equal(await text("/start/layer"), "2.0 5");
+});
+
+test("can leave while calls are on their way", async () => {
+  // The second time, the program has the same instance again.
+  for (let i = 0; i < 2; i++) assert.equal(await text("/start-and-leave"), "gone");
+});
+
 test("passes the status of a failure on, so that it makes no difference where it happens", async () => {
   for (const path of ["/sell", "/sell/service", "/sell/object"]) {
     const response = await server.getWorker().fetch(path);

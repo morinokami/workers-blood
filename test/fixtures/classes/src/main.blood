@@ -8,6 +8,9 @@ priv const SELF: workers.Fetcher = workers.service_binding("SELF")
 @derive(Copy, std.Json, Show, Eq)
 priv struct Point { x: i64, y: i64 }
 
+@derive(std.Json)
+priv struct Started { count: i64, moved: Point, status: u16, messages: Vec<str> }
+
 priv fn add(a: i64, b: i64) -> i64 fails { workers.Error } {
     if b < 0 { fail workers.Error { message: "$b is negative" } }
     a + b
@@ -25,7 +28,7 @@ impl workers.Status for ShopError {
 
 priv fn open_shop() fails { ShopError } { fail .Closed }
 
-priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Platform, workers.Streams } fails { workers.Error } {
+priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, workers.Js, workers.Kv, workers.Platform, workers.Streams } fails { workers.Error } {
     match req.path() {
         "/sell" => .text(sell("tea")?)
         "/sell/service" => {
@@ -97,6 +100,36 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, 
             ECHOES.get_by_name("x").command("traps")?
             workers.Response.text("fine")
         }
+        "/start" => {
+            let room = ECHOES.get_by_name("meeting")
+            // None of them gets an answer before all have come, and those who read are guests too.
+            let guests = [room.start_call<i64>("meets", [.int(5)]) for _ in 0..2]
+            let readers = [workers.kv("ADMIN").start_get_json<i64>("meeting") for _ in 0..2]
+            let moved = ADMIN.start_call<Point>("move", [.json(Point { x: 1, y: 2 }), .int(10)])
+            let (nothing, opened) = (ADMIN.start_command("nothing"), ADMIN.start_command("open"))
+            let failures = [
+                SELF.start_call<i64>("add", [.int(2), .int(-3)])
+                SELF.start_call("subtract")
+                SELF.start_call("version")
+                workers.service_binding("NOWHERE").start_call("add")
+            ]
+            let count: i64 = room.call("meets", [.int(5)])?
+            for guest in guests { count += guest.wait()? }
+            for reader in readers { count += reader.wait()? ?? 0 }
+            nothing.wait()?
+            let status = if (try opened.wait()) is .Err(e) { e.status } else { 200 }
+            let messages = [if (try failure.wait()) is .Err(e) { "$e" } else { "" } for failure in failures]
+            workers.Response.json(Started { count, moved: moved.wait()?, status, messages })
+        }
+        "/start/layer" => provide { Newer } {
+            let (version, sum) = (SELF.start_call<str>("version"), SELF.start_call<i64>("add", [.int(2), .int(3)]))
+            workers.Response.text("${version.wait()?} ${sum.wait()?}")
+        }
+        "/start-and-leave" => {
+            let _ = ADMIN.start_command("open")
+            let _ = SELF.start_call<i64>("subtract")
+            workers.Response.text("gone")
+        }
         "/stream" => ECHOES.get_by_name("ada").fetch(.post("https://object/upper", req.body.clone()))?
         "/fetch-all" => {
             let paths = ["a", "missing-host", "b"]
@@ -111,10 +144,34 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Fetch, 
     }
 }
 
+/// Answers one of the methods itself.
+priv layer Newer: workers.Fetch needs { workers.Fetch } {
+    fn call(to: workers.Fetcher, method: str, values: [workers.Js.Value]) -> str fails { workers.Error } {
+        if method == "version" { "\"2.0\"" } else { workers.Fetch.call(to, method, values)? }
+    }
+    ..
+}
+
 /// What an object asks another one of its class.
 priv fn ask(name: str) -> str needs { workers.Fetch } fails { workers.Error } {
     let answer: Option<str> = workers.durable_objects("Echo").get_by_name(name).call("whichName")?
     answer ?? "-"
+}
+
+/// Returns when this was called `guests` times.
+priv fn meet(guests: i64) -> i64 needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
+    workers.Storage.put("guests", (workers.Storage.get<i64>("guests")? ?? 0) + 1)?
+    for _ in 0..1000 {
+        if workers.Storage.get<i64>("guests")? == .Some(guests) { return guests }
+        std.time.sleep(std.time.millis(1))
+    }
+    fail workers.Error { message: "the others didn't come" }
+}
+
+/// What `get` does in the place of KV's: it goes to the meeting called `key`.
+priv fn read(key: str) -> str needs { workers.Fetch } fails { workers.Error } {
+    let guests: i64 = ECHOES.get_by_name(key).call("meets", [.int(5)])?
+    "$guests"
 }
 
 priv fn traps(call: workers.Call) fails { workers.Error } {
@@ -138,6 +195,7 @@ pub fn main() {
             admin.on_fetch { req => try { workers.Response.text("${req.method} ${req.path()} ${req.text()?}") } }
             admin.on_call("move") { call => try { Point { x: call.arg<Point>(0)?.x + call.arg<i64>(1)?, ..call.arg<Point>(0)? } } }
             admin.on_command("nothing") { _ => () }
+            admin.on_call("get") { call => try { read(call.arg(0)?)? } }
             admin.on_call("sell") { call => try { sell(call.arg(0)?)? } }
             admin.on_command("open") { _ => try open_shop() }
         }
@@ -161,6 +219,7 @@ pub fn main() {
             echo.on_call("whichId") { _ => try workers.durable_object_id() }
             echo.on_call("whichName") { _ => try workers.durable_object_name() }
             echo.on_call("asks") { call => try { ask(call.arg(0)?)? } }
+            echo.on_call("meets") { call => try { meet(call.arg(0)?)? } }
             echo.on_call("breaks") { _ => Result<str, workers.Error>.Err(.{ name: "Broken", message: "it broke" }) }
             echo.on_command("traps") { call => try traps(call) }
             echo.on_command("sell") { call => try { let _ = sell(call.arg(0)?)? } }

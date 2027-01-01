@@ -129,6 +129,13 @@ priv fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key
     let _ = workers.cache("news").delete(req)?
 }
 
+priv fn on_their_way(key: str) needs { workers.Live } fails { workers.Error } {
+    let count = OTHER.start_call<i64>("count")
+    let note = NOTES.start_get_json<Note>(key)
+    let _ = count.wait()?
+    let _ = note.wait()?
+}
+
 priv fn linked(move response: workers.Response) -> workers.Response needs { workers.Js } fails { workers.Error } {
     workers.rewrite_html(response, ["a[href]"]) { element => change(mut element, "<b>here</b>") }?
 }

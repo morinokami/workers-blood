@@ -15,7 +15,7 @@ beforeEach(async () => {
   await Promise.all((await NOTES.list()).keys.map(({ name }) => NOTES.delete(name)));
 });
 
-for (const name of ["stores", "reads_many", "lists", "metadata", "expires", "refuses"]) {
+for (const name of ["stores", "reads_many", "starts", "lists", "metadata", "expires", "refuses"]) {
   test(`does what the memory layer does: ${name}`, async () =>
     assert.equal(await run(`/${name}`), "done"));
 }

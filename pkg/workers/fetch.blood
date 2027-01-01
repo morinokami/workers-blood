@@ -25,6 +25,9 @@ pub shareable service Fetch {
     fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
         fail Error { message: "no layer of this test answers a call of $method" }
     }
+
+    /// Starts a call, and returns JavaScript's promise for the JSON. With `.None`, `call` has to make it.
+    priv fn start_call(_to: Fetcher, _method: str, _values: [Js.Value]) -> Option<Js.Promise> fails { Error } { .None }
 }
 
 /// Who gets a request or a call.
@@ -112,6 +115,29 @@ pub fn Fetcher.command(f: Fetcher, method: str, args: [Js.Value] = []) needs { F
     let _ = Fetch.call(f, copy_of(method), args)?
 }
 
+/// Starts a call like `call`. `wait` of the promise returns the result, when it is there. So several calls can be on
+/// their way at the same time:
+///
+///     let counts = [ROOMS.get_by_name(name).start_call<i64>("count") for name in names]
+///     let total: i64 = 0
+///     for count in counts { total += count.wait()? }
+pub fn Fetcher.start_call<T: std.Json>(f: Fetcher, method: str, args: [Js.Value] = []) -> Promise<T> needs { Fetch } {
+    promise_of<T>(try begin_call(f, copy_of(method), args), "what $method returned") { move what, move json =>
+        try { decode_json<T>(what, json ?? std.bytes.of_str("null"))? }
+    }
+}
+
+/// Starts a call like `command`. `wait` of the promise waits for its end. Without that, the call may get lost when the
+/// handler ends.
+pub fn Fetcher.start_command(f: Fetcher, method: str, args: [Js.Value] = []) -> Promise<()> needs { Fetch } {
+    promise_of<()>(try begin_call(f, copy_of(method), args), "") { move _what, move _json => .Ok(()) }
+}
+
+priv fn begin_call(f: Fetcher, method: str, args: [Js.Value]) -> Begun needs { Fetch } fails { Error } {
+    if Fetch.start_call(f, method, args)? is .Some(promise) { return .Later(promise) }
+    .Now(.Some(std.bytes.of_str(Fetch.call(f, method, args)?)))
+}
+
 /// Cloudflare's network, and the bindings of the Worker's configuration.
 pub layer Fetch.Live: Fetch needs { Js } {
     fn fetch(to: Fetcher, request: Request, options: FetchOptions) -> Response fails { Error } {
@@ -130,6 +156,10 @@ pub layer Fetch.Live: Fetch needs { Js } {
     fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
         let sent = args().fetcher(to).text(method).values(values)
         text_from_host("fetch.call", sent)? ?? "null"
+    }
+
+    fn start_call(to: Fetcher, method: str, values: [Js.Value]) -> Option<Js.Promise> fails { Error } {
+        .Some(start_host("fetch.call", args().fetcher(to).text(method).values(values))?)
     }
 }
 

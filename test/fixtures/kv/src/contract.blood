@@ -67,6 +67,47 @@ pub fn reads_many() needs { workers.Kv } fails { workers.Error } {
     assert (try NOTES.get_many_json<Note>(["note", "a"])) is .Err(e) && e.message.starts_with("the value of a isn't the expected JSON")
 }
 
+/// Keeps what Ada has apart.
+priv layer Ada: workers.Kv needs { workers.Kv } {
+    fn get(binding: str, key: str, options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } {
+        workers.Kv.get(binding, "ada/$key", options)?
+    }
+    ..
+}
+
+pub fn starts() needs { workers.Kv, workers.Js } fails { workers.Error } {
+    let note = Note { id: std.u64.MAX, title: "milk" }
+    NOTES.put_json("note", note)?
+    NOTES.put("raw", Vec<u8>.filled(1, 255))?
+    let values = [NOTES.start_get(key) for key in ["note", "nothing", "raw"]]
+    let options = workers.Kv.GetOptions { cache_ttl: .Some(std.time.seconds(60)) }
+    let (found, missing) = (NOTES.start_get_json<Note>("note", options), OTHER.start_get_json<Note>("note"))
+    let failures = [
+        NOTES.start_get_json<i64>("note")
+        NOTES.start_get_json("")
+        NOTES.start_get_json("note", cache_ttl: .Some(std.time.seconds(29)))
+    ]
+    // Others can come and go in the meantime, and the order doesn't matter.
+    assert NOTES.get_json<Note>("note")? == .Some(note.clone())
+    assert (missing.wait()?, found.wait()?) == (.None, .Some(note.clone()))
+    assert [value.wait()? for value in values] == [.Some(std.json.encode(note)), .None, .Some("\u{FFFD}")]
+    let messages = [if (try failure.wait()) is .Err(e) { "$e" } else { "" } for failure in failures]
+    assert messages[0].starts_with("BadJson: the value of note isn't the expected JSON: expected i64")
+    assert messages[1..] == [
+        "TypeError: Key name cannot be empty.", "KV GET failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30."
+    ]
+
+    // A promise has its result once, whatever that was.
+    assert (try found.clone().wait()) is .Err(e) && e.message.starts_with("this promise is gone: somebody has waited")
+    for failure in failures {
+        assert (try failure.wait()) is .Err(e) && e.message.starts_with("this promise is gone: somebody has waited")
+    }
+
+    // Nothing goes past a layer that only has `get`.
+    NOTES.put("ada/note", "hers")?
+    provide { Ada } { assert (NOTES.get("note")?, NOTES.start_get("note").wait()?) == (.Some("hers"), .Some("hers")) }
+}
+
 pub fn lists() needs { workers.Kv } fails { workers.Error } {
     assert NOTES.list()? == workers.Kv.Page { keys: [] }
     for name in ["n/3", "n/1", "n/é", "other", "n/2", "N/1"] { NOTES.put(name, "")? }
@@ -232,6 +273,7 @@ pub fn refuses() needs { workers.Kv } fails { workers.Error } {
 test "KV in memory does what the real one does" {
     provide { workers.Memory } { stores()? }
     provide { workers.Memory } { reads_many()? }
+    provide { workers.Memory } { starts()? }
     provide { workers.Memory } { lists()? }
     provide { workers.Memory } { metadata()? }
     provide { workers.Memory } { expires()? }

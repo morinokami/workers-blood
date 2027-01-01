@@ -10,6 +10,7 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
     match req.path() {
         "/stores" => contract.stores()?
         "/reads_many" => contract.reads_many()?
+        "/starts" => contract.starts()?
         "/lists" => contract.lists()?
         "/metadata" => contract.metadata()?
         "/expires" => contract.expires()?

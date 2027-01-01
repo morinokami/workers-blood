@@ -181,6 +181,13 @@ test("goes on when every attempt took too long", async (t) => {
   assert.deepEqual(await run.notes(), ["attempt", "attempt", outcome, "goes on"]);
 });
 
+test("has the next attempt wait for the same call", async (t) => {
+  const run = await start(t, "waits for a call once more");
+  await run.until("State.Complete");
+  assert.deepEqual(await run.notes(), ["attempt", "attempt"]);
+  assert.equal(await run.status(), 'State.Complete "here it is"');
+});
+
 test("hears what comes after a step that listened for too long", async (t) => {
   const run = await start(t, "listens too long");
   await run.until("State.Complete");

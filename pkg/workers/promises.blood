@@ -1,0 +1,61 @@
+namespace workers
+
+/// A result that is on its way. `start_get` of KV, `start_call` of another Worker and the like return one without waiting
+/// for it, so that several things can go on at the same time:
+///
+///     let count = ROOM.start_call<i64>("count")
+///     let note = NOTES.get_json<Note>(id)?
+///     let count = count.wait()?
+///
+/// Nobody has to wait for a result. But what is still on its way when the handler ends may not get done, and nobody hears
+/// if it fails. A result that nobody takes stays in memory until the event ends.
+pub struct Promise<T> { priv state: Promise.State<T> }
+
+/// Waits for the result, and fails when the function without `start_` would have failed. This works once for each promise,
+/// so keep the result. In a transaction of a Durable Object, it also fails for what was started before that.
+pub fn Promise.wait<T: std.Clone>(p: Promise<T>) -> T needs { Js } fails { Error } {
+    match p.state {
+        .Done(id, result) => {
+            // `src/runtime/instance.js` says the same of those that are JavaScript's.
+            if !Js.spend(id) {
+                fail Error { message: "this promise is gone: somebody has waited for it before. Keep the result of `wait`" }
+            }
+            result.clone()?
+        }
+        .Started(Promise.Started { promise, what, finish }) => {
+            finish(what.clone(), bytes_in(Js.send(.Receive, promise.ref, "", [], [], .Bytes)?))?
+        }
+    }
+}
+
+priv enum Promise.State<T> {
+    /// What was there right away, with a number of its own.
+    Done(u64, Result<T, Error>)
+    Started(Promise.Started<T>)
+}
+
+/// JavaScript's promise, and what makes the result of the bytes that it is for. `what` names them in an error.
+priv struct Promise.Started<T> {
+    promise: Js.Promise
+    what: str
+    finish: fn(move str, move Option<Vec<u8>>) -> Result<T, Error>
+}
+
+/// Bytes, or nothing. A layer that has nothing to wait for, such as one in a test, has them right away.
+priv enum Begun {
+    Now(Option<Vec<u8>>)
+    Later(Js.Promise)
+}
+
+/// A promise for what `finish` makes of the bytes.
+priv fn promise_of<T>(
+    move begun: Result<Begun, Error>, move what: str, finish: fn(move str, move Option<Vec<u8>>) -> Result<T, Error>
+) -> Promise<T> {
+    match move begun {
+        .Ok(.Now(bytes)) => done(finish(move what, move bytes))
+        .Ok(.Later(promise)) => Promise { state: .Started(Promise.Started { promise, what, finish }) }
+        .Err(e) => done<T>(.Err(e))
+    }
+}
+
+priv fn done<T>(move result: Result<T, Error>) -> Promise<T> { Promise { state: .Done(std.sync.next_unique_id(), result) } }

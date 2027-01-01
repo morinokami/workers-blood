@@ -101,6 +101,7 @@ export const storage = {
         return callback(transaction).finally(stop);
       }),
     );
+    numbers.set(turns, nextNumber());
     // Before the wait, so that it ends with the event even if that is over before it begins.
     open.push(turns);
     try {
@@ -127,6 +128,21 @@ export const storage = {
 
 /** The transactions that an event has open, the innermost one last. @type {WeakMap<Event, Turns[]>} */
 const transactions = new WeakMap();
+
+/** The number of each of them. @type {WeakMap<Turns, number>} */
+const numbers = new WeakMap();
+let lastNumber = 0;
+
+/** Transactions, and everything that Blood starts without waiting for it, have numbers that tell which began first. */
+export function nextNumber() {
+  return ++lastNumber;
+}
+
+/** The number of the innermost transaction that is open, or 0. @param {Event} event */
+export function numberOfTransaction(event) {
+  const innermost = transactions.get(event)?.at(-1);
+  return (innermost && numbers.get(innermost)) ?? 0;
+}
 
 /** @param {Event} event */
 function transactionsOf(event) {

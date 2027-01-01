@@ -177,6 +177,29 @@ priv fn write_together(ms: i64) needs { workers.Storage, std.sys.Clock } fails {
     workers.Storage.transaction() { write_slowly(ms)? }?
 }
 
+/// What comes of waiting in a transaction for something that was started long before it, just before it, and inside. A
+/// transaction inside that one can do the same.
+priv fn wait_inside(nested: bool) -> Vec<str> needs { workers.Storage, workers.Fetch, workers.Js, std.sys.Clock } fails { workers.Error } {
+    let other = workers.durable_objects("MEMOS").get_by_name("other")
+    let out: Vec<str> = []
+    let long_before = other.start_call<Vec<str>>("rings")
+    std.time.sleep(std.time.millis(200))
+    let before = other.start_call<Vec<str>>("rings")
+    workers.Storage.transaction() {
+        out.push("long before: ${said(try long_before.wait())}")
+        out.push("before: ${said(try before.wait())}")
+        let inside = other.start_call<Vec<str>>("rings")
+        out.push("inside: ${said(try inside.wait())}")
+        if nested {
+            let between = other.start_call<Vec<str>>("rings")
+            workers.Storage.transaction() { out.push("before the one inside: ${said(try between.wait())}") }?
+            out.push("after the one inside: ${said(try between.wait())}")
+        }
+    }?
+    out.push("after it: ${said(try long_before.wait())} ${said(try before.wait())}")
+    out
+}
+
 /// How many tables there are before and after everything is deleted.
 priv fn delete_table() -> Vec<i64> needs { workers.Storage, workers.Js } fails { workers.Error } {
     let sql = workers.Js.context().get_ref("storage.sql")?
@@ -225,6 +248,7 @@ priv fn define_memo(memo: workers.DurableObject) needs { workers.Live } {
     memo.on_command("writeAround") { _ => try write_around() }
     memo.on_command("writeSlowly") { call => try { write_slowly(call.arg(0)?)? } }
     memo.on_command("writeTogether") { call => try { write_together(call.arg(0)?)? } }
+    memo.on_call("waitInside") { call => try { wait_inside(call.arg(0)?)? } }
     memo.on_call("deleteTable") { _ => try delete_table() }
     memo.on_command("deleteAll") { _ => try workers.Storage.delete_all() }
     memo.on_call("putLarge") { call => try { put_large(call.arg(0)?)? } }

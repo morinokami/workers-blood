@@ -63,6 +63,11 @@ priv fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { worke
 }
 ```
 
+In a [transaction](storage.md#all-or-nothing) of a Durable Object, only wait for what you started inside. Anything else can't arrive until the transaction is over, and after
+30 seconds the handler fails.
+
+For KV, Durable Objects and other Workers, there are [functions that know the type of the result](concurrency.md).
+
 ## More examples
 
 A [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/):

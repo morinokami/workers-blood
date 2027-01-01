@@ -115,6 +115,15 @@ fn others(to: workers.Fetcher, req: workers.Request) needs { workers.Fetch, work
 
 fn ring(to: workers.Fetcher) needs { workers.Fetch } fails { workers.Error } { to.command("ring", [.int(1)])? }
 
+fn start(to: workers.Fetcher) -> (workers.Promise<Tea>, workers.Promise<()>) needs { workers.Fetch } {
+    (to.start_call<Tea>("tea", [.int(1)]), to.start_command("ring", [.int(1)]))
+}
+
+fn wait_for(tea: workers.Promise<Tea>, rung: workers.Promise<()>) -> Tea needs { workers.Js } fails { workers.Error } {
+    let _: () = rung.wait()?
+    tea.wait()?
+}
+
 fn redirects() -> [workers.Redirect; 3] { [.Follow, .Manual, .Error] }
 fn sites() -> [workers.SameSite; 3] { [.Strict, .Lax, .None] }
 fn ranges() -> [workers.R2.Range; 2] { [.From { offset: 0, length: .Some(1) }, .Suffix(10)] }
@@ -158,6 +167,11 @@ fn kv(notes: workers.Kv.Namespace, tea: Tea, body: workers.Body) needs { workers
     let page: workers.Kv.Page = notes.list(list)?
     for key in page.keys { let _: Option<Tea> = key.metadata_json<Tea>()? }
     notes.delete("a")?
+}
+
+fn start_reading(notes: workers.Kv.Namespace) -> (workers.Promise<Option<str>>, workers.Promise<Option<Tea>>) needs { workers.Kv } {
+    let get = workers.Kv.GetOptions { cache_ttl: .Some(std.time.seconds(60)) }
+    (notes.start_get("a", get), notes.start_get_json<Tea>("a", get))
 }
 
 fn cache(pages: workers.Cache, req: workers.Request, answer: workers.Response) -> bool needs { workers.Caches } fails { workers.Error } {
@@ -369,6 +383,7 @@ fn short_requests(req: workers.Request, to: workers.Fetcher, text: str, bytes: [
     let _: [workers.Response; 2] = [workers.Response.redirect(text).with_header(text, text).with_cookie("a", text), workers.Response {}]
     let _: (workers.Response, workers.Response, Tea) = (workers.fetch(req)?, to.fetch(req)?, to.call<Tea>(text)?)
     let _: [Vec<Result<workers.Response, workers.Error>>; 2] = [workers.fetch_all([req.clone()]), to.fetch_all([req.clone()])]
+    let _: (workers.Promise<Tea>, workers.Promise<()>) = (to.start_call<Tea>(text), to.start_command(text))
     let _: [workers.WebSocket; 2] = [workers.connect_websocket(req)?, to.connect_websocket(req)?]
     let _: workers.Response = workers.stream(.text("")) { out => out.write_bytes(bytes)? }?
     let _: workers.Response = workers.websocket(req) { socket => socket.send_bytes(bytes)? }?
@@ -387,6 +402,7 @@ fn short_storage(tea: Tea, key: str, bytes: [u8], limit: u64) needs { workers.Li
     let _: (Option<workers.Body>, workers.Kv.Page) = (compat.NOTES.get_body(key)?, compat.NOTES.list(limit: .Some(limit))?)
     let _: (Vec<Option<str>>, Vec<Option<Tea>>) = (compat.NOTES.get_many([key.clone()])?, compat.NOTES.get_many_json<Tea>([key.clone()])?)
     let _: Vec<Option<workers.Kv.Entry>> = compat.NOTES.get_many_with_metadata([key.clone()])?
+    let _: (workers.Promise<Option<str>>, workers.Promise<Option<Tea>>) = (compat.NOTES.start_get(key), compat.NOTES.start_get_json<Tea>(key))
     let object: workers.R2.Object = compat.FILES.put(key, .Empty)?
     let _: (Option<workers.R2.Object>, workers.R2.Page) = (compat.FILES.get(key)?, compat.FILES.list()?)
     let _: (workers.R2.Page, workers.R2.MultipartUpload) = (compat.FILES.list(limit: .Some(limit))?, compat.FILES.create_multipart_upload(key)?)

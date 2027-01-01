@@ -5,6 +5,7 @@
 // one's frames, and could read or overwrite them. So an instance serves one event at a time, and
 // `Pool` hands each event an instance of its own.
 
+import { nextNumber, numberOfTransaction } from "./bindings/storage.js";
 import { bytesOf, decodeText, describe, encodeText, Reader, Writer } from "./codec.js";
 import { describeError } from "./error.js";
 import { host } from "./host.js";
@@ -30,6 +31,7 @@ const OP_SET = 2;
 const OP_NEW = 3;
 const OP_START = 4;
 const OP_WAIT = 5;
+const OP_RECEIVE = 6;
 
 // How the result crosses back: `Js.Want` in `pkg/workers/js.blood`.
 const WANT_NOTHING = 0;
@@ -73,7 +75,12 @@ export class Instance {
     binding: (name) => bindingOf(this.#refs.get(REF_ENV), this.#refs.get(REF_CTX), name),
   });
   #writer = new Writer((value) => this.#ref(value));
-  /** The promise Blood is about to `wait` for. @type {{ promise: PromiseLike<unknown>, want: number } | undefined} */
+  /** When Blood started something, as `nextNumber` counts. @type {WeakMap<Promise<unknown>, number>} */
+  #beginnings = new WeakMap();
+  /**
+   * The promise Blood is about to `wait` for, and its reference if Blood needs that no more once there is a result.
+   * @type {{ promise: PromiseLike<unknown>, want: number, spends?: number } | undefined}
+   */
   #pending;
   /** Throws at the point where Blood waits, if it does. @type {((reason: unknown) => void) | undefined} */
   #interrupt;
@@ -248,11 +255,18 @@ export class Instance {
 
   /**
    * @param {number} id
+   * @param {number} [op] what it is for
    * @returns {any}
    */
-  #deref(id) {
+  #deref(id, op) {
     const value = this.#refs.get(id);
     if (value === undefined) {
+      // `Promise.wait` in `pkg/workers/promises.blood` says the same in a test.
+      if (op === OP_RECEIVE) {
+        throw new Error(
+          "this promise is gone: somebody has waited for it before. Keep the result of `wait`",
+        );
+      }
       throw new TypeError(
         `reference ${id} is gone: it was released, or it is a body that was used before. ` +
           "A body can be used once: `body.tee()` makes two of it, and `clone()` doesn't",
@@ -325,20 +339,42 @@ export class Instance {
         (payloadPtr >>> 0) + (payloadLen >>> 0),
       );
       // Without a name, because a bundle of Wrangler sets that each time (`keep_names`), which takes 0.12 µs.
-      const result = this.#spans.within(() => operate(op, this.#deref(target >>> 0), name, args));
+      const result = this.#spans.within(() =>
+        operate(op, this.#deref(target >>> 0, op), name, args),
+      );
       if (op === OP_START) {
         const started = Promise.resolve(result);
+        this.#beginnings.set(started, nextNumber());
         // Whoever waits for it sees the failure, and nobody has to.
         started.catch(() => {});
         return this.#ref(started);
       }
+      if (op === OP_RECEIVE) this.#expectToArrive(result);
       if (isThenable(result)) {
-        this.#pending = { promise: result, want };
+        const spends = op === OP_RECEIVE ? target >>> 0 : undefined;
+        this.#pending = { promise: result, want, spends };
         return PENDING;
       }
       return this.#settle(result, want);
     } catch (error) {
       return this.#fail(error);
+    }
+  }
+
+  /**
+   * Fails when Blood waits in a transaction for something that it started before. Cloudflare lets no result of that in
+   * until the transaction is over, so Blood would wait until it takes too long. A result that is there already makes no
+   * difference, or else a program could work in development, and fail now and then in production.
+   * @param {any} started
+   */
+  #expectToArrive(started) {
+    const event = /** @type {import("./event.js").Event} */ (this.#refs.get(REF_EVENT));
+    const beginning = this.#beginnings.get(started);
+    if (beginning !== undefined && beginning < numberOfTransaction(event)) {
+      throw new Error(
+        "this was started before the transaction, and Cloudflare may hold its result back until that is over: " +
+          "wait for it before the transaction, or start it inside",
+      );
     }
   }
 
@@ -356,10 +392,12 @@ export class Instance {
     } catch (error) {
       if (this.#cancelled) throw this.#cancelled.reason;
       if (error === this.#interruption) this.#interruption = undefined;
+      else if (pending.spends) this.#release(pending.spends);
       return this.#fail(error);
     } finally {
       this.#interrupt = undefined;
     }
+    if (pending.spends) this.#release(pending.spends);
     try {
       return this.#settle(value, pending.want);
     } catch (error) {
@@ -479,6 +517,7 @@ function operate(op, target, name, args) {
       return Reflect.construct(value, args);
     }
     case OP_WAIT:
+    case OP_RECEIVE:
       return target;
     default:
       throw new Error(`workers-blood: unknown operation ${op}`);

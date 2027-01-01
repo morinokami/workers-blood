@@ -33,6 +33,9 @@ pub shareable service Js {
     /// Does `op` to `target`, and waits for the result when it is a promise. `args` are encoded values.
     priv fn send(op: Js.Op, target: Js.Ref, name: str, args: [u8], payload: [u8], want: Js.Want) -> Js.Reply fails { Error }
     priv fn release(ref: Js.Ref)
+    /// Notes that somebody has waited for the `Promise` with this number, and returns whether nobody had before. Only tests
+    /// count. In a Worker, JavaScript knows it of its own promises, and one that was done right away can be used again.
+    priv fn spend(_promise: u64) -> bool { true }
 }
 
 /// An object that stays in JavaScript. It is good for the event that is being handled. Two of them are equal when they
@@ -105,7 +108,8 @@ pub fn Js.Ref.start(r: Js.Ref, name: str, args: [Js.Value] = []) -> Js.Promise n
     Js.Promise { ref: ref_from(name, Js.send(.Start, r, name, encode_values(args), [], .Ref)?)? }
 }
 
-/// The result of a call that `Js.Ref.start` made.
+/// The result of a call that `Js.Ref.start` made. `start_get` of KV and the like return a `workers.Promise` instead, which
+/// knows the type of its result.
 @derive(Copy, Eq, Show)
 pub struct Js.Promise { pub ref: Js.Ref }
 
@@ -183,6 +187,9 @@ priv enum Js.Op {
     Start
     /// Waits for a promise that `Start` left, or takes any other value as it is.
     Wait
+    /// Waits for a promise that `Start` left, and lets go of it once it has a result. When a workflow has to make another
+    /// attempt of a step before that, this wait ends, and the promise stays for the next one.
+    Receive
 }
 
 /// How the result comes back. `src/runtime/instance.js` numbers these in the same order, from 0.
@@ -240,10 +247,14 @@ pub layer Js.Live: Js needs { Imports } {
 
 /// No JavaScript at all, for tests: whatever asks for some fails.
 pub layer Js.Denied: Js {
+    /// The numbers of the promises that somebody has waited for.
+    let waited: Shared<Mutex<Set<u64>>> = Shared.new_mutex(Set.new())
+
     fn send(_op: Js.Op, _target: Js.Ref, name: str, _args: [u8], _payload: [u8], _want: Js.Want) -> Js.Reply fails { Error } {
         fail Error { message: "there is no JavaScript to call $name in a test" }
     }
     fn release(_ref: Js.Ref) {}
+    fn spend(promise: u64) -> bool { Shared.with_mutex(waited) { mut w => w.insert(promise) } }
 }
 
 priv fn take(len: i32) -> Vec<u8> needs { Imports } {
@@ -262,7 +273,7 @@ priv fn tell(target: Js.Ref, name: str, args: workers.internal.Args, payload: [u
     let _ = Js.send(.Call, target, name, args.out, payload, .Nothing)?
 }
 
-// The next five call a function of `src/runtime/host.js`, and differ in what comes back.
+// The next six call a function of `src/runtime/host.js`, and differ in what comes back.
 
 /// A list with a value for each thing there is to know, or null.
 priv fn call_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> workers.internal.Reader needs { Js } fails { Error } {
@@ -277,6 +288,11 @@ priv fn tell_host(name: str, args: workers.internal.Args, payload: [u8] = []) ne
 /// Bytes, or the UTF-8 of a string.
 priv fn bytes_from_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> Option<Vec<u8>> needs { Js } fails { Error } {
     bytes_in(Js.send(.Call, HOST, name, args.out, payload, .Bytes)?)
+}
+
+/// The promise of one that returns bytes, or the UTF-8 of a string.
+priv fn start_host(name: str, args: workers.internal.Args) -> Js.Promise needs { Js } fails { Error } {
+    Js.Promise { ref: ref_from(name, Js.send(.Start, HOST, name, args.out, [], .Ref)?)? }
 }
 
 /// A string.

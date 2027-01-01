@@ -36,7 +36,8 @@ test "follows links" {
 `needs` names the services that a function uses, and `fails` says how it can fail. `provide` supplies the services: Cloudflare's in `main`, and others in a test. When
 Blood is new to you, `blood guide language` and `blood guide effects` explain what you see here.
 
-- **Waiting is invisible.** `LINKS.get` returns the value, not a promise. The Worker handles other requests in the meantime.
+- **Waiting is invisible.** `LINKS.get` returns the value, not a promise. The Worker handles other requests in the meantime. Promises are for
+  [several things at once](docs/concurrency.md).
 - **Tests need no Cloudflare.** KV, R2, D1, queues and most other bindings have a version in memory, and `blood test` runs in milliseconds.
 - **Small.** The Worker above is 35 KiB when compressed, JavaScript included.
 - **Every event is on its own.** It gets an instance of the program that no other event is using, in about 50 microseconds.
@@ -102,6 +103,7 @@ The names are those of Cloudflare's JavaScript API in Blood's spelling. If you k
 | APIs with Blood's package `http`                              | `workers.http.on_fetch`                                                      | [APIs](docs/apis.md)                                                          |
 | Changing HTML on its way                                      | `workers.rewrite_html`                                                       | [Rewriting pages](docs/html.md)                                               |
 | Requests to other servers and Workers                         | `workers.fetch`, `workers.service_binding`                                   | [Requests and responses](docs/requests.md#sending-requests)                   |
+| Several things at once                                        | `start_get`, `start_call`, `workers.fetch_all`                               | [Several things at once](docs/concurrency.md)                                 |
 | WebSockets                                                    | `workers.websocket`, `workers.accept_websocket`, `workers.connect_websocket` | [WebSockets](docs/websockets.md)                                              |
 | Workers KV                                                    | `workers.kv`                                                                 | [Workers KV](docs/kv.md)                                                      |
 | R2                                                            | `workers.r2`                                                                 | [R2](docs/r2.md)                                                              |

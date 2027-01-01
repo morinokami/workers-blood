@@ -30,6 +30,7 @@ priv fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
 | `get_body(key)`, `put_body(key, body)`           | The same for bodies. They don't pass through your program, and can have the 25 MiB that KV allows |
 | `get_with_metadata(key)`                         | The value with the [metadata](#listing) that was stored next to it                                |
 | `get_many(keys)`, `get_many_json<T>(keys)`       | Reads [many keys at once](#many-keys-at-once)                                                     |
+| `start_get(key)`, `start_get_json<T>(key)`       | Begins to read a value, so that [something else can go on meanwhile](concurrency.md)              |
 | `delete(key)`                                    | Deletes a key                                                                                     |
 | `list(…)`                                        | The keys, at most 1000 at a time                                                                  |
 
