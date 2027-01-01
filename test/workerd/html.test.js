@@ -236,8 +236,8 @@ test("sends what it has of a page before the handler fails", async () => {
     await assert.rejects(async () => {
       for await (const chunk of /** @type {any} */ (body)) page += new TextDecoder().decode(chunk);
     });
-    // The last piece gets lost in workerd.
-    assert.equal(page, paragraphs(18));
+    // The handler is done with 19 of them. The last one mostly gets lost in workerd, but not always.
+    if (page !== paragraphs(19)) assert.equal(page, paragraphs(18));
   }
 });
 
