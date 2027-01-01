@@ -42,6 +42,56 @@ test("has a time limit that ends with the event", async () => {
   );
 });
 
+test("stops the clock while a response waits for the program", async () => {
+  vi.useFakeTimers();
+  /** @type {AbortSignal[]} */
+  const signals = [];
+  const fetcher = /** @type {any} */ ({
+    fetch(/** @type {Request} */ { url, signal }) {
+      signals.push(signal);
+      if (url.endsWith("quick")) return Promise.resolve(new Response("here"));
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    },
+  });
+  const event = new Event("fetch", { owner: "", env: {}, ctx: {} });
+  const start = (/** @type {string} */ path) =>
+    fetching.start(
+      event,
+      fetcher,
+      100,
+      undefined,
+      undefined,
+      false,
+      "GET",
+      `https://example.com/${path}`,
+      [],
+      null,
+    );
+  const aborted = () => signals.map((signal) => signal.aborted);
+
+  const [quick, slow, left] = [start("quick"), start("slow"), start("quick")];
+  const late = assert.rejects(slow, { name: "TimeoutError" });
+  await Promise.all([quick, left]);
+  await vi.advanceTimersByTimeAsync(1000);
+  await late;
+  assert.deepEqual(aborted(), [false, true, false]);
+
+  const [status] = fetching.handOver(await quick);
+  assert.equal(status, 200);
+  vi.advanceTimersByTime(99);
+  assert.deepEqual(aborted(), [false, true, false]);
+  vi.advanceTimersByTime(1);
+  assert.deepEqual(aborted(), [true, true, false]);
+  assert.equal(signals[0].reason.name, "TimeoutError");
+
+  // Nobody can read the body of the last one any more.
+  event.end();
+  assert.deepEqual(aborted(), [true, true, true]);
+  assert.equal(vi.getTimerCount(), 0);
+});
+
 test("gives up what still waits for an answer when the event is over", async () => {
   vi.useFakeTimers();
   /** @type {Map<string, AbortSignal>} */

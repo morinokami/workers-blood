@@ -20,7 +20,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   server counts for as long as it is open. What your other Workers and Durable Objects answer doesn't count.
 - A Worker behind a service binding shares the eight with the event that calls it. In a Durable Object, all messages of one WebSocket share them, and so do all
   calls that come from one event.
-- So while your program waits for `workers.fetch` or `workers.fetch_all`, this library reads bodies ahead that the program has but didn't use yet, up to 96 MB
+- So while a request waits for its response, this library reads ahead the bodies of other responses that your program hasn't used yet, up to 96 MB
   in one event or one Durable Object. That is most of the memory that a Worker has for all its events. So read each body, or `cancel()` it, before you send the
   next request.
 - When these bodies are larger, or never end, the request that waits fails once nothing has come for 30 seconds. The `timeout` option sets another limit. You
@@ -100,7 +100,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - On the same day, [spans](platform.md#traces) did there what they do in workerd, also in a Durable Object, and when the program fails or traps. Nobody has seen them in
   Cloudflare's dashboard, because a temporary account has no access to its traces.
 - Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store, Durable Objects with `legacy-kv`, reading
-  [many keys of KV at once](kv.md#many-keys-at-once), and [`start_get` and `start_call`](concurrency.md). Sending mail got as far as Cloudflare's refusal, because
+  [many keys of KV at once](kv.md#many-keys-at-once), and [`start_fetch`, `start_get` and `start_call`](concurrency.md). Sending mail got as far as Cloudflare's refusal, because
   the account had no domain.
 - TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.

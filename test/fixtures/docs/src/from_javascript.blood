@@ -129,7 +129,9 @@ priv fn others(req: workers.Request, url: str, a: str, b: str, order: Order, key
     let _ = workers.cache("news").delete(req)?
 }
 
-priv fn on_their_way(key: str) needs { workers.Live } fails { workers.Error } {
+priv fn on_their_way(url: str, key: str) needs { workers.Live } fails { workers.Error } {
+    let rates = workers.start_fetch(.get(url))
+    let _ = rates.wait()?
     let count = OTHER.start_call<i64>("count")
     let note = NOTES.start_get_json<Note>(key)
     let _ = count.wait()?

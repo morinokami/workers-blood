@@ -78,8 +78,9 @@ export class Instance {
   /** When Blood started something, as `nextNumber` counts. @type {WeakMap<Promise<unknown>, number>} */
   #beginnings = new WeakMap();
   /**
-   * The promise Blood is about to `wait` for, and its reference if Blood needs that no more once there is a result.
-   * @type {{ promise: PromiseLike<unknown>, want: number, spends?: number } | undefined}
+   * The promise Blood is about to `wait` for. Once it has a result, Blood no longer needs the reference `spends`, and
+   * `finish` gets that result.
+   * @type {{ promise: PromiseLike<unknown>, want: number, spends?: number, finish?: Function } | undefined}
    */
   #pending;
   /** Throws at the point where Blood waits, if it does. @type {((reason: unknown) => void) | undefined} */
@@ -349,10 +350,15 @@ export class Instance {
         started.catch(() => {});
         return this.#ref(started);
       }
-      if (op === OP_RECEIVE) this.#expectToArrive(result);
+      if (op === OP_RECEIVE) {
+        this.#expectToArrive(result);
+        const promise = /** @type {Promise<unknown>} */ (result);
+        const finish = name ? follow(host, name).value : undefined;
+        this.#pending = { promise, want, spends: target >>> 0, finish };
+        return PENDING;
+      }
       if (isThenable(result)) {
-        const spends = op === OP_RECEIVE ? target >>> 0 : undefined;
-        this.#pending = { promise: result, want, spends };
+        this.#pending = { promise: result, want };
         return PENDING;
       }
       return this.#settle(result, want);
@@ -399,7 +405,7 @@ export class Instance {
     }
     if (pending.spends) this.#release(pending.spends);
     try {
-      return this.#settle(value, pending.want);
+      return this.#settle(pending.finish ? pending.finish(value) : value, pending.want);
     } catch (error) {
       return this.#fail(error);
     }

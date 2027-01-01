@@ -440,6 +440,7 @@ test "with operations that came later" {
         provide { NoKv, NoFetch } {
             assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
             assert NOTES.start_get("a").wait()? == .None && SHOP.start_call<str>("open").wait()? == "SHOP open"
+            assert (try SHOP.start_fetch(.get("/")).wait()) is .Err(workers.Error { name: "Refused", status: 503, .. })
         }
     }
     provide { NoKv, LaterKv } {

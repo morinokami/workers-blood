@@ -188,7 +188,8 @@ priv enum Js.Op {
     /// Waits for a promise that `Start` left, or takes any other value as it is.
     Wait
     /// Waits for a promise that `Start` left, and lets go of it once it has a result. When a workflow has to make another
-    /// attempt of a step before that, this wait ends, and the promise stays for the next one.
+    /// attempt of a step before that, this wait ends, and the promise stays for the next one. With a name, that function of
+    /// `src/runtime/host.js` makes the result of what arrived.
     Receive
 }
 
@@ -275,6 +276,11 @@ priv fn tell(target: Js.Ref, name: str, args: workers.internal.Args, payload: [u
 
 // The next six call a function of `src/runtime/host.js`, and differ in what comes back.
 
+/// The promise for what it returns.
+priv fn start_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> Js.Promise needs { Js } fails { Error } {
+    Js.Promise { ref: ref_from(name, Js.send(.Start, HOST, name, args.out, payload, .Ref)?)? }
+}
+
 /// A list with a value for each thing there is to know, or null.
 priv fn call_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> workers.internal.Reader needs { Js } fails { Error } {
     reader_of(bytes_in(Js.send(.Call, HOST, name, args.out, payload, .Value)?) ?? [])
@@ -288,11 +294,6 @@ priv fn tell_host(name: str, args: workers.internal.Args, payload: [u8] = []) ne
 /// Bytes, or the UTF-8 of a string.
 priv fn bytes_from_host(name: str, args: workers.internal.Args, payload: [u8] = []) -> Option<Vec<u8>> needs { Js } fails { Error } {
     bytes_in(Js.send(.Call, HOST, name, args.out, payload, .Bytes)?)
-}
-
-/// The promise of one that returns bytes, or the UTF-8 of a string.
-priv fn start_host(name: str, args: workers.internal.Args) -> Js.Promise needs { Js } fails { Error } {
-    Js.Promise { ref: ref_from(name, Js.send(.Start, HOST, name, args.out, [], .Ref)?)? }
 }
 
 /// A string.

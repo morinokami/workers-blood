@@ -22,8 +22,12 @@ pub fn Promise.wait<T: std.Clone>(p: Promise<T>) -> T needs { Js } fails { Error
             }
             result.clone()?
         }
-        .Started(Promise.Started { promise, what, finish }) => {
-            finish(what.clone(), bytes_in(Js.send(.Receive, promise.ref, "", [], [], .Bytes)?))?
+        .Started(Promise.Started { promise, kind, what, finish }) => {
+            let reply = match kind {
+                .Bytes => Js.send(.Receive, promise.ref, "", [], [], .Bytes)?
+                .Response => Js.send(.Receive, promise.ref, "fetch.handOver", [], [], .Value)?
+            }
+            finish(what.clone(), bytes_in(reply))?
         }
     }
 }
@@ -34,9 +38,19 @@ priv enum Promise.State<T> {
     Started(Promise.Started<T>)
 }
 
-/// JavaScript's promise, and what makes the result of the bytes that it is for. `what` names them in an error.
+/// What JavaScript's promise is for.
+@derive(Copy)
+priv enum Promise.Kind {
+    /// Bytes, the UTF-8 of a string, or nothing.
+    Bytes
+    /// What `start` in `src/runtime/bindings/fetch.js` returns.
+    Response
+}
+
+/// JavaScript's promise, and what makes the result of the bytes that come from there. `what` names them in an error.
 priv struct Promise.Started<T> {
     promise: Js.Promise
+    kind: Promise.Kind
     what: str
     finish: fn(move str, move Option<Vec<u8>>) -> Result<T, Error>
 }
@@ -53,9 +67,19 @@ priv fn promise_of<T>(
 ) -> Promise<T> {
     match move begun {
         .Ok(.Now(bytes)) => done(finish(move what, move bytes))
-        .Ok(.Later(promise)) => Promise { state: .Started(Promise.Started { promise, what, finish }) }
+        .Ok(.Later(promise)) => Promise { state: .Started(Promise.Started { promise, kind: .Bytes, what, finish }) }
         .Err(e) => done<T>(.Err(e))
     }
+}
+
+/// A promise for the response.
+priv fn promise_of_response(promise: Js.Promise) -> Promise<Response> {
+    Promise { state: .Started(Promise.Started { promise, kind: .Response, what: "", finish: { move _what, move list => .Ok(response_in(list ?? [])) } }) }
+}
+
+priv fn response_in(move list: Vec<u8>) -> Response {
+    let r = reader_of(list)
+    r.response()
 }
 
 priv fn done<T>(move result: Result<T, Error>) -> Promise<T> { Promise { state: .Done(std.sync.next_unique_id(), result) } }

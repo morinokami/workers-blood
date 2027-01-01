@@ -236,7 +236,10 @@ priv fn titles(ids: [str]) -> Vec<str> needs { workers.Fetch, workers.Streams } 
 }
 ```
 
-With more than six requests, it may read bodies into memory while it waits for other responses, up to 96 MB in all.
+`workers.start_fetch` sends one request and doesn't wait for the response, so that [something else can go on](concurrency.md), such as reading from KV. It is also for several
+requests that need different options, or when you want to read the first response before the last one is there.
+
+With more than six requests on their way, this library may read bodies into memory while it waits for other responses, up to 96 MB in all.
 [Cloudflare would hold those back otherwise](limits.md#concurrency).
 
 ## Static files

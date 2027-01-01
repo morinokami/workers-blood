@@ -115,6 +115,11 @@ fn others(to: workers.Fetcher, req: workers.Request) needs { workers.Fetch, work
 
 fn ring(to: workers.Fetcher) needs { workers.Fetch } fails { workers.Error } { to.command("ring", [.int(1)])? }
 
+fn send(to: workers.Fetcher, req: workers.Request) -> [workers.Promise<workers.Response>; 2] needs { workers.Fetch } {
+    let options = workers.FetchOptions { timeout: .Some(std.time.seconds(5)), redirect: .Some(.Manual), cf: .Undefined }
+    [workers.start_fetch(req, options), to.start_fetch(req, options)]
+}
+
 fn start(to: workers.Fetcher) -> (workers.Promise<Tea>, workers.Promise<()>) needs { workers.Fetch } {
     (to.start_call<Tea>("tea", [.int(1)]), to.start_command("ring", [.int(1)]))
 }
@@ -384,6 +389,7 @@ fn short_requests(req: workers.Request, to: workers.Fetcher, text: str, bytes: [
     let _: (workers.Response, workers.Response, Tea) = (workers.fetch(req)?, to.fetch(req)?, to.call<Tea>(text)?)
     let _: [Vec<Result<workers.Response, workers.Error>>; 2] = [workers.fetch_all([req.clone()]), to.fetch_all([req.clone()])]
     let _: (workers.Promise<Tea>, workers.Promise<()>) = (to.start_call<Tea>(text), to.start_command(text))
+    let _: [workers.Promise<workers.Response>; 2] = [workers.start_fetch(req), to.start_fetch(req)]
     let _: [workers.WebSocket; 2] = [workers.connect_websocket(req)?, to.connect_websocket(req)?]
     let _: workers.Response = workers.stream(.text("")) { out => out.write_bytes(bytes)? }?
     let _: workers.Response = workers.websocket(req) { socket => socket.send_bytes(bytes)? }?

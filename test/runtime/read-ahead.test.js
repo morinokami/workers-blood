@@ -91,6 +91,14 @@ class Network {
     return answers;
   }
 
+  /** @param {number} count @param {(i: number) => Answer} answer */
+  start(count, answer) {
+    const fetcher = this.#fetcher(answer);
+    return Array.from({ length: count }, (_, i) =>
+      fetching.start(this.event, fetcher, undefined, undefined, undefined, ...get(i)),
+    );
+  }
+
   /** @param {Answer} [answer] @returns {Promise<any>} */
   async send(answer) {
     const fetcher = this.#fetcher(() => answer);
@@ -248,6 +256,28 @@ test("makes room for the next requests, too", async () => {
     if (i % 5 === 4) await stream.cancel(body);
     else assert.ok((await uses[i % 5](body)) === [...parts(`${i}`)].join(""), `${i}`);
   }
+  assert.equal(network.open, 0);
+});
+
+test("makes room for requests that the program doesn't wait for yet", async () => {
+  const network = new Network();
+  const started = network.start(20, (i) => megabytes(i % 3));
+  // It does something else for a while, and then it takes them in another order.
+  let here = 0;
+  for (const one of started) void one.then(() => here++);
+  await vi.advanceTimersByTimeAsync(100);
+  assert.equal(here, 20);
+  for (const [i, one] of [...started.entries()].reverse()) {
+    const body = fetching.handOver(await inTime(one)).at(-1);
+    assert.equal((await textOf(body)).length, (i % 3) * MEGABYTE.length);
+  }
+  assert.equal(network.open, 0);
+
+  // What nobody asks for ends with the event.
+  void network.start(8, () => silence);
+  await vi.advanceTimersByTimeAsync(0);
+  assert.equal(network.open, 8);
+  network.event.end();
   assert.equal(network.open, 0);
 });
 

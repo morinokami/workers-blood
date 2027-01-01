@@ -209,21 +209,24 @@ test("sends requests of its own", async () => {
   const own = { method: "GET", by: null, city: null, body: "" };
   assert.deepEqual(await arrived("own", "/redirect"), { ...own, pathname: "/arrived" });
   assert.equal((await sendOn("own, manual", "/redirect")).status, 307);
+  // Nothing goes past a layer that only has `fetch`.
+  assert.equal((await arrived("own, signed")).by, "a layer");
   const redirected = "TypeError: the answer is a redirect to /arrived";
-  assert.equal(
-    await (await sendOn("at once", "/redirect")).text(),
-    [redirected, redirected, redirected].join("\n"),
-  );
-  const answers = (await (await sendOn("at once", "/", post("the client's"))).text()).split("\n");
-  assert.deepEqual(
-    answers.map((answer) => JSON.parse(answer.replace(/^200 /, "")).body),
-    ["the client's", "", "a new one"],
-  );
+  for (const how of ["at once", "started"]) {
+    const refused = await (await sendOn(how, "/redirect")).text();
+    assert.equal(refused, [redirected, redirected, redirected].join("\n"), how);
+    const answers = (await (await sendOn(how, "/", post("the client's"))).text()).split("\n");
+    assert.deepEqual(
+      answers.map((answer) => JSON.parse(answer.replace(/^200 /, "")).body),
+      ["the client's", "", "a new one"],
+      how,
+    );
+  }
 });
 
 test("fails for every request when there is nobody to send them to", async () => {
   const { text } = await get("/nobody");
-  assert.match(text, /^(Result\.Err [^\n]*NOBODY[^\n]*\n?){2}$/);
+  assert.match(text, /^(Result\.Err [^\n]*NOBODY[^\n]*\n?){3}$/);
 });
 
 test("gives up on what takes too long, the response and its body", async () => {

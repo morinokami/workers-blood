@@ -9,17 +9,24 @@ priv struct Note { title: str }
 /// A key or the name of a method can be a part of a request, and the promise can still be returned.
 priv struct Begun {
     text: workers.Promise<Option<str>>, note: workers.Promise<Option<Note>>, count: workers.Promise<i64>, reset: workers.Promise<()>
+    page: workers.Promise<workers.Response>, same: workers.Promise<workers.Response>
 }
 
 priv fn begin(req: workers.Request) -> Begun needs { workers.Kv, workers.Fetch } {
     Begun {
         text: NOTES.start_get(req.path()), note: NOTES.start_get_json(req.path())
         count: ROOM.start_call(req.path(), [.text(req.path())]), reset: ROOM.start_command(req.path())
+        page: workers.start_fetch(.get(req.path()), redirect: .Some(.Manual)), same: ROOM.start_fetch(req)
     }
 }
 
-/// Only has what a test has to have: `call` answers `start_call` too.
+/// Only has what a test has to have: `call` answers `start_call` too, and `fetch` does `start_fetch`.
 priv layer Room: workers.Fetch {
+    fn fetch(to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        if request.path() == "/broken" { fail workers.Error { message: "there is no such page" } }
+        workers.Response.text("$to ${request.url} ${options.redirect}")
+    }
+
     fn call(_to: workers.Fetcher, method: str, values: [workers.Js.Value]) -> str fails { workers.Error } {
         if method == "/broken" { fail workers.Error { status: 409, message: "the room is closed" } }
         "${values.len()}"
@@ -36,6 +43,8 @@ test "has a result in memory right away" {
             assert begun.count.wait()? == 1
             assert begun.note.wait()? == .Some(Note { title: "milk" })
             assert begun.text.wait()? == .Some(r#"{"title":"milk"}"#)
+            assert begun.page.wait()?.body.text()? == "Fetcher.Internet /a Option.Some { value: Redirect.Manual }"
+            assert begun.same.wait()?.body.text()? == "Fetcher.Binding { 0: ROOM } https://x/a Option.None"
 
             let gone = begin(.get("https://x/a"))
             assert gone.text.wait()? == .None && gone.note.wait()? == .None
@@ -45,7 +54,8 @@ test "has a result in memory right away" {
 
 /// Only changes one thing about KV, and has the layer outside do the rest.
 priv layer Broken: workers.Kv needs { workers.Kv } {
-    fn get(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } {
+    fn get(_binding: str, _key: str, options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } {
+        assert options.cache_ttl == .Some(std.time.seconds(60))
         fail workers.Error { message: "KV is gone" }
     }
     ..
@@ -54,7 +64,10 @@ priv layer Broken: workers.Kv needs { workers.Kv } {
 test "asks the same layer as the functions without `start_`" {
     provide { workers.Memory } {
         NOTES.put("a", "one")?
-        provide { Broken } { assert (try NOTES.start_get("a").wait()) == .Err(workers.Error { message: "KV is gone" }) }
+        provide { Broken } {
+            let value = NOTES.start_get("a", cache_ttl: .Some(std.time.seconds(60)))
+            assert (try value.wait()) == .Err(workers.Error { message: "KV is gone" })
+        }
         assert NOTES.start_get("a").wait()? == .Some("one")
     }
 }
@@ -68,6 +81,7 @@ test "fails when it waits, and not before" {
             assert (try begun.note.wait()) is .Err(e) && e.message.starts_with("the value of /broken isn't the expected JSON")
             assert (try begun.count.wait()) is .Err(e) && e == workers.Error { status: 409, message: "the room is closed" }
             assert (try begun.reset.wait()) is .Err(e) && e.status == 409
+            assert (try begun.page.wait()) is .Err(e) && e.message == "there is no such page"
 
             let letters = ROOM.start_call<str>("letters")
             assert (try letters.wait()) is .Err(e) && e.message.starts_with("what letters returned isn't the expected JSON")

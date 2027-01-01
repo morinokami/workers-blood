@@ -39,6 +39,7 @@ export const fetching = {
   },
 
   /**
+   * Returns the responses when the slowest server has answered.
    * @param {Event} event
    * @param {Target} target
    * @param {number | undefined} timeout
@@ -49,22 +50,29 @@ export const fetching = {
   async sendAll(event, target, timeout, cf, redirect, ...requests) {
     const fetcher = fetcherOf(target);
     const results = await Promise.allSettled(
-      requests.map(async (request) => {
-        const limit = new Limit(event, timeout);
-        const response = await sendInTime(event, fetcher, limit, { cf, redirect }, request);
-        limit.stop();
-        return { limit, response, body: readAheadOf(event).add(event, fetcher, response) };
-      }),
+      requests.map((request) => sendForLater(event, fetcher, timeout, { cf, redirect }, request)),
     );
-    return results.flatMap((result) => {
-      if (result.status === "rejected") return [false, ...describeError(result.reason)];
-      const { limit, response, body } = result.value;
-      limit.release();
-      // The program gets the bodies only now, when the slowest server has answered.
-      if (!response.webSocket) limit.start();
-      return [true, ...describeResponse(response, body)];
-    });
+    return results.flatMap((result) =>
+      result.status === "rejected"
+        ? [false, ...describeError(result.reason)]
+        : [true, ...handOver(result.value)],
+    );
   },
+
+  /**
+   * Like `send`, but the program can do something else until it takes the response, with `handOver`.
+   * @param {Event} event
+   * @param {Target} target
+   * @param {number | undefined} timeout
+   * @param {RequestInitCfProperties | undefined} cf
+   * @param {Redirect | undefined} redirect
+   * @param {RequestParts} request
+   */
+  async start(event, target, timeout, cf, redirect, ...request) {
+    return sendForLater(event, fetcherOf(target), timeout, { cf, redirect }, request);
+  },
+
+  handOver,
 
   /**
    * @param {Target} target
@@ -93,6 +101,29 @@ export const durableObjects = {
     return namespace.newUniqueId().toString();
   },
 };
+
+/**
+ * Sends a request whose response the program gets some time after it is there, from `handOver`.
+ * @param {Event} event
+ * @param {Fetcher} fetcher
+ * @param {number | undefined} timeout
+ * @param {Options} options
+ * @param {RequestParts} request
+ */
+async function sendForLater(event, fetcher, timeout, options, request) {
+  const limit = new Limit(event, timeout);
+  const response = await sendInTime(event, fetcher, limit, options, request);
+  // The program can't read the body yet, and that isn't the server's fault.
+  limit.stop();
+  return { limit, response, body: readAheadOf(event).add(event, fetcher, response) };
+}
+
+/** From now on, the program can read the body. @param {Awaited<ReturnType<typeof sendForLater>>} sent */
+function handOver({ limit, response, body }) {
+  limit.release();
+  if (!response.webSocket) limit.start();
+  return describeResponse(response, body);
+}
 
 /**
  * Returns the response. The limit goes on for its body.

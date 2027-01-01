@@ -25,6 +25,14 @@ impl workers.Status for ShopError {
 priv const NOTES: workers.Kv.Namespace = workers.kv("NOTES")
 priv const UPSTREAM: workers.Fetcher = workers.service_binding("UPSTREAM")
 
+/// Says who sends a request, and leaves the rest as it is.
+priv layer Signed: workers.Fetch needs { workers.Fetch } {
+    fn fetch(to: workers.Fetcher, request: workers.Request, options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        workers.Fetch.fetch(to, request.clone().with_header("x-by", "a layer"), options)?
+    }
+    ..
+}
+
 /// Sends the request on to `to`, or another one, in the way that the query says.
 priv fn send_on(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let url = "https://upstream${req.query("to") ?? "/"}"
@@ -37,6 +45,7 @@ priv fn send_on(req: workers.Request) -> workers.Response needs { workers.Live }
         "with cf" => UPSTREAM.fetch(on, cf: .Object([("city", .text("Atlantis"))]))?
         "own" => UPSTREAM.fetch(.get(url))?
         "own, manual" => UPSTREAM.fetch(.get(url), redirect: .Some(.Manual))?
+        "own, signed" => provide { Signed } { UPSTREAM.start_fetch(.get(url)).wait()? }
         "own, limited" => .text(UPSTREAM.fetch(.get(url), timeout: .Some(limit))?.body.text()?)
         "at once" => {
             let requests = [on.clone(), .get(url), workers.Request.post(url, .Text("a new one"))]
@@ -44,6 +53,18 @@ priv fn send_on(req: workers.Request) -> workers.Response needs { workers.Live }
                 .Ok(response) => "${response.status} ${response.body.text()?}"
                 .Err(e) => "$e"
             } for result in UPSTREAM.fetch_all(requests, timeout: .Some(limit), redirect: .Some(.Error))]
+            workers.Response.text(std.text.join(texts, "\n"))
+        }
+        "started" => {
+            let requests = [on.clone(), .get(url), workers.Request.post(url, .Text("a new one"))]
+            let started = [UPSTREAM.start_fetch(request, timeout: .Some(limit), redirect: .Some(.Error)) for request in requests]
+            // None of the time for the bodies runs out before somebody can read them.
+            std.time.sleep(std.time.millis(1100))
+            let texts = [match try one.wait() {
+                .Ok(response) => "${response.status} ${response.body.text()?}"
+                .Err(e) => "$e"
+            } for one in started]
+            assert (try started[0].wait()) is .Err(e) && e.message.starts_with("this promise is gone: somebody has waited")
             workers.Response.text(std.text.join(texts, "\n"))
         }
         "several, limited" => {
@@ -75,7 +96,9 @@ priv fn hold_many() -> workers.Response needs { workers.Live } fails { workers.E
     // Until somebody uses them, both halves are one body.
     let halves = [workers.fetch(request, timeout: .Some(limit))?.body.tee()? for request in requests[0..8]]
     for result in move workers.fetch_all(requests[3..12], timeout: .Some(limit)) { held.push(result?) }
-    for request in requests[12..20] { held.push(workers.fetch(request, timeout: .Some(limit))?) }
+    for request in requests[12..16] { held.push(workers.fetch(request, timeout: .Some(limit))?) }
+    let started = [workers.start_fetch(request, timeout: .Some(limit)) for request in requests[16..20]]
+    for one in started { held.push(one.wait()?) }
     for i in 0..19 {
         let body = held[i].body.clone()
         let text = match i % 5 {
@@ -220,8 +243,10 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
         (_, "/made") => read_made(req)?
         (_, "/made-in-object") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
         (_, "/nobody") => {
+            let nobody = workers.service_binding("NOBODY")
             let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
-            let answers = workers.service_binding("NOBODY").fetch_all(requests)
+            let answers = nobody.fetch_all(requests)
+            answers.push(try nobody.start_fetch(.get("https://nobody/c")).wait())
             workers.Response.text(std.text.join(["$answer" for answer in answers], "\n"))
         }
         (_, "/twice") => {

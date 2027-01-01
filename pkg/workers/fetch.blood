@@ -21,6 +21,10 @@ pub shareable service Fetch {
         [try Fetch.fetch(to, request, options) for request in requests]
     }
 
+    /// Sends a request, and returns the promise of `start` in `src/runtime/bindings/fetch.js`. With `.None`, `fetch` has to
+    /// send it.
+    priv fn start_fetch(_to: Fetcher, _request: Request, _options: FetchOptions) -> Option<Js.Promise> fails { Error } { .None }
+
     /// Calls a method over Workers RPC. The result is JSON.
     fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
         fail Error { message: "no layer of this test answers a call of $method" }
@@ -50,7 +54,8 @@ pub struct FetchOptions {
     /// Without this, the client gets the redirects of its own request, and those of any other request are followed.
     pub redirect: Option<Redirect> = .None
     /// How long the response may take, and its body for as long as the handler runs. After that, the request or reading
-    /// the body fails with a `TimeoutError`. The bodies that `fetch_all` returns have as long again, from then on. A
+    /// the body fails with a `TimeoutError`. The bodies that `fetch_all` returns have as long again, from then on, and so
+    /// has the one that `wait` returns after `start_fetch`, unless there is a layer of your own around `workers.Fetch`. A
     /// WebSocket has no limit once it is open.
     pub timeout: Option<std.time.Duration> = .None
     /// Settings of Cloudflare's network, which JavaScript has in a property called `cf`: `.json(settings)`, or
@@ -89,6 +94,18 @@ pub fn fetch_all(requests: [Request], options: FetchOptions = .{}) -> Vec<Result
     Fetch.fetch_all(.Internet, requests, options)
 }
 
+/// Sends a request like `fetch`. `wait` of the promise returns the response, when it is there. So other things can go on
+/// in the meantime:
+///
+///     let rates = workers.start_fetch(.get("https://api.example.com/rates"))
+///     let order = ORDERS.get_json<Order>(id)?
+///     let rates: Rates = rates.wait()?.body.json()?
+///
+/// When more of them are on their way than Cloudflare lets in, this reads bodies into memory as `fetch_all` does.
+pub fn start_fetch(request: Request, options: FetchOptions = .{}) -> Promise<Response> needs { Fetch } {
+    Fetcher.Internet.start_fetch(request, options)
+}
+
 /// What the Worker's configuration binds to `binding`: another Worker with `bindings.worker({ worker: "<its name>" })`,
 /// or this Worker's static assets with `bindings.assets()`. An entrypoint of this Worker needs no binding: its name
 /// leads to it.
@@ -101,6 +118,15 @@ pub fn Fetcher.fetch(f: Fetcher, request: Request, options: FetchOptions = .{}) 
 
 pub fn Fetcher.fetch_all(f: Fetcher, requests: [Request], options: FetchOptions = .{}) -> Vec<Result<Response, Error>> needs { Fetch } {
     Fetch.fetch_all(f, requests, options)
+}
+
+/// Sends a request like `workers.start_fetch`.
+pub fn Fetcher.start_fetch(f: Fetcher, request: Request, options: FetchOptions = .{}) -> Promise<Response> needs { Fetch } {
+    match try Fetch.start_fetch(f, request, options) {
+        .Ok(.Some(promise)) => promise_of_response(promise)
+        .Ok(.None) => done(try Fetch.fetch(f, request, options))
+        .Err(e) => done<Response>(.Err(e.clone()))
+    }
 }
 
 /// Calls a method, and decodes the JSON that JavaScript makes of what it returns.
@@ -141,8 +167,7 @@ priv fn begin_call(f: Fetcher, method: str, args: [Js.Value]) -> Begun needs { F
 /// Cloudflare's network, and the bindings of the Worker's configuration.
 pub layer Fetch.Live: Fetch needs { Js } {
     fn fetch(to: Fetcher, request: Request, options: FetchOptions) -> Response fails { Error } {
-        let args = args().ref(EVENT).fetcher(to).fetch_options(options).request_head(request).body(request.body)
-        let r = call_host("fetch.send", args, payload_of(request.body))?
+        let r = call_host("fetch.send", send_args(to, request, options), payload_of(request.body))?
         r.response()
     }
 
@@ -153,6 +178,10 @@ pub layer Fetch.Live: Fetch needs { Js } {
         [if r.bool() { .Ok(r.response()) } else { .Err(r.error()) } for _ in requests]
     }
 
+    fn start_fetch(to: Fetcher, request: Request, options: FetchOptions) -> Option<Js.Promise> fails { Error } {
+        .Some(start_host("fetch.start", send_args(to, request, options), payload_of(request.body))?)
+    }
+
     fn call(to: Fetcher, method: str, values: [Js.Value]) -> str fails { Error } {
         let sent = args().fetcher(to).text(method).values(values)
         text_from_host("fetch.call", sent)? ?? "null"
@@ -161,6 +190,11 @@ pub layer Fetch.Live: Fetch needs { Js } {
     fn start_call(to: Fetcher, method: str, values: [Js.Value]) -> Option<Js.Promise> fails { Error } {
         .Some(start_host("fetch.call", args().fetcher(to).text(method).values(values))?)
     }
+}
+
+/// For `send` and `start` in `src/runtime/bindings/fetch.js`.
+priv fn send_args(to: Fetcher, request: Request, options: FetchOptions) -> workers.internal.Args {
+    args().ref(EVENT).fetcher(to).fetch_options(options).request_head(request).body(request.body)
 }
 
 /// Nobody to ask, for tests: every request and every call fails.

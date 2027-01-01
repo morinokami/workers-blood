@@ -114,6 +114,7 @@ pub fn main() {
 | `signal: AbortSignal.timeout(5000)`                             | `timeout: .Some(std.time.seconds(5))`                                                                               |
 | `redirect: "manual"`                                            | `redirect: .Some(.Manual)`                                                                                          |
 | `cf: { cacheTtl: 300 }`                                         | `cf: .Object([("cacheTtl", .int(300))])`                                                                            |
+| `const rates = fetch(url)`, and later `await rates`             | `let rates = workers.start_fetch(.get(url))`, and later `rates.wait()?`                                             |
 | `await Promise.all([fetch(a), fetch(b)])`                       | `workers.fetch_all([.get(a), .get(b)])`, which returns a `Result` for each                                          |
 | `env.ASSETS.fetch(request)`                                     | `workers.service_binding("ASSETS").fetch(req)?`                                                                     |
 | `await env.OTHER.add(1, 2)`                                     | `OTHER.call<i64>("add", [.int(1), .int(2)])?`                                                                       |
