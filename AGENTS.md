@@ -60,3 +60,5 @@
 - `pnpm dlx --package=vite-plus@<version> vp migrate --no-interactive` updates Vite+. Its version is in `pnpm-workspace.yaml`, next to that of `vite`, which belongs to it
 - Don't deploy to try something. After `npm install` in a folder of `examples`, `npx cf dev` runs that Worker here, and `npx cf deploy --dry-run` says what would happen. A fixture
   with a `wrangler.jsonc` runs with `npx wrangler dev`: don't let `cf` migrate it. `wrangler deploy` doesn't read `cloudflare.config.ts`
+- Some things only show on Cloudflare's network. For those, `npx cf deploy --temporary-account` puts a Worker there for an hour, while nobody is logged in. Ask before you do, because
+  it accepts Cloudflare's terms. The claim URL that it prints is a secret. "Without an account" in `docs/deploying.md` says what doesn't work there
