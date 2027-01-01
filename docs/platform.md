@@ -105,7 +105,8 @@ be inside each other, and work in Durable Objects too. One that fails is marked 
 
 `cf dev` always keeps traces, and shows them at `http://localhost:8787/cdn-cgi/local/explorer`. Your own spans are among them if the project has version 4.159.0 of `wrangler` or
 a later one. On Cloudflare, traces need `observability: { enabled: true, traces: { enabled: true } }` in the configuration. Where nothing is traced, `with_span` just does what is
-inside.
+inside. Don't make a `traceparent` header for other servers from the `context()` of a span: it
+[doesn't say](https://developers.cloudflare.com/workers/observability/traces/custom-spans/#spanspancontext) whether Cloudflare keeps the trace.
 
 ## Time and random bytes
 

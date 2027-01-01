@@ -97,7 +97,9 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - On 2027-01-01, the release of that day ran there too, in temporary accounts again. This time it was requests, rewritten pages, caches, SQL in D1 and in Durable Objects,
   WebSockets, TCP, the package `http`, queues, a workflow, a project from `init`, and six of the examples. No defect came up, but not every test can tell there: some look into
   the log, for example.
-- Not tried there: [traces](platform.md#traces), receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`.
-  Sending mail got as far as Cloudflare's refusal, because the account had no domain.
+- On the same day, [spans](platform.md#traces) did there what they do in workerd, also in a Durable Object, and when the program fails or traps. Nobody has seen them in
+  Cloudflare's dashboard, because a temporary account has no access to its traces.
+- Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
+  Cloudflare's refusal, because the account had no domain.
 - TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.
