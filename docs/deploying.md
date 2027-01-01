@@ -17,7 +17,7 @@ two versions have to get along.
 [`cf`](https://developers.cloudflare.com/cf/) is Cloudflare's command line tool. It leaves the building to Wrangler, Cloudflare's older tool, so a project needs both packages.
 `cloudflare.config.ts` describes the Worker, and `wrangler.config.ts` says how to build it.
 
-`minify: true` in `wrangler.config.ts` takes about 13 KiB off the compressed Worker, all of it from the JavaScript of this library. `init` didn't write this line at first, so add
+`minify: true` in `wrangler.config.ts` takes about 15 KiB off the compressed Worker, all of it from the JavaScript of this library. `init` didn't write this line at first, so add
 it when your project doesn't have it. The names of Blood's functions in the log stay the same. Only what V8 says about the library's own JavaScript gets shorter, such as
 `r.prepare is not a function` for a binding that is no D1 database.
 
