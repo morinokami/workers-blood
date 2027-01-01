@@ -94,7 +94,10 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   and from the internet to the `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
 - On 2026-12-31, R2 worked there too, with an earlier version of Blood and in an ordinary account. The tests found a few differences from workerd: in
   [uploads in parts](r2.md#large-files-in-parts), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
-- Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
-  Cloudflare's refusal, because the account had no domain.
+- On 2027-01-01, the release of that day ran there too, in temporary accounts again. This time it was requests, rewritten pages, caches, SQL in D1 and in Durable Objects,
+  WebSockets, TCP, the package `http`, queues, a workflow, a project from `init`, and six of the examples. No defect came up, but not every test can tell there: some look into
+  the log, for example.
+- Not tried there: [traces](platform.md#traces), receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`.
+  Sending mail got as far as Cloudflare's refusal, because the account had no domain.
 - TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.
