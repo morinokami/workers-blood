@@ -52,12 +52,32 @@ priv fn show(mut element: workers.Element) {
     element.set_attribute("seen", element.selector.clone())
 }
 
-/// Numbers the paragraphs of a page of the other Worker, or of a file. At number `at`, it does what the query says in
-/// `do`. With a `key`, it notes how far it got, but not before the test asks for that. With `sent`, there is an answer
-/// already.
+/// A page that JavaScript makes or fetches: a string, with a rewriter of its own, with one of the functions in `worker.js`,
+/// or piece by piece, with something in between that is no part of a page.
+priv fn made(how: str) -> workers.Response needs { workers.Js } fails { workers.Error } {
+    let page = match how {
+        "string" => workers.Js.global("globalThis")?.call_ref("String", [.text("<p>1</p><p>2</p>")])?
+        "rewriter" => {
+            let page = workers.Js.construct("Response", [.text("<p>1</p><p>2</p>")])?
+            workers.Js.construct("HTMLRewriter")?.call_ref("transform", [.Ref(page)])?
+        }
+        "fetched" | "reused" => workers.Js.global("globalThis")?.call_ref(how)?
+        _ => {
+            let parts: Vec<workers.Js.Value> = [.text("<p>1</p>"), .Null, .int(2), .text("<p>2</p>")]
+            workers.Js.global("ReadableStream")?.call_ref("from", [.List(parts)])?
+        }
+    }
+    workers.Response { body: .Stream(.from_js(page)) }.with_header("content-type", "text/html")
+}
+
+/// Numbers the paragraphs of a page of the other Worker, of a file, or of one that JavaScript makes. At number `at`, it
+/// does what the query says in `do`. With a `key`, it notes how far it got, but not before the test asks for that. With
+/// `sent`, there is an answer already, and with `limited`, the page of the other Worker has a time limit.
 priv fn number(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     let count: u64 = 0
-    let page = if req.path().starts_with("/files/") { FILES.respond(req, req.path()[7..])? } else { PAGES.fetch(req)? }
+    let page = if req.path().starts_with("/files/") { FILES.respond(req, req.path()[7..])? }
+        else if req.query("made") is .Some(how) { made(how)? }
+        else { PAGES.fetch(req, timeout: req.query("limited").map { move _ => std.time.seconds(1) })? }
     if req.query("half") is .Some(_) { page.body = page.body.tee()?.0 }
     if req.query("sent") is .Some(_) { let _ = workers.send(.text("sent"))? }
     let rewritten = try workers.rewrite_html(page, ["p"]) { p =>
@@ -66,7 +86,12 @@ priv fn number(req: workers.Request) -> workers.Response needs { workers.Live } 
         if req.query("at") == .Some("$count") {
             match req.query("do") ?? "" {
                 "wait" => std.time.sleep(std.time.millis(300))
+                "outlast" => std.time.sleep(std.time.millis(1500))
                 "fail" => fail workers.Error { message: "I don't like number $count" }
+                "fail-late" => {
+                    std.time.sleep(std.time.millis(300))
+                    fail workers.Error { message: "I don't like number $count after all" }
+                }
                 "trap" => assert false
                 "remove" => p.remove()
                 _ => p.set_attribute("not a name", "")
@@ -86,6 +111,10 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
     r.post("/show") { _ => workers.rewrite_html(.html(req.text()?), ["a", "[href]"]) { a => show(mut a) }? }?
     r.post("/select") { _ =>
         workers.rewrite_html(.html("<p>"), [req.text()?]) { _ => } catch { e => .text("$e") }
+    }
+    r.post("/refused") { _ =>
+        let page = workers.Response { body: req.body.clone() }.with_header("content-type", "text/html;charset=utf-16")
+        workers.rewrite_html(page.clone(), ["p"]) { _ => } catch { _ => page }
     }
     r.any("/pages/*") { _ => number(req)? }?
     r.get("/careful/*") { _ => number(req) catch { e => .text("$e") } }

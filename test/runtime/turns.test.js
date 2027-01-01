@@ -48,18 +48,22 @@ test("does one thing after the other when the callback is called several times a
   assert.deepEqual(turns.value, [10, 20, 30]);
 });
 
-test("lets all calls return when nobody takes turns any more", async () => {
+test("has all calls fail when nobody takes turns any more", async () => {
   /** @type {(n: number) => Promise<unknown>} */
   let call = async () => {};
   const turns = new Turns((callback) => {
     call = callback;
-    return Promise.all([callback(1), callback(2)]);
+    return Promise.allSettled([callback(1), callback(2)]);
   });
   assert.equal(await turns.next(), true);
-  turns.end();
+  const reason = new Error("over");
+  turns.end(reason);
   assert.equal(await turns.next(), false);
-  assert.deepEqual(turns.value, [undefined, undefined]);
-  assert.equal(await call(3), undefined);
+  assert.deepEqual(turns.value, [
+    { status: "rejected", reason },
+    { status: "rejected", reason },
+  ]);
+  await assert.rejects(call(3), reason);
 });
 
 test("tells what became of the call once the callback has its answer", async () => {

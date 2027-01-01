@@ -10,8 +10,8 @@ export class Turns {
   #next = Promise.withResolvers();
   /** How to answer the callback that was called last. @type {PromiseWithResolvers<unknown> | undefined} */
   #answer;
-  /** Whether Blood takes no more turns. */
-  #isOver = false;
+  /** Why Blood takes no more turns. @type {Error | undefined} */
+  #end;
   /** What came while Blood was still busy with a call: more of them, or the end. @type {(() => void)[]} */
   #waiting = [];
   /** What the callback was called with. @type {any[]} */
@@ -53,15 +53,15 @@ export class Turns {
     this.#finishTurn()?.reject(error);
   }
 
-  /** Lets this call return, and all that would come, because Blood takes no more turns. */
-  end() {
-    this.#isOver = true;
-    while (this.busy) this.reply();
+  /** Has this call fail, and all that would come, because Blood takes no more turns. @param {Error} error */
+  end(error) {
+    this.#end = error;
+    while (this.busy) this.fail(error);
   }
 
   /** @param {any[]} args */
   #called(args) {
-    if (this.#isOver) return Promise.resolve();
+    if (this.#end) return Promise.reject(this.#end);
     const answer = Promise.withResolvers();
     if (this.#answer) this.#waiting.push(() => this.#start(args, answer));
     else this.#start(args, answer);

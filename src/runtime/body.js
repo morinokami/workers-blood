@@ -84,12 +84,17 @@ export function streamOf(source) {
 const readableOf = (source) => ("getReader" in source ? source : source.body);
 
 /**
- * Whether a body is one of a request or of an object in R2, which come from Cloudflare. Others can be from JavaScript that
- * the program called, with a stream that counts on its `autoAllocateChunkSize`. A reader that brings a buffer of its own
- * overrides that.
+ * Whether a body comes from Cloudflare: that of a request, of an object in R2, a `WatchedBody` of a response, or a response
+ * that JavaScript fetched. Others can be from JavaScript that the program called, with a stream that counts on its
+ * `autoAllocateChunkSize`. A reader that brings a buffer of its own overrides that.
  * @param {BodySource} source
  */
-const isFromCloudflare = (source) => source instanceof Event || "httpMetadata" in source;
+export const isFromCloudflare = (source) =>
+  source instanceof Event ||
+  "httpMetadata" in source ||
+  ("getReader" in source && !(source instanceof ReadableStream)) ||
+  // One that JavaScript makes has no URL.
+  (source instanceof Response && source.url !== "");
 
 /**
  * A reader that fills what it is given takes half the time, but not every stream that JavaScript made has one. The other

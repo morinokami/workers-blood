@@ -36,6 +36,13 @@ async function outcome(key) {
   });
 }
 
+/** All of "slow", with the numbers that the handler gives. */
+const slow = [1, 2, 3, 4, 5].map((n) => `<p n="${n}">${n}</p>`).join("");
+
+/** The first ones of "many", with their numbers. @param {number} count */
+const paragraphs = (count) =>
+  Array.from({ length: count }, (_, i) => `<p n="${i + 1}">x</p>`).join("");
+
 test("edits elements, with text or with HTML", async () => {
   const edited = {
     "<before>x</before>": "&lt;&amp;&gt;<hr><before>x</before>",
@@ -93,7 +100,7 @@ test("passes a page on while it arrives", async () => {
     started ||= performance.now();
     page += Buffer.from(piece);
   }
-  assert.equal(page, [1, 2, 3, 4, 5].map((n) => `<p n="${n}">${n}</p>`).join(""));
+  assert.equal(page, slow);
   // The page itself takes half a second.
   assert.ok(performance.now() - started > 300);
 });
@@ -103,6 +110,8 @@ test("has the page wait for a handler that waits", async () => {
   const page = await (await get("/pages/three?at=2&do=wait")).text();
   assert.equal(page, '<P n="1">1</P><p n="2">2</p><p n="3">3</p>');
   assert.ok(performance.now() - started > 290);
+  // More of this one arrives in the meantime.
+  assert.equal(await (await get("/pages/slow?at=1&do=wait")).text(), slow);
 });
 
 test("keeps the status, the headers and the encoding of a page", async () => {
@@ -145,6 +154,27 @@ test("changes a page that is compressed in R2, and compresses it again", async (
   );
 });
 
+test("takes a page that JavaScript made", async () => {
+  for (const place of ["/pages", "/object"]) {
+    for (const how of ["string", "rewriter", "pieces"])
+      assert.equal(
+        await (await get(`${place}/page?made=${how}`)).text(),
+        '<p n="1">1</p><p n="2">2</p>',
+      );
+    assert.equal(await (await get(`${place}/page?made=reused&at=1&do=wait`)).text(), slow);
+  }
+});
+
+test("keeps what has arrived of a page when its time runs out", async () => {
+  const pages = ["/pages", "/object"].flatMap((place) =>
+    // The Worker fetches it itself, or JavaScript does that for it.
+    ["limited", "made=fetched"].map(async (page) =>
+      (await get(`${place}/many?${page}&at=2&do=outlast`)).text(),
+    ),
+  );
+  for (const page of await Promise.all(pages)) assert.equal(page, paragraphs(3000));
+});
+
 test("reads any body as HTML", async () => {
   assert.equal(await (await get("/pages/script")).text(), '"<p n="1">"');
 });
@@ -180,7 +210,8 @@ test("breaks the response off when something goes wrong", async () => {
     "/pages/slow?at=2&do=fail": "2, then I don't like number 2",
     "/pages/three?at=3&do=nonsense":
       "3, then TypeError: Parser error: ` ` character is forbidden in the attribute name",
-    "/pages/broken?at=0": "2, then the page broke off",
+    // The page does that while the handler is busy, but the handler still gets the element in front of it.
+    "/pages/broken?at=1&do=wait": "2, then the page broke off",
   };
   for (const [path, note] of Object.entries(wrongs)) {
     await breaksOff(`${path}&key=${encodeURIComponent(note)}`);
@@ -198,6 +229,18 @@ test("breaks the response off when something goes wrong", async () => {
   }
 });
 
+test("sends what it has of a page before the handler fails", async () => {
+  for (const place of ["/pages", "/object"]) {
+    let page = "";
+    const { body } = await get(`${place}/many?at=20&do=fail-late`);
+    await assert.rejects(async () => {
+      for await (const chunk of /** @type {any} */ (body)) page += new TextDecoder().decode(chunk);
+    });
+    // The last piece gets lost in workerd.
+    assert.equal(page, paragraphs(18));
+  }
+});
+
 test("fails before the answer when a selector is wrong, or the encoding of the page is unknown", async () => {
   assert.equal(
     await rewrite("/select", "a["),
@@ -206,6 +249,9 @@ test("fails before the answer when a selector is wrong, or the encoding of the p
   assert.equal(await rewrite("/select", "p"), "<p>");
   const note = "TypeError: Parser error: Unknown character encoding has been provided.";
   assert.equal(await (await get("/careful/unknown")).text(), note);
+  // This one answers with the page as it is.
+  const page = paragraphs(3000);
+  assert.equal(await rewrite("/refused", page), page);
   assert.equal(await (await get("/careful/length")).text(), '<p n="1">x</p>');
 });
 
@@ -216,8 +262,8 @@ test("tells the handler that the client is gone", async () => {
   assert.equal(await leave("/pages/slow?key=gone"), "left");
   assert.match(await outcome("gone"), /^[1-4], then Network connection lost\.$/);
   // This client leaves while the handler is busy with an element, and with an earlier one still on the way.
-  assert.equal(await leave("/pages/many?at=4&do=wait&unread&key=busy"), "left");
-  assert.equal(await outcome("busy"), "4, then Network connection lost.");
+  assert.equal(await leave("/pages/many?at=3&do=wait&unread&key=busy"), "left");
+  assert.equal(await outcome("busy"), "3, then Network connection lost.");
 });
 
 test("lets go of the page when a Durable Object traps or its client leaves", async () => {
@@ -245,6 +291,5 @@ test("leaves nothing behind in a Durable Object that has answered already, or tr
 });
 
 test("takes a page with thousands of elements", async () => {
-  const page = await (await get("/pages/many")).text();
-  assert.equal(page, Array.from({ length: 3000 }, (_, i) => `<p n="${i + 1}">x</p>`).join(""));
+  assert.equal(await (await get("/pages/many")).text(), paragraphs(3000));
 });

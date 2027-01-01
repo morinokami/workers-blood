@@ -8,9 +8,13 @@ const bytesOf = (length) => Uint8Array.from({ length }, (_, i) => (i * 7) % 251)
 /** What looks like an object from R2. @param {ReadableStream<Uint8Array>} body */
 const stored = (body) => /** @type {R2ObjectBody} */ ({ body, httpMetadata: {} });
 
+/** What looks like a response that JavaScript fetched. @param {ReadableStream<Uint8Array>} body */
+const fetched = (body) =>
+  Object.defineProperty(new Response(body), "url", { value: "https://example.com/" });
+
 /**
  * Reads a body the way Blood does, which copies each piece before it asks for the next one.
- * @param {ReadableStream<Uint8Array> | R2ObjectBody} body
+ * @param {ReadableStream<Uint8Array> | R2ObjectBody | Response} body
  */
 async function piecesOf(body) {
   const pieces = [];
@@ -23,25 +27,27 @@ const joined = (pieces) => new Uint8Array(Buffer.concat(pieces));
 
 test("takes larger and larger pieces of a body while so much is there", async () => {
   const bytes = bytesOf(200_000);
-  let at = 0;
-  const body = new ReadableStream({
-    type: "bytes",
-    pull(controller) {
-      const { view } = /** @type {ReadableStreamBYOBRequest} */ (controller.byobRequest);
-      const space = /** @type {Uint8Array} */ (view);
-      const { length } = bytes.subarray(at, at + space.length);
-      space.set(bytes.subarray(at, at + length));
-      at += length;
-      if (length === 0) controller.close();
-      controller.byobRequest?.respond(length);
-    },
-  });
-  const pieces = await piecesOf(stored(body));
-  assert.deepEqual(
-    pieces.map(({ length }) => length),
-    [4096, 16_384, 65_536, 65_536, 48_448],
-  );
-  assert.deepEqual(joined(pieces), bytes);
+  for (const from of [stored, fetched]) {
+    let at = 0;
+    const body = new ReadableStream({
+      type: "bytes",
+      pull(controller) {
+        const { view } = /** @type {ReadableStreamBYOBRequest} */ (controller.byobRequest);
+        const space = /** @type {Uint8Array} */ (view);
+        const { length } = bytes.subarray(at, at + space.length);
+        space.set(bytes.subarray(at, at + length));
+        at += length;
+        if (length === 0) controller.close();
+        controller.byobRequest?.respond(length);
+      },
+    });
+    const pieces = await piecesOf(from(body));
+    assert.deepEqual(
+      pieces.map(({ length }) => length),
+      [4096, 16_384, 65_536, 65_536, 48_448],
+    );
+    assert.deepEqual(joined(pieces), bytes);
+  }
 });
 
 test("hands on what is there, without waiting for more", async () => {
@@ -68,18 +74,21 @@ test("leaves the size of the pieces to a stream of JavaScript", async () => {
   });
   assert.deepEqual(await piecesOf(body), sizes.map(bytesOf));
 
-  let left = 3;
-  const bytes = new ReadableStream({
-    type: "bytes",
-    autoAllocateChunkSize: 10_000,
-    pull(controller) {
-      if (left-- === 0) controller.close();
-      // It doesn't look how much room there is.
-      else controller.byobRequest?.view?.set(bytesOf(10_000));
-      controller.byobRequest?.respond(left < 0 ? 0 : 10_000);
-    },
-  });
-  assert.deepEqual(await piecesOf(bytes), Array(3).fill(bytesOf(10_000)));
+  const make = () => {
+    let left = 3;
+    return new ReadableStream({
+      type: "bytes",
+      autoAllocateChunkSize: 10_000,
+      pull(controller) {
+        if (left-- === 0) controller.close();
+        // It doesn't look how much room there is.
+        else controller.byobRequest?.view?.set(bytesOf(10_000));
+        controller.byobRequest?.respond(left < 0 ? 0 : 10_000);
+      },
+    });
+  };
+  for (const bytes of [make(), new Response(make())])
+    assert.deepEqual(await piecesOf(bytes), Array(3).fill(bytesOf(10_000)));
 });
 
 test("gives up on a body that it has begun", async () => {
