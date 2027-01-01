@@ -1,5 +1,6 @@
 // Bodies: what a request, a response or a stored object carries.
 
+import { bytesOf } from "./codec.js";
 import { Event } from "./event.js";
 
 /**
@@ -45,7 +46,8 @@ export class Pieces {
   async next() {
     if (!(this.#reader instanceof ReadableStreamBYOBReader)) {
       const { done, value } = await this.#reader.read();
-      return done ? null : value;
+      // A stream of JavaScript can have anything in it, also `null`, which Blood would take for the end.
+      return done ? null : bytesOf(value);
     }
     // Reading takes the buffer away. It only comes back with a piece, and a program can read on after the end, or after a
     // failure.

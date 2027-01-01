@@ -5,7 +5,7 @@
 // one's frames, and could read or overwrite them. So an instance serves one event at a time, and
 // `Pool` hands each event an instance of its own.
 
-import { asBytes, decodeText, encodeText, Reader, Writer } from "./codec.js";
+import { bytesOf, decodeText, describe, encodeText, Reader, Writer } from "./codec.js";
 import { describeError } from "./error.js";
 import { host } from "./host.js";
 import { json } from "./json.js";
@@ -421,11 +421,8 @@ export class Instance {
     switch (want) {
       case WANT_REF:
         return this.#ref(value);
-      case WANT_BYTES: {
-        const bytes = typeof value === "string" ? encodeText(value) : asBytes(value);
-        if (!bytes) throw new TypeError(`expected text or bytes, not ${describe(value)}`);
-        return this.#give(bytes);
-      }
+      case WANT_BYTES:
+        return this.#give(bytesOf(value));
       case WANT_JSON: {
         const text = json(value);
         if (text === undefined) throw new TypeError(`${describe(value)} has no JSON form`);
@@ -542,13 +539,6 @@ function follow(target, path) {
  */
 function isThenable(value) {
   return typeof value?.then === "function";
-}
-
-/** @param {unknown} value */
-function describe(value) {
-  if (value === undefined || value === null) return String(value);
-  if (typeof value !== "object") return `a ${typeof value}`;
-  return `a ${value.constructor?.name || "JavaScript object"}`;
 }
 
 /** Hands out instances so that no two events ever share one. */

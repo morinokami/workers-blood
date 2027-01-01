@@ -304,6 +304,15 @@ test("finds nothing more in a body that it has read to the end", async () => {
   assert.equal((await get("/again", post("x".repeat(10_000)))).text, "10000, then 0");
 });
 
+test("fails when what JavaScript made has more than text in it", async () => {
+  for (const place of ["/made", "/made-in-object"])
+    assert.match(
+      (await get(place)).text,
+      /^one, then .*TypeError: expected text or bytes, not null/,
+      place,
+    );
+});
+
 test("goes on after it answered", async () => {
   const value = crypto.randomUUID();
   const started = performance.now();

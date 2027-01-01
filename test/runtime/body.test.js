@@ -25,6 +25,15 @@ async function piecesOf(body) {
 /** @param {Uint8Array[]} pieces */
 const joined = (pieces) => new Uint8Array(Buffer.concat(pieces));
 
+/** A stream that JavaScript made. @param {any[]} pieces */
+const streamWith = (...pieces) =>
+  new ReadableStream({
+    start(controller) {
+      for (const piece of pieces) controller.enqueue(piece);
+      controller.close();
+    },
+  });
+
 test("takes larger and larger pieces of a body while so much is there", async () => {
   const bytes = bytesOf(200_000);
   for (const from of [stored, fetched]) {
@@ -89,6 +98,22 @@ test("leaves the size of the pieces to a stream of JavaScript", async () => {
   };
   for (const bytes of [make(), new Response(make())])
     assert.deepEqual(await piecesOf(bytes), Array(3).fill(bytesOf(10_000)));
+});
+
+test("fails when a stream has something else than text and bytes in it", async () => {
+  /** @type {[any, string][]} */
+  const others = [
+    [null, "null"],
+    [undefined, "undefined"],
+    [7, "a number"],
+    [["text"], "a Array"],
+  ];
+  for (const [other, name] of others) {
+    const error = { name: "TypeError", message: `expected text or bytes, not ${name}` };
+    const body = streamWith("one", other, "two");
+    assert.deepEqual(await stream.next(body), new TextEncoder().encode("one"));
+    await assert.rejects(stream.next(body), error);
+  }
 });
 
 test("gives up on a body that it has begun", async () => {

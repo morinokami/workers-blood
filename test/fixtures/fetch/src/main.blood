@@ -205,6 +205,8 @@ priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } 
         (_, "/held") => hold_many()?
         (_, "/expired") => read_expired()?
         (_, "/left") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
+        (_, "/made") => read_made()?
+        (_, "/made-in-object") => workers.durable_objects("Leaver").get_by_name("one").fetch(req)?
         (_, "/nobody") => {
             let requests = [workers.Request.get("https://nobody/a"), workers.Request.get("https://nobody/b")]
             let answers = workers.service_binding("NOBODY").fetch_all(requests)
@@ -309,6 +311,16 @@ priv fn sink(n: u64) -> u64 {
     frame[n % 4096].to_u64() + sink(n + 1)
 }
 
+/// Reads a stream of JavaScript that has more than text in it.
+priv fn read_made() -> workers.Response needs { workers.Live } fails { workers.Error } {
+    let parts: workers.Js.Value = .List([.text("one"), .Null, .text("two")])
+    let made = workers.Js.global("ReadableStream")?.call_ref("from", [parts])?
+    let body: workers.Body = .Stream(.from_js(made))
+    let seen = ""
+    let end: Result<(), workers.Error> = try body.each_chunk { chunk => seen.push(std.text.from_utf8_lossy(chunk)) }
+    workers.Response.text("$seen, then $end")
+}
+
 priv fn shop(req: workers.Request) -> workers.Response fails { ShopError } {
     if req.query("state") == .Some("sold-out") { fail .SoldOut } else { fail .Db }
 }
@@ -319,6 +331,8 @@ pub fn main() {
             if req.path() == "/shop" { return (try shop(req)).into_answer() }
             (try handle(req)).into_answer()
         }
-        workers.define_durable_object("Leaver") { leaver => leaver.on_fetch { _ => try leave_many() } }
+        workers.define_durable_object("Leaver") { leaver =>
+            leaver.on_fetch { req => try { if req.path() == "/left" { leave_many()? } else { read_made()? } } }
+        }
     }
 }

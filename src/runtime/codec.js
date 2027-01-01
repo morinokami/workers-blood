@@ -408,3 +408,24 @@ export function asBytes(value) {
  * @returns {Uint8Array}
  */
 export const encodeText = (text) => encoder.encode(text);
+
+/**
+ * The bytes of what JavaScript hands over as text or bytes.
+ * @param {unknown} value
+ * @returns {Uint8Array}
+ */
+export function bytesOf(value) {
+  const bytes = typeof value === "string" ? encodeText(value) : asBytes(value);
+  if (!bytes) throw new TypeError(`expected text or bytes, not ${describe(value)}`);
+  return bytes;
+}
+
+/**
+ * What to call a value in a message.
+ * @param {unknown} value
+ */
+export function describe(value) {
+  if (value === undefined || value === null) return String(value);
+  if (typeof value !== "object") return `a ${typeof value}`;
+  return `a ${value.constructor?.name || "JavaScript object"}`;
+}
