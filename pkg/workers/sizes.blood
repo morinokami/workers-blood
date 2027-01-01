@@ -152,6 +152,7 @@ priv fn index_of(name: str) -> u64 {
 
 priv const NO_INDEX: u64 = 4_294_967_295
 
+/// Whether there is such a place. `isIndex` in `src/runtime/bindings/kv.js` is the same.
 priv fn is_index(name: str) -> bool { index_of(name) < NO_INDEX }
 
 /// How many bytes `n` has with seven of its bits in each.

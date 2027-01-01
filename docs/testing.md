@@ -70,6 +70,8 @@ test "a note that KV refuses isn't there" {
 }
 ```
 
+Such a layer changes nothing but the functions that it has. One with a `get` leaves `get_many` as it is, for example.
+
 The standard library has layers for the rest: `std.sys.Env.Fixed` with variables of your choice, `std.sys.Clock.Test` for a clock that you can move,
 `std.sys.Stdio.Capture` to see what was printed. What Cloudflare knows about the client, the ID of a Durable Object, and secrets of the Secrets Store come from
 `workers.Platform`, and a layer of yours [can have some of it](requests.md#where-the-client-is).

@@ -18,8 +18,8 @@
 
 - A name is what Cloudflare's JavaScript API calls the thing, in Blood's spelling: `getWithMetadata` is `get_with_metadata`. Where Blood's standard library has a word of its
   own, that one wins, such as `contains` for `has`
-- `json<T>()` decodes the content, and `metadata_json<T>()` a field. `delete_many` takes a list of any length, and splits it where Cloudflare has a limit. `delete_all` leaves
-  nothing. `on_command` and `run.command` are for work without a result, `on_call` and `run.do` for work with one
+- `json<T>()` decodes the content, and `metadata_json<T>()` a field. `get_many` and `delete_many` take a list of any length, and split it where Cloudflare has a limit.
+  `delete_all` leaves nothing. `on_command` and `run.command` are for work without a result, `on_call` and `run.do` for work with one
 - Options are the last parameter before a closure: a struct with a default for every field, so that callers write `NOTES.put(key, value, ttl: .Some(day))`. The operations of a
   service take the whole struct
 - A service has a layer that calls JavaScript and one that works in memory for tests. "Adding a binding" in `docs/how-it-works.md` has the steps, also for one more function

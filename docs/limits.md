@@ -13,8 +13,8 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - **A Worker has no threads**, and Blood's structured concurrency doesn't run concurrently in one: with `std.tasks.PoolTasks`, `all` does one thing
   after the other, `race` doesn't race, `with_timeout` never gives up, and `std.tasks.sleep` doesn't sleep. The build warns when a program uses
   it. `std.time.sleep` is fine.
-- To wait for several things at once, use `workers.fetch_all`, or `start` them through [`workers.Js`](javascript.md). To limit how long a request takes, set
-  the `timeout` option of `workers.fetch`.
+- To wait for several things at once, use `workers.fetch_all`, or `start` them through [`workers.Js`](javascript.md). For KV, `get_many` reads
+  [many keys at once](kv.md#many-keys-at-once). To limit how long a request takes, set the `timeout` option of `workers.fetch`.
 - **About eight responses can be open at a time** in one event, when they come from servers on Cloudflare's network, whose documentation doesn't mention it.
   The next request waits until all of the body of one of them is there, and most of a large body only comes when somebody reads it. A WebSocket to such a
   server counts for as long as it is open. What your other Workers and Durable Objects answer doesn't count.
@@ -99,7 +99,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   the log, for example.
 - On the same day, [spans](platform.md#traces) did there what they do in workerd, also in a Durable Object, and when the program fails or traps. Nobody has seen them in
   Cloudflare's dashboard, because a temporary account has no access to its traces.
-- Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store and Durable Objects with `legacy-kv`. Sending mail got as far as
-  Cloudflare's refusal, because the account had no domain.
+- Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store, Durable Objects with `legacy-kv`, and reading
+  [many keys of KV at once](kv.md#many-keys-at-once). Sending mail got as far as Cloudflare's refusal, because the account had no domain.
 - TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.

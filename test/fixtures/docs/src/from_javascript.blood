@@ -146,7 +146,7 @@ priv fn remembered(req: workers.Request) -> workers.Response needs { workers.Liv
 
 // Storage.
 
-priv fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.Timestamp) needs { workers.Live } fails { workers.Error } {
+priv fn kv(key: str, keys: [str], text: str, note: Note, req: workers.Request, at: std.time.Timestamp) needs { workers.Live } fails { workers.Error } {
     let _ = NOTES.get(key)?
     let _ = NOTES.get_json<Note>(key)?
     let _ = NOTES.get_bytes(key)?
@@ -156,6 +156,9 @@ priv fn kv(key: str, text: str, note: Note, req: workers.Request, at: std.time.T
         let _ = entry.json<Note>()?
         let _ = entry.metadata_json<Player>()?
     }
+    let _ = NOTES.get_many(keys)?
+    let _ = NOTES.get_many_json<Note>(keys)?
+    let _ = NOTES.get_many_with_metadata(keys)?
     NOTES.put(key, text)?
     NOTES.put_json(key, note)?
     NOTES.put_body(key, req.body)?

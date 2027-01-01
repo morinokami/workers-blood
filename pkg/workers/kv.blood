@@ -10,6 +10,21 @@ pub shareable service Kv {
     fn put_stream(binding: str, key: str, value: Stream, options: Kv.PutOptions) fails { Error }
     fn delete(binding: str, key: str) fails { Error }
     fn list(binding: str, options: Kv.ListOptions) -> Kv.Page fails { Error }
+
+    /// The values of many keys, in the order of the keys. KV hands them out as text, in which U+FFFD stands for what isn't
+    /// UTF-8.
+    fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {
+        [Kv.get(binding, key, options)?.map { move value => value.into_str_lossy() } for key in keys]
+    }
+
+    /// The same with the metadata.
+    fn get_many_with_metadata(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<Kv.Entry>> fails { Error } {
+        [
+            Kv.get_with_metadata(binding, key, options)?.map { move entry =>
+                Kv.Entry { value: std.bytes.of_str(entry.text()), metadata: entry.metadata }
+            } for key in keys
+        ]
+    }
 }
 
 /// A KV namespace: `const VISITS: workers.Kv.Namespace = workers.kv("VISITS")`.
@@ -109,6 +124,29 @@ pub fn Kv.Namespace.get_with_metadata(ns: Kv.Namespace, key: str, options: Kv.Ge
     Kv.get_with_metadata(ns.binding, copy_of(key), options)?
 }
 
+/// The values of many keys as text, in the order of the keys, and `.None` for a key without a value. Cloudflare takes up
+/// to 100 keys in one call, and their values can have 25 MB together. For more keys, this makes several calls at the same
+/// time.
+pub fn Kv.Namespace.get_many(ns: Kv.Namespace, keys: [str], options: Kv.GetOptions = .{}) -> Vec<Option<str>> needs { Kv } fails { Error } {
+    Kv.get_many(ns.binding, [copy_of(key) for key in keys], options)?
+}
+
+/// The values of many keys, decoded from JSON. When one of them isn't the expected JSON, this fails, and the error names
+/// its key. See `Kv.Namespace.get_many`.
+pub fn Kv.Namespace.get_many_json<T: std.Json>(ns: Kv.Namespace, keys: [str], options: Kv.GetOptions = .{}) -> Vec<Option<T>> needs { Kv } fails { Error } {
+    let values = Kv.get_many(ns.binding, [copy_of(key) for key in keys], options)?
+    [
+        if values[i] is .Some(text) { .Some(decode_json<T>("the value of ${keys[i]}", text)?) } else { .None }
+        for i in 0..keys.len()
+    ]
+}
+
+/// The values of many keys with their metadata. KV only hands out text here, in which U+FFFD stands for bytes that aren't
+/// UTF-8. To get such bytes as they are, use `Kv.Namespace.get_with_metadata`. See `Kv.Namespace.get_many`.
+pub fn Kv.Namespace.get_many_with_metadata(ns: Kv.Namespace, keys: [str], options: Kv.GetOptions = .{}) -> Vec<Option<Kv.Entry>> needs { Kv } fails { Error } {
+    Kv.get_many_with_metadata(ns.binding, [copy_of(key) for key in keys], options)?
+}
+
 /// Stores text or bytes. KV accepts one write a second to the same key.
 pub fn Kv.Namespace.put(ns: Kv.Namespace, key: str, value: [u8], options: Kv.PutOptions = .{}) needs { Kv } fails { Error } {
     Kv.put(ns.binding, key, value, options)?
@@ -171,10 +209,27 @@ pub layer Kv.Live: Kv needs { Js } {
         let keys = [Kv.Key { name: r.text(), expires_at: r.option_timestamp(), metadata: r.option_text() } for _ in 0..r.int()]
         Kv.Page { keys, cursor }
     }
+
+    fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {
+        let r = call_host("kv.getMany", get_many_args(binding, keys, options))?
+        [r.option_text() for _ in keys]
+    }
+
+    fn get_many_with_metadata(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<Kv.Entry>> fails { Error } {
+        let r = call_host("kv.getManyWithMetadata", get_many_args(binding, keys, options))?
+        [
+            r.option_text().map { move value => Kv.Entry { value: std.bytes.of_str(value), metadata: r.option_text() } }
+            for _ in keys
+        ]
+    }
 }
 
 priv fn get_args(binding: str, key: str, options: Kv.GetOptions) -> workers.internal.Args {
     args().binding(binding).text(key).option_seconds(options.cache_ttl)
+}
+
+priv fn get_many_args(binding: str, keys: [str], options: Kv.GetOptions) -> workers.internal.Args {
+    args().binding(binding).texts(keys).option_seconds(options.cache_ttl)
 }
 
 priv fn put_args(move args: workers.internal.Args, options: Kv.PutOptions) -> workers.internal.Args {
@@ -187,14 +242,15 @@ priv fn Kv.Stored.is_there(s: Kv.Stored, now: std.time.Timestamp) -> bool {
     if s.expires_at is .Some(end) { now < end } else { true }
 }
 
+/// `method` is what KV calls it when it refuses something.
 priv fn stored_entry(
-    data: Shared<Mutex<Map<(str, str), Kv.Stored>>>, binding: str, key: str, options: Kv.GetOptions
+    data: Shared<Mutex<Map<(str, str), Kv.Stored>>>, method: str, binding: str, key: str, options: Kv.GetOptions
 ) -> Option<Kv.Entry> needs { std.sys.Clock } fails { Error } {
-    check_key("GET", key)?
+    check_key(method, key)?
     if options.cache_ttl is .Some(ttl) {
         let seconds = in_32_bits(seconds_of(ttl))?
         if seconds < 30 {
-            fail Error { message: "KV GET failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
+            fail Error { message: "KV $method failed: 400 Invalid cache_ttl of $seconds. Cache TTL must be at least 30." }
         }
     }
     let now = std.sys.Clock.wall()
@@ -205,6 +261,28 @@ priv fn stored_entry(
             .None
         }
     }
+}
+
+/// What many keys have, with values that are text. KV takes 100 keys at a time, whose values can have 25 MB together.
+/// `Kv.Live` asks for none of them twice, and for whole numbers alone.
+priv fn stored_entries(
+    data: Shared<Mutex<Map<(str, str), Kv.Stored>>>, binding: str, keys: [str], options: Kv.GetOptions
+) -> Vec<Option<Kv.Entry>> needs { std.sys.Clock } fails { Error } {
+    let entries: Vec<Option<Kv.Entry>> = []
+    let names: Set<str> = Set.new()
+    let size: u64 = 0
+    for key in keys {
+        let entry = stored_entry(data, "GET_BULK", binding, key, options)?
+        if !is_index(key) && names.insert(key.clone()) {
+            if names.len() % 100 == 1 { size = 0 }
+            if entry is .Some(stored) { size += stored.value.len() }
+            if size > 25 * 1024 * 1024 {
+                fail Error { message: "KV GET_BULK failed: 413 Total size of request exceeds the limit of 25MB" }
+            }
+        }
+        entries.push(entry.map { move stored => Kv.Entry { value: std.bytes.of_str(stored.text()), metadata: stored.metadata } })
+    }
+    entries
 }
 
 /// Fails for the keys that KV can't have, in its own words.
@@ -328,22 +406,22 @@ priv fn is_long_integer(number: str) -> bool {
 }
 
 /// KV in memory, for tests. What is written is there at once, and expires by the clock that is provided. It refuses
-/// what KV refuses: keys, values and metadata that are too long, values that would last less than a minute, and lists of
-/// more than 1000 keys.
+/// what KV refuses: keys, values and metadata that are too long, values that would last less than a minute, a `limit` of
+/// more than 1000 for `list`, and more than 25 MB in 100 keys of `get_many`.
 pub layer Kv.Memory: Kv needs { std.sys.Clock } {
     /// By binding and key.
     let data: Shared<Mutex<Map<(str, str), Kv.Stored>>> = Shared.new_mutex(Map.new())
 
     fn get(binding: str, key: str, options: Kv.GetOptions) -> Option<Vec<u8>> fails { Error } {
-        stored_entry(data, binding, key, options)?.map { move entry => entry.value }
+        stored_entry(data, "GET", binding, key, options)?.map { move entry => entry.value }
     }
 
     fn get_with_metadata(binding: str, key: str, options: Kv.GetOptions) -> Option<Kv.Entry> fails { Error } {
-        stored_entry(data, binding, key, options)?
+        stored_entry(data, "GET", binding, key, options)?
     }
 
     fn get_body(binding: str, key: str, options: Kv.GetOptions) -> Option<Body> fails { Error } {
-        stored_entry(data, binding, key, options)?.map { move entry => Body.Bytes(entry.value) }
+        stored_entry(data, "GET", binding, key, options)?.map { move entry => Body.Bytes(entry.value) }
     }
 
     fn put(binding: str, key: str, value: [u8], options: Kv.PutOptions) fails { Error } {
@@ -389,5 +467,13 @@ pub layer Kv.Memory: Kv needs { std.sys.Clock } {
         if keys.len() <= limit { return Kv.Page { keys } }
         keys.truncate(limit)
         Kv.Page { cursor: .Some(keys[limit - 1].name.clone()), keys }
+    }
+
+    fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {
+        [entry.view_of().map { move stored => stored.text() } for entry in stored_entries(data, binding, keys, options)?]
+    }
+
+    fn get_many_with_metadata(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<Kv.Entry>> fails { Error } {
+        stored_entries(data, binding, keys, options)?
     }
 }

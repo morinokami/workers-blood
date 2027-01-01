@@ -16,6 +16,38 @@ priv fn body(req: workers.Request) -> Option<workers.Body> needs { workers.Kv } 
 
 priv fn entry(req: workers.Request) -> Option<workers.Kv.Entry> needs { workers.Kv } fails { workers.Error } { NOTES.get_with_metadata(req.path())? }
 
+priv fn many(key: str) -> (Vec<Option<str>>, Vec<Option<Note>>, Vec<Option<workers.Kv.Entry>>) needs { workers.Kv } fails { workers.Error } {
+    let keys = [key.clone()]
+    (NOTES.get_many(keys)?, NOTES.get_many_json(keys)?, NOTES.get_many_with_metadata(keys)?)
+}
+
+priv fn many_of(req: workers.Request) -> (Vec<Option<str>>, Vec<Option<Note>>, Vec<Option<workers.Kv.Entry>>) needs { workers.Kv } fails { workers.Error } {
+    many(req.path())?
+}
+
+/// From before there was a `get_many`.
+priv layer OldKv: workers.Kv {
+    fn get(_binding: str, key: str, _options: workers.Kv.GetOptions) -> Option<Vec<u8>> fails { workers.Error } {
+        if key == "raw" { .Some([255, 65]) } else { .None }
+    }
+    fn get_with_metadata(_binding: str, key: str, _options: workers.Kv.GetOptions) -> Option<workers.Kv.Entry> fails { workers.Error } {
+        if key == "raw" { .Some(workers.Kv.Entry { value: [255, 65], metadata: .Some("1") }) } else { .None }
+    }
+    fn get_body(_binding: str, _key: str, _options: workers.Kv.GetOptions) -> Option<workers.Body> fails { workers.Error } { .None }
+    fn put(_binding: str, _key: str, _value: [u8], _options: workers.Kv.PutOptions) fails { workers.Error } {}
+    fn put_stream(_binding: str, _key: str, _value: workers.Stream, _options: workers.Kv.PutOptions) fails { workers.Error } {}
+    fn delete(_binding: str, _key: str) fails { workers.Error } {}
+    fn list(_binding: str, _options: workers.Kv.ListOptions) -> workers.Kv.Page fails { workers.Error } { workers.Kv.Page { keys: [] } }
+}
+
+test "asks a layer for one key after the other when it knows nothing else" {
+    provide { OldKv } {
+        assert NOTES.get_many(["raw", "gone"])? == [.Some("\u{FFFD}A"), .None]
+        let entry = workers.Kv.Entry { value: std.bytes.of_str("\u{FFFD}A"), metadata: .Some("1") }
+        assert NOTES.get_many_with_metadata(["gone", "raw"])? == [.None, .Some(entry)]
+    }
+}
+
 test "takes the path of a request for a key" {
     provide { workers.Memory } {
         NOTES.put("/a", r#"{"title":"milk"}"#, metadata: .int(1))?
@@ -24,6 +56,7 @@ test "takes the path of a request for a key" {
         assert note(req)? == .Some(Note { title: "milk" })
         assert body(req)? == .Some(.Bytes(std.bytes.of_str(text(req)?)))
         assert entry(req)? == .Some(workers.Kv.Entry { value: std.bytes.of_str(text(req)?), metadata: .Some("1") })
+        assert many_of(req)? == ([.Some(text(req)?)], [note(req)?], [entry(req)?])
     }
 }
 

@@ -125,15 +125,16 @@ pub fn main() {
 
 ## KV
 
-| In JavaScript                                                                | In Blood                                                                                                          |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `get(key)`, `get(key, "json")`                                               | `NOTES.get(key)?`, `NOTES.get_json<Note>(key)?`                                                                   |
-| `get(key, "arrayBuffer")`, `get(key, "stream")`                              | `NOTES.get_bytes(key)?`, `NOTES.get_body(key)?`                                                                   |
-| `getWithMetadata(key)`                                                       | `NOTES.get_with_metadata(key)?`, and then `entry.text()`, `entry.json<Note>()?`, `entry.metadata_json<Player>()?` |
-| `put(key, text)`, `put(key, JSON.stringify(note))`, `put(key, request.body)` | `NOTES.put(key, text)?`, `NOTES.put_json(key, note)?`, `NOTES.put_body(key, req.body)?`                           |
-| `expirationTtl: 60`, `expiration`                                            | `ttl: .Some(std.time.seconds(60))`, `expires_at: .Some(at)`                                                       |
-| `metadata: { author: "Ada" }`                                                | `metadata: .Object([("author", .text("Ada"))])`, or `.json(…)` with a struct                                      |
-| `list({ prefix: "user:" })`, `list_complete`                                 | `NOTES.list(prefix: "user:")?`, `page.cursor is .None`                                                            |
+| In JavaScript                                                                | In Blood                                                                                                                                         |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `get(key)`, `get(key, "json")`                                               | `NOTES.get(key)?`, `NOTES.get_json<Note>(key)?`                                                                                                  |
+| `get(key, "arrayBuffer")`, `get(key, "stream")`                              | `NOTES.get_bytes(key)?`, `NOTES.get_body(key)?`                                                                                                  |
+| `getWithMetadata(key)`                                                       | `NOTES.get_with_metadata(key)?`, and then `entry.text()`, `entry.json<Note>()?`, `entry.metadata_json<Player>()?`                                |
+| `get([a, b])`, `get([a, b], "json")`, `getWithMetadata([a, b])`              | `NOTES.get_many(keys)?`, `NOTES.get_many_json<Note>(keys)?`, `NOTES.get_many_with_metadata(keys)?`, which return a list in the order of the keys |
+| `put(key, text)`, `put(key, JSON.stringify(note))`, `put(key, request.body)` | `NOTES.put(key, text)?`, `NOTES.put_json(key, note)?`, `NOTES.put_body(key, req.body)?`                                                          |
+| `expirationTtl: 60`, `expiration`                                            | `ttl: .Some(std.time.seconds(60))`, `expires_at: .Some(at)`                                                                                      |
+| `metadata: { author: "Ada" }`                                                | `metadata: .Object([("author", .text("Ada"))])`, or `.json(…)` with a struct                                                                     |
+| `list({ prefix: "user:" })`, `list_complete`                                 | `NOTES.list(prefix: "user:")?`, `page.cursor is .None`                                                                                           |
 
 ## R2
 

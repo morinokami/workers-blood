@@ -37,6 +37,36 @@ pub fn stores() needs { workers.Kv, workers.Streams } fails { workers.Error } {
     assert NOTES.get("a")? == .None
 }
 
+pub fn reads_many() needs { workers.Kv } fails { workers.Error } {
+    assert NOTES.get_many([])? == []
+    // KV's own answer for several keys leaves some of these out, such as the whole numbers.
+    let keys: Vec<str> = ["b", "42", "a", "0", "007", "-1", "4294967294", "4294967295", "1e3", "__proto__", "constructor", "é 🩸"]
+    for key in keys { NOTES.put(key, "value of $key", metadata: .text(key))? }
+    assert NOTES.get_many(keys)? == [.Some("value of $key") for key in keys]
+    assert NOTES.get_many_with_metadata(keys)? == [
+        .Some(workers.Kv.Entry { value: std.bytes.of_str("value of $key"), metadata: .Some(std.json.encode(key)) }) for key in keys
+    ]
+    assert OTHER.get_many(keys)? == [.None for _ in keys]
+
+    NOTES.put("empty", "")?
+    NOTES.put("raw", Vec<u8>.filled(1, 255))?
+    let mixed = NOTES.get_many(["a", "nothing", "empty", "a", "1", "raw"])?
+    assert mixed == [.Some("value of a"), .None, .Some(""), .Some("value of a"), .None, .Some("\u{FFFD}")]
+    assert NOTES.get_many_with_metadata(["1", "nothing", "empty", "raw"])? == [
+        .None, .None, .Some(workers.Kv.Entry { value: [] }), .Some(workers.Kv.Entry { value: std.bytes.of_str("\u{FFFD}") })
+    ]
+
+    // More than KV takes at a time.
+    let many = ["many/$i" for i in 0..250]
+    for i in 0..250 { if i % 25 == 0 { NOTES.put(many[i], "$i")? } }
+    assert NOTES.get_many(many)? == [if i % 25 == 0 { .Some("$i") } else { .None } for i in 0..250]
+
+    let note = Note { id: std.u64.MAX, title: "milk" }
+    NOTES.put_json("note", note)?
+    assert NOTES.get_many_json<Note>(["nothing", "note"], cache_ttl: .Some(std.time.seconds(60)))? == [.None, .Some(note)]
+    assert (try NOTES.get_many_json<Note>(["note", "a"])) is .Err(e) && e.message.starts_with("the value of a isn't the expected JSON")
+}
+
 pub fn lists() needs { workers.Kv } fails { workers.Error } {
     assert NOTES.list()? == workers.Kv.Page { keys: [] }
     for name in ["n/3", "n/1", "n/é", "other", "n/2", "N/1"] { NOTES.put(name, "")? }
@@ -64,14 +94,18 @@ pub fn metadata() needs { workers.Kv } fails { workers.Error } {
     for metadata in nothing {
         NOTES.put("note", "", metadata: metadata.clone())?
         assert NOTES.list()?.keys[0].metadata_json<str>()? == .None
+        assert NOTES.get_many_with_metadata(["note"])? == [.Some(workers.Kv.Entry { value: [] })]
     }
 
     let values: Vec<(workers.Js.Value, str)> = [
         (.text("é \"1\""), "\"é \\\"1\\\"\"")
+        (.text(""), "\"\"")
         (.int(-1), "-1")
+        (.int(0), "0")
         (.number(1.5), "1.5")
         (.number(1e20), "1e+20")
         (.bool(true), "true")
+        (.bool(false), "false")
         (.List([.int(1), .Undefined, .Null, .List([])]), "[1,null,null,[]]")
         (.Object([("a b", .number(2.0)), ("c", .Undefined), ("d", .Json("{\"e\":\"f\"}"))]), "{\"a b\":2,\"d\":{\"e\":\"f\"}}")
         (.Json(" { \"a\" : [ 1, 2.0 ] } "), "{\"a\":[1,2]}")
@@ -79,6 +113,7 @@ pub fn metadata() needs { workers.Kv } fails { workers.Error } {
     for (value, json) in values {
         NOTES.put("note", "", metadata: value.clone())?
         assert NOTES.list()?.keys[0].metadata == .Some(json.clone())
+        assert NOTES.get_many_with_metadata(["note"])? == [.Some(workers.Kv.Entry { value: [], metadata: .Some(json.clone()) })]
     }
 
     let refused: Vec<(Vec<workers.Js.Value>, str)> = [
@@ -128,6 +163,10 @@ pub fn expires() needs { workers.Kv, std.sys.Clock } fails { workers.Error } {
         try NOTES.put("n", "x", expires_at: .Some(std.time.Timestamp { ns: last.ns + second })),
         try { let _ = NOTES.get("n", cache_ttl: .Some(std.time.seconds(29)))? },
         try { let _ = NOTES.get("n", cache_ttl: .Some(std.time.seconds(2_147_483_648)))? },
+        try { let _ = NOTES.get_many(["n"], cache_ttl: .Some(std.time.seconds(29)))? },
+        try { let _ = NOTES.get_many_json<str>(["n"], cache_ttl: .Some(std.time.seconds(29)))? },
+        try { let _ = NOTES.get_many_with_metadata(["n"], cache_ttl: .Some(std.time.seconds(29)))? },
+        try { let _ = NOTES.get_many(["n"], cache_ttl: .Some(std.time.seconds(2_147_483_648)))? },
     ]
     assert [if result is .Err(e) { "$e" } else { "" } for result in results] == [
         "KV PUT failed: 400 Invalid expiration_ttl of 59. Expiration TTL must be at least 60.",
@@ -135,6 +174,10 @@ pub fn expires() needs { workers.Kv, std.sys.Clock } fails { workers.Error } {
         "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
         "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
         "KV GET failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30.",
+        "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
+        "KV GET_BULK failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30.",
+        "KV GET_BULK failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30.",
+        "KV GET_BULK failed: 400 Invalid cache_ttl of 29. Cache TTL must be at least 30.",
         "TypeError: Value out of range. Must be between -2147483648 and 2147483647 (inclusive).",
     ]
     // A part of a second counts as one, because KV takes whole seconds.
@@ -146,6 +189,7 @@ pub fn refuses() needs { workers.Kv } fails { workers.Error } {
     let long = "k".repeat(513)
     let large = 25 * 1024 * 1024
     NOTES.put("large", Vec.filled<u8>(large, 7))?
+    NOTES.put("small", "1")?
     assert NOTES.list(prefix: long[1..].clone())?.keys == []
     let results = [
         try NOTES.put("", "x"),
@@ -153,6 +197,8 @@ pub fn refuses() needs { workers.Kv } fails { workers.Error } {
         try { let _ = NOTES.get(".")? },
         try { let _ = NOTES.get_with_metadata("..")? },
         try { let _ = NOTES.get(long)? },
+        try { let _ = NOTES.get_many(["a", long.clone()])? },
+        try { let _ = NOTES.get_many(["large", "small"])? },
         try NOTES.delete(long),
         try { let _ = NOTES.list(limit: .Some(1001))? },
         try { let _ = NOTES.list(prefix: long)? },
@@ -164,15 +210,28 @@ pub fn refuses() needs { workers.Kv } fails { workers.Error } {
         "TypeError: \".\" is not allowed as a key name.",
         "TypeError: \"..\" is not allowed as a key name.",
         "KV GET failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
+        "KV GET_BULK failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
+        "KV GET_BULK failed: 413 Total size of request exceeds the limit of 25MB",
         "KV DELETE failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
         "KV GET failed: 400 Invalid key_count_limit of 1001. Please specify an integer less than 1000.",
         "KV GET failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.",
         "KV PUT failed: 413 Value length of 26214401 exceeds limit of 26214400.",
     ]
+    for key in ["", ".", ".."] { assert (try NOTES.get_many(["a", key.clone()])) is .Err(_) }
+
+    // The values of 100 keys can have so much, and a whole number is read alone.
+    NOTES.put("1", "one")?
+    let keys: Vec<str> = ["large", "1"]
+    for i in 1..100 { keys.push("gone/$i") }
+    keys.push("small")
+    let found = NOTES.get_many(keys)?
+    assert found.len() == 102 && found[0] is .Some(text) && text.len() == large
+    assert found[1] == .Some("one") && found[2] == .None && found[101] == .Some("1")
 }
 
 test "KV in memory does what the real one does" {
     provide { workers.Memory } { stores()? }
+    provide { workers.Memory } { reads_many()? }
     provide { workers.Memory } { lists()? }
     provide { workers.Memory } { metadata()? }
     provide { workers.Memory } { expires()? }

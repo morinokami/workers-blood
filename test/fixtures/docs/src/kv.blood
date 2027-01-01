@@ -49,6 +49,11 @@ priv fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fai
     }
 }
 
+/// The notes with these IDs, without those that are gone.
+priv fn favorites(ids: [str]) -> Vec<Note> needs { workers.Kv } fails { workers.Error } {
+    [note.clone() for found in NOTES.get_many_json<Note>(ids)? if found is .Some(note)]
+}
+
 test "notes can be added, finished and listed" {
     provide { workers.Memory } {
         for i in 1..=3 { add("note:$i", Note { title: "number $i" })? }
@@ -58,6 +63,7 @@ test "notes can be added, finished and listed" {
         move_to("note:3", "note:0")?
         move_to("note:2", "note:4")?
         assert titles()? == ["number 3", "number 1", "untitled"]
+        assert favorites(["note:4", "note:2", "note:1"])? == [Note { title: "number 2", done: true }, Note { title: "number 1" }]
         log_in("token", "ada")?
         assert SESSIONS.get("token")? == .Some("ada")
         assert photo(.get("other"))?.body == .Bytes(std.bytes.of_str("no note"))

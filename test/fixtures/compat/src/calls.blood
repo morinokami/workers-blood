@@ -153,6 +153,8 @@ fn kv(notes: workers.Kv.Namespace, tea: Tea, body: workers.Body) needs { workers
     let _: (Option<Vec<u8>>, Option<workers.Body>) = (notes.get_bytes("a", get)?, notes.get_body("a", get)?)
     let entry: Option<workers.Kv.Entry> = notes.get_with_metadata("a", get)?
     if entry is .Some(entry) { let _: (str, Tea, Option<Tea>) = (entry.text(), entry.json<Tea>()?, entry.metadata_json<Tea>()?) }
+    let _: (Vec<Option<str>>, Vec<Option<Tea>>) = (notes.get_many(["a"], get)?, notes.get_many_json<Tea>(["a"], get)?)
+    let _: Vec<Option<workers.Kv.Entry>> = notes.get_many_with_metadata(["a"], get)?
     let page: workers.Kv.Page = notes.list(list)?
     for key in page.keys { let _: Option<Tea> = key.metadata_json<Tea>()? }
     notes.delete("a")?
@@ -383,6 +385,8 @@ fn short_storage(tea: Tea, key: str, bytes: [u8], limit: u64) needs { workers.Li
     let _: () = compat.NOTES.put_body(key, .Empty)?
     let _: (Option<Vec<u8>>, Option<Tea>) = (compat.NOTES.get_bytes(key)?, compat.NOTES.get_json<Tea>(key)?)
     let _: (Option<workers.Body>, workers.Kv.Page) = (compat.NOTES.get_body(key)?, compat.NOTES.list(limit: .Some(limit))?)
+    let _: (Vec<Option<str>>, Vec<Option<Tea>>) = (compat.NOTES.get_many([key.clone()])?, compat.NOTES.get_many_json<Tea>([key.clone()])?)
+    let _: Vec<Option<workers.Kv.Entry>> = compat.NOTES.get_many_with_metadata([key.clone()])?
     let object: workers.R2.Object = compat.FILES.put(key, .Empty)?
     let _: (Option<workers.R2.Object>, workers.R2.Page) = (compat.FILES.get(key)?, compat.FILES.list()?)
     let _: (workers.R2.Page, workers.R2.MultipartUpload) = (compat.FILES.list(limit: .Some(limit))?, compat.FILES.create_multipart_upload(key)?)

@@ -157,6 +157,18 @@ layer NoWebSockets: workers.WebSockets {
     fn set_auto_response(_request: str, _response: str) fails { workers.Error } {}
 }
 
+// Operations that came later.
+
+layer LaterKv: workers.Kv needs { workers.Kv } {
+    fn get_many(_binding: str, keys: [str], _options: workers.Kv.GetOptions) -> Vec<Option<str>> fails { workers.Error } {
+        [.Some(key.clone()) for key in keys]
+    }
+    fn get_many_with_metadata(_binding: str, keys: [str], _options: workers.Kv.GetOptions) -> Vec<Option<workers.Kv.Entry>> fails { workers.Error } {
+        [.Some(workers.Kv.Entry { value: [], metadata: .None }) for _ in keys]
+    }
+    ..
+}
+
 // Matches with every variant of what a program can get.
 
 fn name_of(to: workers.Fetcher) -> str {
@@ -419,6 +431,17 @@ test "with layers of its own" {
         assert (try routes(.put("/notes/a"))) is .Err(workers.Error { name: "Refused", status: 503, retryable: false, .. })
         assert (try keep("text")) is .Err(_) && (try order("tea")) is .Err(_) && (try count()) is .Err(_)
         assert ring("lobby")? == "SHOP open"
+    }
+}
+
+test "with operations that came later" {
+    // `NoKv` is from before them, so what they do comes from the service.
+    provide { NoKv } {
+        assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
+    }
+    provide { NoKv, LaterKv } {
+        assert NOTES.get_many(["a"])? == [.Some("a")] && NOTES.get("a")? == .None
+        assert NOTES.get_many_with_metadata(["a"])? == [.Some(workers.Kv.Entry { value: [], metadata: .None })]
     }
 }
 

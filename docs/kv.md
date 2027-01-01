@@ -29,6 +29,7 @@ priv fn finish(id: str) -> Note needs { workers.Kv } fails { workers.Error } {
 | `put(key, value)`, `put_json(key, value)`        | Stores text or bytes, or something as JSON                                                        |
 | `get_body(key)`, `put_body(key, body)`           | The same for bodies. They don't pass through your program, and can have the 25 MiB that KV allows |
 | `get_with_metadata(key)`                         | The value with the [metadata](#listing) that was stored next to it                                |
+| `get_many(keys)`, `get_many_json<T>(keys)`       | Reads [many keys at once](#many-keys-at-once)                                                     |
 | `delete(key)`                                    | Deletes a key                                                                                     |
 | `list(…)`                                        | The keys, at most 1000 at a time                                                                  |
 
@@ -52,6 +53,29 @@ priv fn photo(req: workers.Request) -> workers.Response needs { workers.Kv } fai
     }
 }
 ```
+
+## Many keys at once
+
+A `get` waits for its value before the next one begins. `get_many` takes a list of keys, and asks for all of them at the same time:
+
+```blood
+/// The notes with these IDs, without those that are gone.
+priv fn favorites(ids: [str]) -> Vec<Note> needs { workers.Kv } fails { workers.Error } {
+    [note.clone() for found in NOTES.get_many_json<Note>(ids)? if found is .Some(note)]
+}
+```
+
+The results are in the order of the keys, and `.None` stands for a key without a value. `get_many` returns text, `get_many_json<T>` decodes it from JSON, and
+`get_many_with_metadata` has the metadata too. They either read all of the keys or fail. When a value isn't the expected JSON, the error says which key it belongs to.
+
+- The list can have any length. Cloudflare takes up to 100 keys in one call, and their values can have 25 MB together. For more keys, this library makes several calls at the
+  same time. A key that is in the list twice is read once.
+- The values have to fit into [memory](limits.md#memory-and-size), where they take several times their size while they arrive.
+- Cloudflare [limits how often](https://developers.cloudflare.com/workers/platform/limits/#subrequests) an event can call KV, R2, D1 and its other services together: 1,000
+  times in the free plan, and 10,000 times in the paid one unless you set another limit. 100 keys count as one call, but you pay for each key, as with `get`.
+- A key that is a whole number below 2^32, such as `42`, takes a call of its own, because Cloudflare's runtime leaves it out of an answer for several keys. A key such as
+  `note:42` doesn't.
+- The values come as text, with U+FFFD for bytes that aren't UTF-8. To get such bytes as they are, use `get_bytes` or `get_with_metadata`.
 
 ## Listing
 

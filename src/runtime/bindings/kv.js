@@ -2,6 +2,9 @@ import { known, streamOf } from "../body.js";
 import { isPlain } from "../codec.js";
 import { json } from "../json.js";
 
+/** How many keys KV takes at a time. */
+const MOST_KEYS = 100;
+
 /** `Kv.Live` in `pkg/workers/kv.blood` calls these. */
 export const kv = {
   /**
@@ -24,6 +27,31 @@ export const kv = {
       cacheTtl,
     });
     return value && [value, json(metadata)];
+  },
+
+  /**
+   * The text for each key, or null.
+   * @param {KVNamespace} namespace
+   * @param {string[]} keys
+   * @param {number} [cacheTtl]
+   */
+  getMany(namespace, keys, cacheTtl) {
+    return readMany(keys, (asked) => namespace.get(asked, { type: "text", cacheTtl }));
+  },
+
+  /**
+   * The text and the metadata for each key, or null.
+   * @param {KVNamespace} namespace
+   * @param {string[]} keys
+   * @param {number} [cacheTtl]
+   */
+  async getManyWithMetadata(namespace, keys, cacheTtl) {
+    const entries = await readMany(keys, (asked) =>
+      namespace.getWithMetadata(asked, { type: "text", cacheTtl }),
+    );
+    return entries.flatMap((entry) =>
+      typeof entry?.value === "string" ? [entry.value, json(entry.metadata)] : [null],
+    );
   },
 
   /**
@@ -81,6 +109,35 @@ export const kv = {
     ];
   },
 };
+
+/**
+ * Reads all of the keys at the same time, each of them once, and returns what there is for each. KV's answer for several
+ * keys doesn't have all of them: workerd leaves out whole numbers such as "42", even when they have a value. So these are
+ * read alone from the start, and nobody pays for them twice. What else is missing is read alone afterwards, such as
+ * "__proto__", which `cf dev` loses.
+ * @param {string[]} keys
+ * @param {(asked: any) => Promise<any>} read Takes one key, or a list of them
+ */
+async function readMany(keys, read) {
+  const distinct = [...new Set(keys)];
+  const names = distinct.filter((key) => !isIndex(key));
+  const parts = [];
+  for (let at = 0; at < names.length; at += MOST_KEYS) {
+    parts.push(read(names.slice(at, at + MOST_KEYS)));
+  }
+  const answer = Promise.all(parts).then((maps) => new Map(maps.flatMap((map) => [...map])));
+  const values = new Map();
+  await Promise.all(
+    distinct.map(async (key) => {
+      const found = isIndex(key) ? undefined : await answer;
+      values.set(key, found?.has(key) ? found.get(key) : await read(key));
+    }),
+  );
+  return keys.map((key) => values.get(key));
+}
+
+/** Whether JavaScript takes `key` for a place in a list. The largest is 2^32 - 2. @param {string} key */
+const isIndex = (key) => String(Number(key) >>> 0) === key && key !== "4294967295";
 
 /**
  * Refuses what KV would hand out as something else: it keeps metadata as JSON, which it reads with JavaScript's
