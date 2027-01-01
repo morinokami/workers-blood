@@ -73,6 +73,35 @@ const program = new wasm.Module(
   ),
 );
 
+/** Has C code that runs before `main`, and traps when the clock doesn't show 0. */
+const early = new wasm.Module(
+  Uint8Array.from(
+    [
+      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
+      section(1, [3, 0x60, 0, 1, 0x7c], [0x60, 0, 0], [0x60, 3, I32, I32, I32, 1, I32]),
+      section(2, [1], text(IMPORT_MODULE), text("now"), [0, 0]),
+      section(3, [2, 1, 2]),
+      section(5, [1, 0, 1]),
+      section(
+        7,
+        [3],
+        text("__wasm_call_ctors"),
+        [0, 1],
+        text("main"),
+        [0, 2],
+        text("memory"),
+        [2, 0],
+      ),
+      section(
+        10,
+        [2, 18, 0],
+        [0x10, 0, 0x44, ...Array(8).fill(0), 0x62, 0x04, 0x40, 0x00, 0x0b, 0x0b],
+        [4, 0, ...number(0), 0x0b],
+      ),
+    ].flat(),
+  ),
+);
+
 /** What Cloudflare waits for. @type {Promise<unknown>[]} */
 const waited = [];
 
@@ -96,6 +125,23 @@ const waiting = () => Promise.resolve();
 
 /** What never comes. */
 const forever = new Promise(() => {});
+
+test("has an instance ready before the first event", async () => {
+  const pool = new Pool(program);
+  assert.equal(instances, 1);
+  await pool.run(eventThat(() => {}));
+  assert.equal(instances, 1);
+});
+
+test("runs nothing of a program before the first event", async () => {
+  await assert.rejects(new Pool(early).run(eventThat(() => {})), /unreachable/);
+  const pool = new Pool(early);
+  vi.useFakeTimers({ now: 0 });
+  await pool.run(eventThat(() => {}));
+  // What comes before `main` only does so once.
+  vi.setSystemTime(1);
+  await pool.run(eventThat(() => {}));
+});
 
 test("keeps an instance after a handler failed, and drops it after a trap", async () => {
   const pool = new Pool(program);

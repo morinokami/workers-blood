@@ -102,12 +102,12 @@ export class Instance {
         sleep: this.#suspending((/** @type {number} */ ms) => this.#sleep(ms)),
         take: this.#take.bind(this),
         release: this.#release.bind(this),
-        now: Date.now,
+        // Not `Date.now` itself, because a test can put another clock in place when the instance is there already.
+        now: () => Date.now(),
         random: this.#random.bind(this),
       },
     });
     this.#exports = instance.exports;
-    /** @type {undefined | (() => void)} */ (this.#exports.__wasm_call_ctors)?.();
   }
 
   /** Whether the next event can have this instance, now that `run` is over and didn't reject. */
@@ -127,13 +127,11 @@ export class Instance {
           "update the npm package wrangler",
       );
     }
-    // Blood's `main` takes the arguments of C's, of which a Worker has none.
-    const main = (this.#main ??= WebAssembly.promising(
-      /** @type {Function} */ (this.#exports.main),
-    ));
     this.#begin(event);
     try {
-      await main(0, 0, 0);
+      this.#main ??= WebAssembly.promising(this.#start());
+      // Blood's `main` takes the arguments of C's, of which a Worker has none.
+      await this.#main(0, 0, 0);
     } catch (error) {
       throw explainTrap(this.#exports, error);
     } finally {
@@ -155,10 +153,19 @@ export class Instance {
     const instance = new Instance(module, true);
     instance.#begin(listener);
     try {
-      /** @type {Function} */ (instance.#exports.main)(0, 0, 0);
+      instance.#start()(0, 0, 0);
     } catch (error) {
       throw explainTrap(instance.#exports, error);
     }
+  }
+
+  /**
+   * Does what C code in a package wants to have done before `main`, and returns `main`. This can take the time or random
+   * bytes, and Cloudflare only has those during an event.
+   */
+  #start() {
+    /** @type {undefined | (() => void)} */ (this.#exports.__wasm_call_ctors)?.();
+    return /** @type {Function} */ (this.#exports.main);
   }
 
   /**
@@ -558,6 +565,9 @@ export class Pool {
   constructor(module, tracing) {
     this.#module = module;
     this.#tracing = tracing;
+    // For the first instance, V8 compiles a way into JavaScript, which all others use too. Cloudflare can load a Worker
+    // while the client still negotiates TLS, and then nobody has to wait for that.
+    this.#idle.push(new Instance(module));
   }
 
   /**

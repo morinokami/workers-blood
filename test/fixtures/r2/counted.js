@@ -1,7 +1,5 @@
 // The Worker, with a count of the instances it ever had. One whose memory has grown isn't used again.
 
-import worker from "./build/index.js";
-
 const { Instance } = WebAssembly;
 let count = 0;
 WebAssembly.Instance = class extends Instance {
@@ -12,6 +10,9 @@ WebAssembly.Instance = class extends Instance {
   }
 };
 
+// The first one is there as soon as the program is loaded.
+const { default: worker } = /** @type {any} */ (await import("./build/index.js"));
+
 export default {
   /**
    * @param {Request} request
@@ -20,6 +21,6 @@ export default {
    */
   fetch(request, env, ctx) {
     if (new URL(request.url).pathname === "/instances") return new Response(String(count));
-    return /** @type {any} */ (worker).fetch(request, env, ctx);
+    return worker.fetch(request, env, ctx);
   },
 };
