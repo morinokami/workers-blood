@@ -12,7 +12,11 @@ priv fn stored(req: workers.Request) -> workers.Response needs { workers.Caches 
             for (name, value) in req.headers.entries() {
                 if name.starts_with("store-") { response.headers.append(name[6..].clone(), value) }
             }
-            cache.put(key, response)?
+            if req.header("later") is .Some(_) {
+                workers.Caches.put_later(req.header("cache") ?? "", key, response)?
+            } else {
+                cache.put(key, response)?
+            }
             workers.Response.empty(204)
         }
         .Delete => .text("${cache.delete(key)?}")

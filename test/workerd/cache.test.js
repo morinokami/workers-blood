@@ -58,6 +58,22 @@ test("keeps a response for a URL until it is deleted", async () => {
   assert.equal((await get(url)).status, 404);
 });
 
+test("has stored what the client sends before the client gets its answer", async () => {
+  for (const body of ["short", "long ".repeat(200_000)]) {
+    const headers = { "store-cache-control": "max-age=60", later: "yes" };
+    assert.equal((await get("/stored/sent", { method: "PUT", body, headers })).status, 204);
+    assert.equal((await get("/stored/sent")).text, body);
+  }
+
+  // The program goes on when the cache doesn't take it, and the log says why.
+  worker.clearLogs();
+  const headers = { "store-vary": "*", later: "yes" };
+  const { status } = await get("/stored/refused", { method: "PUT", body: "refused", headers });
+  assert.equal(status, 204);
+  const errors = worker.getLogs().filter(({ level }) => level === "error");
+  assert.match(errors.map(({ message }) => message).join(), /^TypeError: Cannot cache response/);
+});
+
 test("keeps caches with a name apart", async () => {
   const url = "/stored/named";
   await put(url, "in pages", MINUTE, "pages");

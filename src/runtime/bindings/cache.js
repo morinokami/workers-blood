@@ -1,4 +1,4 @@
-import { makeResponse } from "../events/fetch.js";
+import { FetchEvent, makeResponse } from "../events/fetch.js";
 import { describeResponse, requestOf } from "../http.js";
 
 /** `Caches.Live` in `pkg/workers/cache.blood` calls these, first with the name of a cache and with a request. */
@@ -26,7 +26,7 @@ export const cache = {
   },
 
   /**
-   * Lets the program go on as soon as the cache has the body.
+   * Lets the program go on while the cache still stores the response.
    * @param {string} name
    * @param {string} method
    * @param {string} url
@@ -35,11 +35,13 @@ export const cache = {
    * @param {Parameters<typeof makeResponse>} response
    */
   async putLater(name, method, url, headers, ctx, ...response) {
-    const stored = (await open(name)).put(
-      requestOf(method, url, headers, null),
-      makeResponse(...response),
-    );
-    ctx.waitUntil(stored.catch((error) => console.error(error)));
+    const stored = (await open(name))
+      .put(requestOf(method, url, headers, null), makeResponse(...response))
+      .catch((error) => console.error(error));
+    ctx.waitUntil(stored);
+    // As soon as the client has its answer, nobody can read what is left of its request.
+    const [, , body] = response;
+    if (body instanceof FetchEvent) await stored;
   },
 
   /**

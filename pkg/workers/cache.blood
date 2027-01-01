@@ -5,7 +5,9 @@ pub shareable service Caches {
     fn get(cache: str, request: Request) -> Option<Response> fails { Error }
     /// Returns when the response is stored.
     fn put(cache: str, request: Request, response: Response) fails { Error }
-    /// Returns while the response is still being stored. When that fails, only the log says so.
+    /// Returns while the response is still being stored. When that fails, only the log says so. With the body of the
+    /// client's own request, it returns when that is stored, because nobody can read it after the answer. Half of that
+    /// body, from `tee`, can get lost then, so store it with `put`.
     fn put_later(cache: str, request: Request, response: Response) fails { Error } { Caches.put(cache, request, response)? }
     fn delete(cache: str, request: Request) -> bool fails { Error }
 }
