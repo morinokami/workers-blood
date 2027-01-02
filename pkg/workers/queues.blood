@@ -9,6 +9,9 @@ pub shareable service Queues {
     fn retry(message: Queue.Message, options: Queue.RetryOptions)
     /// Tells the ID of the message that `Queue.Batch.each` is at, so that a trap costs no other one.
     fn at(id: Option<str>) {}
+
+    /// Sends messages that have a delay of their own, and returns whether it did. With `false`, `send` has to do it.
+    priv fn send_requests(_binding: str, _messages: [Queue.SendRequest], _options: Queue.SendOptions) -> bool fails { Error } { false }
 }
 
 /// A queue to send messages to: `const ORDERS: workers.Queue = workers.queue("ORDERS")`.
@@ -46,6 +49,36 @@ pub fn Queue.send_bytes(q: Queue, bytes: [u8], options: Queue.SendOptions = .{})
 ///     ORDERS.send_batch([.json(order) for order in orders])?
 pub fn Queue.send_batch(q: Queue, messages: [Queue.Message.Body], options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
     if !messages.is_empty() { Queues.send(q.binding, messages, options)? }
+}
+
+/// A message for `Queue.send_requests`.
+@derive(Eq, Show)
+pub struct Queue.SendRequest {
+    pub body: Queue.Message.Body
+    /// How long the queue holds this one back, at most 24 hours. Without it, the `delay` for the whole list counts.
+    pub delay: Option<std.time.Duration> = .None
+}
+
+/// The delay of a message that is sent together with others.
+priv fn Queue.SendRequest.delay_among(r: Queue.SendRequest, options: Queue.SendOptions) -> Option<std.time.Duration> {
+    if r.delay is .Some(_) { r.delay } else { options.delay }
+}
+
+/// `send_batch` for messages that don't all wait for the same time:
+///
+///     ORDERS.send_requests([.{ body: .json(order) }, .{ body: .json(reminder), delay: .Some(std.time.seconds(3600)) }])?
+pub fn Queue.send_requests(q: Queue, messages: [Queue.SendRequest], options: Queue.SendOptions = .{}) needs { Queues } fails { Error } {
+    if messages.is_empty() || Queues.send_requests(q.binding, messages, options)? { return }
+    // This goes through a layer of the program. Its `send` takes one delay for all, so those with the same go together.
+    let delays: Vec<Option<std.time.Duration>> = []
+    for message in messages {
+        let delay = message.delay_among(options)
+        if !delays.contains(delay) { delays.push(delay) }
+    }
+    for delay in delays {
+        let bodies = [message.body.clone() for message in messages if message.delay_among(options) == delay]
+        Queues.send(q.binding, bodies, Queue.SendOptions { delay })?
+    }
 }
 
 /// What a message carries.
@@ -184,16 +217,15 @@ priv fn workers.internal.Reader.message_body(mut r: workers.internal.Reader) -> 
 pub layer Queues.Live: Queues needs { Js } {
     fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
         let args = args().binding(binding).option_seconds(options.delay)
-        for message in messages {
-            args = match message {
-                // Not as "text": Cloudflare cuts that off at U+0000, and garbles at times what isn't ASCII in it
-                // (December 2026).
-                .Text(text) => args.text("json").text(text)
-                .Json(json) => args.text("json").json(json)
-                .Bytes(bytes) => args.text("bytes").bytes(bytes)
-            }
-        }
+        for body in messages { args = args.message(body, .None) }
         tell_host("queues.send", args)?
+    }
+
+    fn send_requests(binding: str, messages: [Queue.SendRequest], options: Queue.SendOptions) -> bool fails { Error } {
+        let args = args().binding(binding).option_seconds(options.delay)
+        for message in messages { args = args.message(message.body, message.delay) }
+        tell_host("queues.send", args)?
+        true
     }
 
     fn ack(message: Queue.Message) { tell_event("ack", args().text(message.id)) }
@@ -201,6 +233,20 @@ pub layer Queues.Live: Queues needs { Js } {
         tell_event("retry", args().text(message.id).option_seconds(options.delay))
     }
     fn at(id: Option<str>) { tell_event("at", args().option_text(id)) }
+}
+
+/// The content type, the body and the delay of a message to send.
+priv fn workers.internal.Args.message(
+    move a: workers.internal.Args, body: Queue.Message.Body, delay: Option<std.time.Duration>,
+) -> workers.internal.Args {
+    let args = match body {
+        // Not as "text": Cloudflare cuts that off at U+0000, and garbles at times what isn't ASCII in it
+        // (December 2026).
+        .Text(text) => a.text("json").text(text)
+        .Json(json) => a.text("json").json(json)
+        .Bytes(bytes) => a.text("bytes").bytes(bytes)
+    }
+    args.option_seconds(delay)
 }
 
 /// What `Queues.Memory` was told. Its functions, such as `Queues.Memory.sent`, read it.
@@ -246,6 +292,37 @@ priv fn Queue.Message.Body.size(b: Queue.Message.Body) -> u64 fails { Error } {
     }
 }
 
+/// Takes all of the messages, or none of them when Cloudflare would refuse one.
+priv fn take_messages(
+    told: Shared<Mutex<Queues.Told>>, binding: str, messages: [Queue.SendRequest], options: Queue.SendOptions,
+) fails { Error } {
+    if messages.len() > 100 {
+        fail Error { message: "a queue takes at most 100 messages at once, not ${messages.len()}" }
+    }
+    let total: u64 = 0
+    for message in messages {
+        let size = message.body.size()?
+        if size > 128_000 { fail Error { message: "a queue takes messages of at most 128000 bytes, not $size" } }
+        total += size
+    }
+    // That is what Cloudflare promises. In December 2026, it took up to 288,000.
+    if total > 256_000 { fail Error { message: "a queue takes at most 256000 bytes at once, not $total" } }
+    let delays = [message.delay for message in messages]
+    delays.push(options.delay)
+    for delay in delays {
+        let seconds = seconds_of(delay ?? std.time.seconds(0))
+        if seconds < 0 || seconds > 86_400 {
+            fail Error { message: "a queue holds messages back for 0 to 86400 seconds, not $seconds" }
+        }
+    }
+    Shared.with_mutex(told) { mut t =>
+        for request in messages {
+            let message = Queue.Message { id: "${t.sent.len() + 1}", body: request.body.delivered() }
+            t.sent.push((binding.clone(), message, request.delay_among(options)))
+        }
+    }
+}
+
 /// Queues in memory, for tests. They deliver nothing by themselves. A test hands the messages to the consumer, and then
 /// looks at what became of them:
 ///
@@ -264,29 +341,12 @@ pub layer Queues.Memory: Queues, Queues.TestControl {
     let told: Shared<Mutex<Queues.Told>> = Shared.new_mutex(Queues.Told {})
 
     fn send(binding: str, messages: [Queue.Message.Body], options: Queue.SendOptions) fails { Error } {
-        if messages.len() > 100 {
-            fail Error { message: "a queue takes at most 100 messages at once, not ${messages.len()}" }
-        }
-        let total: u64 = 0
-        for message in messages {
-            let size = message.size()?
-            if size > 128_000 { fail Error { message: "a queue takes messages of at most 128000 bytes, not $size" } }
-            total += size
-        }
-        // That is what Cloudflare promises. In December 2026, it took up to 288,000.
-        if total > 256_000 { fail Error { message: "a queue takes at most 256000 bytes at once, not $total" } }
-        if options.delay is .Some(delay) {
-            let seconds = seconds_of(delay)
-            if seconds < 0 || seconds > 86_400 {
-                fail Error { message: "a queue holds messages back for 0 to 86400 seconds, not $seconds" }
-            }
-        }
-        Shared.with_mutex(told) { mut t =>
-            for body in messages {
-                let message = Queue.Message { id: "${t.sent.len() + 1}", body: body.delivered() }
-                t.sent.push((binding.clone(), message, options.delay))
-            }
-        }
+        take_messages(told, binding, [Queue.SendRequest { body: body.clone() } for body in messages], options)?
+    }
+
+    fn send_requests(binding: str, messages: [Queue.SendRequest], options: Queue.SendOptions) -> bool fails { Error } {
+        take_messages(told, binding, messages, options)?
+        true
     }
 
     fn ack(message: Queue.Message) {

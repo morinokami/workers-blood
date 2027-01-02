@@ -248,6 +248,12 @@ test("sends text in the form that JavaScript's `send` takes by itself", async ()
   ]);
 });
 
+test("gives a message the delay that is its own", async () => {
+  server.clearLogs();
+  await call("sendRequests", "DELAYED");
+  await eventually(() => assert.deepEqual(logged("log"), ["0 2 undefined 4"]));
+});
+
 // From here on, messages go through a real queue. Their traces in the log would confuse the tests above.
 
 test("sends text, JSON and bytes", async () => {
@@ -290,6 +296,18 @@ test("holds a message back for as long as it is told", async () => {
   await call("send", "JOBS", ["late"], 3);
   await noted("late");
   assert.ok(Date.now() - sent >= 3000, `it took ${Date.now() - sent} ms`);
+});
+
+test("holds each message back for a time of its own", async () => {
+  const sent = Date.now();
+  await call("sendRequests", "JOBS");
+  const arrived = [];
+  for (const text of ["at once", '{"id":"soon","total":1}', "at last"]) {
+    await noted(text);
+    arrived.push(Date.now() - sent);
+  }
+  const [first, second, third] = arrived;
+  assert.ok(first < 4000 && second >= 2000 && third >= 4000, `it took ${arrived.join()} ms`);
 });
 
 test("gets a message again when its handler failed", async () => {

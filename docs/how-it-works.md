@@ -122,5 +122,5 @@ things out, so begin by trying in workerd what the functions do with odd input. 
 
 One more function for a binding goes to the same places. Give its operation a body in the service, so that layers in the
 programs of others still have all that they need. Where it only does in another way what an operation did before, as `start_get` does
-for `get`, seal it with `priv`, and let its body return `.None`: then `..` in a layer doesn't hand it on, and the function that
-calls it asks the layer's own `get`.
+for `get`, seal it with `priv`, and let its body return `.None`, or `false` where there is no result, as in `send_requests`. Then `..` in a
+layer doesn't hand it on, and the function that calls it asks the layer's own `get`.

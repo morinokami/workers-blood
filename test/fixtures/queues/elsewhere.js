@@ -22,3 +22,14 @@ export class Pretended extends WorkerEntrypoint {
     for (const { body, contentType } of messages) console.log(contentType, plain(body));
   }
 }
+
+/** Logs how long the messages have to wait. */
+export class Delayed extends WorkerEntrypoint {
+  /**
+   * @param {MessageSendRequest[]} messages
+   * @param {QueueSendBatchOptions} options
+   */
+  sendBatch(messages, options) {
+    console.log(...messages.map(({ delaySeconds }) => delaySeconds), options.delaySeconds);
+  }
+}

@@ -448,13 +448,14 @@ test "with layers of its own" {
 }
 
 test "with operations that came later" {
-    // `NoKv`, `NoFetch` and `NoWorkflows` are from before them, so what they do comes from the service.
+    // `NoKv` and the others are from before them, so what they do comes from the service.
     let run = a_run()
     provide { workers.Memory } {
-        provide { NoKv, NoFetch, NoWorkflows } {
+        provide { NoKv, NoFetch, NoQueues, NoWorkflows } {
             assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
             assert NOTES.start_get("a").wait()? == .None && SHOP.start_call<str>("open").wait()? == "SHOP open"
             assert (try SHOP.start_fetch(.get("/")).wait()) is .Err(workers.Error { name: "Refused", status: 503, .. })
+            assert (try ORDERS.send_requests([.{ body: .Text("a") }])) is .Err(workers.Error { name: "Refused", status: 503, .. })
             assert run.do("a") { Result<u64, str>.Ok(run.attempt()) }? == 0
         }
         provide { LaterWorkflows } { assert run.do("a") { Result<u64, str>.Ok(run.attempt()) }? == 4 }

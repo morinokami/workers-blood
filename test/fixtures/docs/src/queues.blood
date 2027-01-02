@@ -16,6 +16,14 @@ priv fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
     REMINDERS.send(user, delay: .Some(std.time.seconds(60 * 60)))?
 }
 
+/// Reminds a user after an hour, and again after a day.
+priv fn remind_twice(user: str) needs { workers.Queues } fails { workers.Error } {
+    REMINDERS.send_requests([
+        .{ body: .Text(user.clone()), delay: .Some(std.time.seconds(60 * 60)) }
+        .{ body: .Text(user.clone()), delay: .Some(std.time.seconds(24 * 60 * 60)) }
+    ])?
+}
+
 /// Passes an order on to the warehouse. While that is busy, it waits a minute longer after every attempt.
 priv fn pass_on(message: workers.Queue.Message) needs { workers.Fetch, workers.Queues } fails { workers.Error } {
     let response = workers.fetch(.post("https://warehouse.example.com/", .Text(message.text())))?
@@ -81,9 +89,11 @@ test "batches are sent and counted" {
     provide { workers.Memory } {
         place([Order { item: "tea" }, Order { item: "milk", count: 2 }])?
         remind("ada")?
+        remind_twice("bob")?
         let messages = workers.Queues.Memory.sent(ORDERS)
         assert messages[1].json<Order>()? == Order { item: "milk", count: 2 }
-        assert workers.Queues.Memory.delays(REMINDERS) == [.Some(std.time.seconds(3600))]
+        let hour = std.time.seconds(3600)
+        assert workers.Queues.Memory.delays(REMINDERS) == [.Some(hour), .Some(hour), .Some(std.time.seconds(86_400))]
         provide { Counter } {
             for _ in 0..2 { count(workers.Queue.Batch { queue: "visits", messages: messages.clone() })? }
         }

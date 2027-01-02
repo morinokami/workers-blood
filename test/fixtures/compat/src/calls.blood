@@ -222,6 +222,13 @@ fn queues(orders: workers.Queue, batch: workers.Queue.Batch, tea: Tea) needs { w
     if batch.queue == "orders" { batch.ack_all() } else { batch.retry_all(retry) }
 }
 
+fn later(orders: workers.Queue, tea: Tea) needs { workers.Queues } fails { workers.Error } {
+    let second = std.time.seconds(1)
+    let message = workers.Queue.SendRequest { body: .json(tea), delay: .Some(second) }
+    let _: () = orders.send_requests([message], workers.Queue.SendOptions { delay: .Some(second) })?
+    let _: () = orders.send_requests([.{ body: .Text("a") }])?
+}
+
 fn storage(tea: Tea) needs { workers.Storage, std.sys.Clock } fails { workers.Error } {
     let list = workers.Storage.ListOptions { prefix: "a", start: .None, start_after: .None, end: .None, limit: .Some(10), reverse: true }
     let _: () = workers.Storage.put("a", tea)?
@@ -486,6 +493,7 @@ fn derived() {
     compared<(workers.R2.Bucket, workers.R2.Object, workers.R2.Metadata, workers.R2.Page)>()
     compared<(workers.R2.Range, workers.R2.Condition, workers.R2.MultipartUpload, workers.R2.UploadedPart)>()
     compared<(workers.Queue, workers.Queue.Batch, workers.Queue.Message, workers.Queue.Message.Body)>()
+    compared<workers.Queue.SendRequest>()
     compared<(workers.DurableObject, workers.DurableObject.Alarm, workers.DurableObject.Namespace, workers.DurableObject.GetOptions)>()
     compared<(workers.WebSocket, workers.WebSocket.Message, workers.WebSocket.Close, workers.Storage.Value)>()
     compared<(workers.Workflow, workers.Workflow.Run, workers.Workflow.Backoff, workers.Workflow.Instance)>()
@@ -522,6 +530,7 @@ test "in memory" {
         storage(tea)?
         let message = workers.Queue.Message { id: "1", body: .json(tea) }
         queues(compat.ORDERS, workers.Queue.Batch { queue: "orders", messages: [message] }, tea)?
+        later(compat.ORDERS, tea)?
         workflows(compat.SIGNUPS, tea)?
         let mail = workers.Email.Incoming { from: "ada@example.com", to: "shop@example.com", headers: .new(), size: 1, raw: .Text("Hi") }
         pass_on(mail)?

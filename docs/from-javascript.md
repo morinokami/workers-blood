@@ -165,16 +165,17 @@ pub fn main() {
 
 ## Queues
 
-| In JavaScript                                         | In Blood                                                             |
-| ----------------------------------------------------- | -------------------------------------------------------------------- |
-| `send(order)`                                         | `ORDERS.send_json(order)?`                                           |
-| `send(text)`, `send(bytes, { contentType: "bytes" })` | `ORDERS.send(text)?`, `ORDERS.send_bytes(bytes)?`                    |
-| `delaySeconds: 60`                                    | `delay: .Some(std.time.seconds(60))`                                 |
-| `sendBatch([…])`                                      | `ORDERS.send_batch([.json(order), .Text("text")])?`                  |
-| a loop over `batch.messages` with a `try` in it       | `batch.each { message => try ship(message) }`                        |
-| `message.body`                                        | `message.json<Order>()?`, `message.text()`, `message.bytes()`        |
-| `ack()`, `retry({ delaySeconds: 60 })`                | `message.ack()`, `message.retry(delay: .Some(std.time.seconds(60)))` |
-| `ackAll()`, `retryAll()`                              | `batch.ack_all()`, `batch.retry_all()`                               |
+| In JavaScript                                         | In Blood                                                                               |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `send(order)`                                         | `ORDERS.send_json(order)?`                                                             |
+| `send(text)`, `send(bytes, { contentType: "bytes" })` | `ORDERS.send(text)?`, `ORDERS.send_bytes(bytes)?`                                      |
+| `delaySeconds: 60`                                    | `delay: .Some(std.time.seconds(60))`                                                   |
+| `sendBatch([…])`                                      | `ORDERS.send_batch([.json(order), .Text("text")])?`                                    |
+| `sendBatch([{ body: order, delaySeconds: 60 }])`      | `ORDERS.send_requests([.{ body: .json(order), delay: .Some(std.time.seconds(60)) }])?` |
+| a loop over `batch.messages` with a `try` in it       | `batch.each { message => try ship(message) }`                                          |
+| `message.body`                                        | `message.json<Order>()?`, `message.text()`, `message.bytes()`                          |
+| `ack()`, `retry({ delaySeconds: 60 })`                | `message.ack()`, `message.retry(delay: .Some(std.time.seconds(60)))`                   |
+| `ackAll()`, `retryAll()`                              | `batch.ack_all()`, `batch.retry_all()`                                                 |
 
 ## Durable Objects
 

@@ -26,6 +26,15 @@ priv fn send_every_kind(call: workers.Call) needs { workers.Js, workers.Queues }
     queue.send_batch([.Text(""), .json(Order { id: "b", total: 1 }), .Bytes([0x68, 0x69]), .json(nothing)])?
 }
 
+/// The argument is the name of the binding.
+priv fn send_requests(call: workers.Call) needs { workers.Js, workers.Queues } fails { workers.Error } {
+    workers.queue(call.arg<str>(0)?).send_requests([
+        .{ body: .Text("at once"), delay: .Some(std.time.seconds(0)) }
+        .{ body: .json(Order { id: "soon", total: 1 }), delay: .Some(std.time.millis(1500)) }
+        .{ body: .Bytes(std.bytes.of_str("at last")) }
+    ], delay: .Some(std.time.seconds(4)))?
+}
+
 /// The limits of a queue, in memory and in workerd alike: `blood test` runs this on `workers.Queues.Memory`, and
 /// `test/workerd/queues.test.js` on a real queue. What that takes has to wait for a day, so nobody gets it here.
 priv fn limits(queue: workers.Queue) needs { workers.Queues } fails { workers.Error } {
@@ -52,12 +61,17 @@ priv fn limits(queue: workers.Queue) needs { workers.Queues } fails { workers.Er
     }
     queue.send_batch([bodies[0].0.clone(), bodies[0].0.clone()], day)?
     queue.send_batch([.json(n) for n in 1i64..=100], day)?
+    // A real queue refuses an empty list, so it must not get one.
+    queue.send_requests([])?
     let refused = [
         try queue.send_batch([.Text("x".repeat(100_000)) for _ in 0..3], day),
         try queue.send_batch([.json(n) for n in 1i64..=101], day),
         try queue.send_batch([.Json("nope")], day),
         try queue.send("late", delay: .Some(std.time.seconds(86_401))),
         try queue.send("early", delay: .Some(std.time.seconds(-2))),
+        try queue.send_requests([.{ body: .Text("late"), delay: .Some(std.time.seconds(86_401)) }], day),
+        try queue.send_requests([.{ body: .Text("early"), delay: .Some(std.time.seconds(-2)) }], day),
+        try queue.send_requests([.{ body: .Text("on time"), delay: day.delay }], delay: .Some(std.time.seconds(86_401))),
     ]
     for outcome in refused { assert outcome is .Err(_) }
 }
@@ -121,6 +135,7 @@ pub fn main() {
         workers.on_fetch { _ => workers.Response.text("here") }
         workers.on_command("send") { call => try send(call) }
         workers.on_command("sendEveryKind") { call => try send_every_kind(call) }
+        workers.on_command("sendRequests") { call => try send_requests(call) }
         workers.on_command("limits") { call => try { limits(workers.queue(call.arg<str>(0)?))? } }
         workers.on_command("ackNothing") { _ => workers.Queue.Message { id: "1", body: .Text("") }.ack() }
     }

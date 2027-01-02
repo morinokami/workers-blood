@@ -219,6 +219,7 @@ priv fn send(order: Order, text: str, bytes: Vec<u8>) needs { workers.Live } fai
     ORDERS.send_bytes(bytes)?
     ORDERS.send(text, delay: .Some(std.time.seconds(60)))?
     ORDERS.send_batch([.json(order), .Text("text")])?
+    ORDERS.send_requests([.{ body: .json(order), delay: .Some(std.time.seconds(60)) }])?
 }
 
 priv fn ship(message: workers.Queue.Message) needs { workers.Live } fails { workers.Error } {

@@ -91,6 +91,7 @@ These were not, so try them there before you rely on them:
 - Receiving mail, and sending it from a domain of your own
 - Cron triggers, the [schedules](workflows.md#starting-on-a-schedule) of workflows, tail Workers, and a Worker at a domain of your own
 - `run.attempt()` in the [step](workflows.md#when-a-step-fails) of a workflow
+- [`send_requests`](queues.md#sending) of a queue
 - Postgres, Redis and Hyperdrive
 - The Secrets Store, and Durable Objects with `legacy-kv`
 - [Spans](platform.md#traces) in Cloudflare's dashboard

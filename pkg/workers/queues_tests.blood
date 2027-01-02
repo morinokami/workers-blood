@@ -59,6 +59,50 @@ test "remembers what was sent, and to which queue" {
     }
 }
 
+/// A reminder for now, one for when the whole list is due, and one for the day after.
+priv fn remind(text: str) needs { workers.Queues } fails { workers.Error } {
+    ORDERS.send_requests([
+        .{ body: .Text("$text now"), delay: .Some(std.time.seconds(0)) }
+        .{ body: .json("$text then") }
+        .{ body: .Text("$text tomorrow"), delay: .Some(std.time.seconds(86_400)) }
+    ], delay: .Some(std.time.seconds(5)))?
+}
+
+priv const DELAYS: [Option<std.time.Duration>; 3] = [
+    .Some(std.time.seconds(0)), .Some(std.time.seconds(5)), .Some(std.time.seconds(86_400)),
+]
+
+test "gives each message a delay of its own" {
+    provide { workers.Memory } {
+        remind("call")?
+        ORDERS.send_requests([.{ body: .Text("whenever") }])?
+        ORDERS.send_requests([])?
+        let sent = workers.Queues.Memory.sent(ORDERS)
+        assert [one.text() for one in sent] == ["call now", "call then", "call tomorrow", "whenever"]
+        assert workers.Queues.Memory.delays(ORDERS) == [DELAYS[0], DELAYS[1], DELAYS[2], .None]
+    }
+}
+
+/// Sends everything twice, and leaves the rest to the layer outside.
+priv layer Twice: workers.Queues needs { workers.Queues } {
+    fn send(binding: str, messages: [workers.Queue.Message.Body], options: workers.Queue.SendOptions) fails { workers.Error } {
+        for _ in 0..2 { workers.Queues.send(binding, messages, options)? }
+    }
+    ..
+}
+
+test "doesn't go past a layer with a `send` of its own" {
+    provide { workers.Memory } {
+        let (now, then) = (DELAYS[0], DELAYS[1])
+        provide { Twice } {
+            ORDERS.send_requests([.{ body: .Text("a") }, .{ body: .Text("b"), delay: now }, .{ body: .Text("c"), delay: then }], delay: then)?
+        }
+        // What waits for the same time is sent with one call.
+        assert [one.text() for one in workers.Queues.Memory.sent(ORDERS)] == ["a", "c", "a", "c", "b", "b"]
+        assert workers.Queues.Memory.delays(ORDERS) == [then, then, then, then, now, now]
+    }
+}
+
 test "refuses more than 100 messages at once" {
     provide { workers.Memory } {
         ORDERS.send_batch([.json(n) for n in 1i64..=100])?
@@ -79,11 +123,13 @@ test "says why it refuses a message" {
             try ORDERS.send_batch([.Text("small"), .Bytes(Vec.filled<u8>(128_001, 7))]),
             try ORDERS.send_batch([.Text(large.clone()) for _ in 0..3]),
             try ORDERS.send("late", delay: .Some(std.time.Duration { ns: day.ns + 1 })),
+            try ORDERS.send_requests([.{ body: .Text("small") }, .{ body: .Text("late"), delay: .Some(std.time.seconds(86_401)) }]),
         ]
         assert [if outcome is .Err(e) { "$e" } else { "" } for outcome in outcomes] == [
             "a queue takes messages of at most 128000 bytes, not 128002"
             "a queue takes messages of at most 128000 bytes, not 128001"
             "a queue takes at most 256000 bytes at once, not 300006"
+            "a queue holds messages back for 0 to 86400 seconds, not 86401"
             "a queue holds messages back for 0 to 86400 seconds, not 86401"
         ]
         match try ORDERS.send_batch([.Json("nope")]) {

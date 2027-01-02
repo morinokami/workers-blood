@@ -59,6 +59,20 @@ priv fn remind(user: str) needs { workers.Queues } fails { workers.Error } {
 }
 ```
 
+With `send_batch`, all messages wait for the same time. `send_requests` is for messages that don't:
+
+```blood
+/// Reminds a user after an hour, and again after a day.
+priv fn remind_twice(user: str) needs { workers.Queues } fails { workers.Error } {
+    REMINDERS.send_requests([
+        .{ body: .Text(user.clone()), delay: .Some(std.time.seconds(60 * 60)) }
+        .{ body: .Text(user.clone()), delay: .Some(std.time.seconds(24 * 60 * 60)) }
+    ])?
+}
+```
+
+It takes a `delay` behind the list too, for the messages that have none of their own. The limits are those of `send_batch`.
+
 ## Handling
 
 A queue delivers messages in batches. `batch.each` runs a handler for one message after another, and decides about each by itself: when the handler returns, the
@@ -151,6 +165,8 @@ delay of more than 24 hours.
   [pull consumer](https://developers.cloudflare.com/queues/configuration/pull-consumers/#content-types) gets such a text in quotes, and in Base64.
 - Integers past 2^53 stay exact between Workers in Blood. In JavaScript they arrive as a `BigInt`. A message that has one can't be read in the dashboard or by a pull consumer,
   because it is sent in JavaScript's own format instead of JSON.
+- **With a layer of your own in `main`** around `workers.Queues`, `send_requests` calls `send` once for each delay, so that nothing can get past the layer. That is also true
+  when the layer has no `send`. When the queue refuses one of these calls, the messages of those before it have been sent.
 - `cf dev` tries a message 3 times in all, and collects at most 5, unless the configuration says otherwise. When a queue refuses a message there, because it is too large
   for example, the error is only `Unknown Internal Error`. When a handler fails or traps outside `batch.each`, `cf dev` delivers the whole batch again, also the messages
   with an `ack`. Cloudflare doesn't do that.

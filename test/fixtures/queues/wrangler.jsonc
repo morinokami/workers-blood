@@ -7,6 +7,7 @@
   "services": [
     { "binding": "SELF", "service": "queues" },
     { "binding": "PRETENDED", "service": "elsewhere", "entrypoint": "Pretended" },
+    { "binding": "DELAYED", "service": "elsewhere", "entrypoint": "Delayed" },
   ],
   "queues": {
     "producers": [

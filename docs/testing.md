@@ -71,7 +71,7 @@ test "a note that KV refuses isn't there" {
 ```
 
 Such a layer changes nothing but the functions that it has. One with a `get` answers `start_get` [too](concurrency.md#testing), but leaves `get_many` as
-it is, for example.
+it is, for example. One around `workers.Queues` also changes [how `send_requests` sends](queues.md#good-to-know).
 
 The standard library has layers for the rest: `std.sys.Env.Fixed` with variables of your choice, `std.sys.Clock.Test` for a clock that you can move,
 `std.sys.Stdio.Capture` to see what was printed. What Cloudflare knows about the client, the ID of a Durable Object, and secrets of the Secrets Store come from
