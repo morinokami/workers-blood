@@ -42,8 +42,11 @@ const counting = net.createServer({ allowHalfOpen: true }, (socket) => {
 });
 /** Much more than what comes at once. */
 const speech = Array.from({ length: 50_000 }, (_, i) => `${i},`).join("");
+/** What the server below noticed. @type {string[]} */
+const noticed = [];
 const talkative = net.createServer((socket) => {
-  socket.on("error", () => {});
+  noticed.push("a connection");
+  socket.on("error", (error) => noticed.push(String(error)));
   socket.end(speech);
 });
 const encrypted = tls.createServer({ ...certificate, allowHalfOpen: true }, (socket) => {
@@ -53,7 +56,8 @@ const encrypted = tls.createServer({ ...certificate, allowHalfOpen: true }, (soc
 const servers = [echo, rude, cautious, overheard, silent, counting, talkative, encrypted];
 
 beforeAll(async () => {
-  for (const server of servers) await once(server.listen(0, "localhost"), "listening");
+  // `localhost` can be `::1` alone, and workerd tries 127.0.0.1 first, where another test may have the same port.
+  for (const server of servers) await once(server.listen(0, "127.0.0.1"), "listening");
 });
 afterAll(() => {
   for (const server of servers) server.close();
@@ -73,8 +77,16 @@ async function ask(path, to, host = "localhost") {
 
 test("writes to a server and reads until it hangs up", async () => {
   assert.equal(await ask("/echo", echo), "Hello, world!");
-  const { address } = /** @type {net.AddressInfo} */ (echo.address());
-  assert.equal(await ask("/echo", echo, address), "Hello, world!");
+  assert.equal(await ask("/echo", echo, "127.0.0.1"), "Hello, world!");
+});
+
+test("connects to an IPv6 address", async () => {
+  const other = net.createServer({ allowHalfOpen: true }, (socket) => {
+    echo.emit("connection", socket);
+  });
+  await once(other.listen(0, "::1"), "listening");
+  assert.equal(await ask("/echo", other, "::1"), "Hello, world!");
+  other.close();
 });
 
 test("waits for sockets with a queue", async () => {
@@ -85,8 +97,18 @@ test("waits for sockets with a queue", async () => {
 });
 
 test("reads a lot of bytes in their order, with a queue or without", async () => {
-  for (const path of ["/listen", "/listen-with-queue"])
-    assert.ok((await ask(path, talkative)) === speech, path);
+  for (const path of ["/listen", "/listen-with-queue"]) {
+    noticed.length = 0;
+    const heard = await ask(path, talkative);
+    // Both are too long for a message, so it only shows where they part.
+    let same = 0;
+    while (same < heard.length && heard[same] === speech[same]) same++;
+    assert.ok(
+      heard === speech,
+      `${path}: ${heard.length} of ${speech.length} characters came. The first ${same} are right, and then comes ` +
+        `"${heard.slice(same, same + 200)}". On the side of the server: ${noticed.join(", ") || "nobody came"}`,
+    );
+  }
 });
 
 test("gets what came without a queue too", async () => {
