@@ -146,8 +146,8 @@ delay of more than 24 hours.
   has all messages delivered again that have no decision yet.
 - Workers in JavaScript can send messages to yours, and the other way round. What isn't text or bytes arrives as JSON: a `Date` as text, and a `Map` as `{}`.
   Bytes reach a Worker in JavaScript as a `Uint8Array`, but in `cf dev` as an `ArrayBuffer`. `new Uint8Array(body)` takes both.
-- What a Worker in JavaScript sends with `contentType: "text"` can arrive garbled, as `hÃ©llo` instead of `héllo`. Cloudflare did that at times in December 2026, also from
-  JavaScript to JavaScript. Leave the option out there, and the text travels as JSON, as from this library. A
+- On Cloudflare, what a Worker in JavaScript sends with `contentType: "text"` can arrive garbled, as `hÃ©llo` instead of `héllo`. Leave the option out there, and the text
+  travels as JSON, as from this library. A
   [pull consumer](https://developers.cloudflare.com/queues/configuration/pull-consumers/#content-types) gets such a text in quotes, and in Base64.
 - Integers past 2^53 stay exact between Workers in Blood. In JavaScript they arrive as a `BigInt`. A message that has one can't be read in the dashboard or by a pull consumer,
   because it is sent in JavaScript's own format instead of JSON.

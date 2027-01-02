@@ -88,9 +88,9 @@ Annotate the type of the result, or write `MATH.call<i64>(…)`. `MATH.command(�
 HTTP request. None of these goes over the network. `MATH.start_call<i64>(…)`, `MATH.start_command(…)` and `MATH.start_fetch(req)` don't wait for
 the other Worker, so that [several calls](concurrency.md) can go on at once.
 
-On Cloudflare, one event can only call other Workers so often. Its documentation says
-[32 times](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits), but in a [temporary account](deploying.md#without-an-account)
-the eleventh request failed with `Too many subrequests by single Worker invocation`. `cf dev` has no such limit.
+On Cloudflare, one event can call other Workers
+[32 times](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/#limits), and in a [temporary account](deploying.md#without-an-account)
+only ten times. `cf dev` has no such limit.
 
 Write arguments as `.int(2)`, `.text("tea")` and `.bool(true)`, and as `.json(order)` for anything with `@derive(std.Json)`. The page about [JavaScript](javascript.md) has
 the others.

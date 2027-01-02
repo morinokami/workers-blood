@@ -72,7 +72,7 @@ when the Worker is loaded, before there is an event. The pool keeps at most 16 i
 to a different request, and Cloudflare ends events that do that.
 
 `test/workerd/load.test.js` checks this with 200 requests that overlap at random, and checks the test itself on a Worker that shares
-one instance, where they fail. On Cloudflare's network, the answers were all right too, with an earlier version of Blood.
+one instance, where they fail.
 
 By default, every instance starts with at least 320 KiB of memory, and 256 KiB of that are its stack. `--stack` changes both: with `--stack 128`, it is at least 192 KiB.
 

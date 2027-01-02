@@ -85,16 +85,14 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 ## What was tested
 
-The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on Linux with an x64 processor and on macOS with Apple silicon.
-The one with Postgres only runs on Linux. Most of the library was tried on Cloudflare's network too, but not everything:
+The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in. Most of the library was tried on Cloudflare's network too.
+These were not, so try them there before you rely on them:
 
-|                                         | On Cloudflare's network                                                                                                                                                                                                                                                                   |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worked with the release of 2027-01-01   | Requests, rewritten pages, caches, SQL in D1 and in Durable Objects, WebSockets, TCP, the package `http`, queues, a workflow, [spans](platform.md#traces), and a project from `init`                                                                                                      |
-| Worked with an earlier version of Blood | Most other things, such as KV, R2, Durable Objects, static files, StartTLS, rate limits and Workers AI                                                                                                                                                                                    |
-| Not tried                               | Receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store, Durable Objects with `legacy-kv`, reading [many keys of KV at once](kv.md#many-keys-at-once), [`start_fetch`, `start_get` and `start_call`](concurrency.md), and a Worker at a domain of its own |
+- Receiving mail, and sending it from a domain of your own
+- Cron triggers, tail Workers, and a Worker at a domain of your own
+- Postgres, Redis and Hyperdrive
+- The Secrets Store, and Durable Objects with `legacy-kv`
+- Reading [many keys of KV at once](kv.md#many-keys-at-once), and [`start_fetch`, `start_get` and `start_call`](concurrency.md)
+- [Spans](platform.md#traces) in Cloudflare's dashboard
 
-- No defect came up with the release of 2027-01-01, but not every test can tell there: some look into the log, for example.
-- R2 differs from workerd in [multipart uploads](r2.md#multipart-uploads), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
-- Sending mail got as far as Cloudflare's refusal, because the account had no domain. Nobody has seen the spans in Cloudflare's dashboard yet.
-- All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.
+The library depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.

@@ -54,7 +54,7 @@ which you can keep the account. `--help` doesn't show this option.
   the end. Then run `npx cf auth login`, and deploy without `--temporary-account`.
 - Until then, `--temporary-account` uses the same account again, also in other commands, such as `npx cf d1 list --temporary-account`.
 - The account allows less than Cloudflare's free plan: ten Workers, ten queues, one D1 database and no schedules. KV, D1, queues, Durable Objects, workflows, static files,
-  rate limits and Workers AI worked there. R2, tail Workers and the `addresses` of [mail](email.md#receiving-mail) didn't. With R2, the error only speaks of bindings that can't be
+  rate limits and Workers AI work there. R2, tail Workers and the `addresses` of [mail](email.md#receiving-mail) don't. With R2, the error only speaks of bindings that can't be
   inherited. With `addresses`, `cf` ends with an `Authentication error` too, but the Worker is there, and everything else works.
 - The account has no access to its [logs](platform.md#logs) and [traces](platform.md#traces). `npx cf observability tail` ends at once, and doesn't say why.
 - One event can send ten requests, to other servers, to other Workers and to the [cache](cache.md) together. The eleventh fails with
