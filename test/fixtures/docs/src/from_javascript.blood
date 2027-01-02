@@ -294,6 +294,9 @@ priv fn start(order: Order, move id: str) needs { workers.Live } fails { workers
 }
 
 priv fn sign_up(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    if run.schedule is .Some(schedule) {
+        std.Log.info(schedule.cron, [.Str("at", std.time.format_rfc3339(schedule.scheduled_time))])
+    }
     let order = run.params<Order>()?
     let receipt = run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?
     let _ = run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?

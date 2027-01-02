@@ -234,6 +234,14 @@ fn a_message() -> workers.Queue.Message { workers.Queue.Message { id: "1", times
 
 fn a_run() -> workers.Workflow.Run { workers.Workflow.Run { id: "1", timestamp: MIDNIGHT, payload: "\"Ada\"" } }
 
+fn a_scheduled_run() -> workers.Workflow.Run {
+    workers.Workflow.Run { schedule: .Some(workers.Scheduled { cron: "* * * * *", scheduled_time: MIDNIGHT }), ..a_run() }
+}
+
+fn began(run: workers.Workflow.Run) -> std.time.Timestamp {
+    if run.schedule is .Some(schedule) { schedule.scheduled_time } else { run.timestamp }
+}
+
 fn metadata() -> workers.R2.Metadata {
     workers.R2.Metadata {
         content_type: .Some("text/plain"), content_language: .Some("en"), content_disposition: .None, content_encoding: .None,

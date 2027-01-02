@@ -89,7 +89,7 @@ The tests of this library run in workerd, the open source runtime that Cloudflar
 These were not, so try them there before you rely on them:
 
 - Receiving mail, and sending it from a domain of your own
-- Cron triggers, tail Workers, and a Worker at a domain of your own
+- Cron triggers, the [schedules](workflows.md#starting-on-a-schedule) of workflows, tail Workers, and a Worker at a domain of your own
 - Postgres, Redis and Hyperdrive
 - The Secrets Store, and Durable Objects with `legacy-kv`
 - [Spans](platform.md#traces) in Cloudflare's dashboard

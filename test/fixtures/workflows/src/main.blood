@@ -88,6 +88,10 @@ priv fn slow(run: workers.Workflow.Run, how: str) -> u64 needs { workers.Kv, wor
 }
 
 priv fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    if run.schedule is .Some(schedule) {
+        // Such an instance has no parameters that say what to do.
+        return run.set_output("${schedule.cron} ${schedule.scheduled_time.ns / 1_000_000}")?
+    }
     let params: Params = run.params()?
     let nap = std.time.millis(params.nap)
     match params.case {

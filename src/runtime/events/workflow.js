@@ -43,8 +43,14 @@ class RunEvent extends Event {
    * @param {import("cloudflare:workers").WorkflowEvent<unknown>} subject
    * @param {WorkflowStep} step
    */
-  constructor(scope, { instanceId, timestamp, payload }, step) {
-    super("run", scope, [instanceId, timestamp, json(payload) ?? "null"]);
+  constructor(scope, { instanceId, timestamp, payload, schedule }, step) {
+    super("run", scope, [
+      instanceId,
+      timestamp,
+      json(payload) ?? "null",
+      schedule?.cron,
+      schedule?.scheduledTime,
+    ]);
     this.#step = step;
   }
 

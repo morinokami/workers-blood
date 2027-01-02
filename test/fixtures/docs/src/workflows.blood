@@ -45,6 +45,17 @@ priv fn tell_time(run: workers.Workflow.Run) needs { workers.Live } fails { work
     run.command("tell") { try mail("ada@example.com", std.time.format_rfc3339(std.time.Timestamp { ns: now })) }?
 }
 
+/// Mails what was sold in the 24 hours before the schedule, or before somebody asked for it.
+priv fn report(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let until = if run.schedule is .Some(schedule) { schedule.scheduled_time } else { run.timestamp }
+    let sales: str = run.do("add up") { try sales_until(until) }?
+    run.command("mail") { try mail("ada@example.com", sales) }?
+}
+
+priv fn sales_until(time: std.time.Timestamp) -> str needs { workers.Fetch, workers.Streams } fails { workers.Error } {
+    workers.fetch(.get("https://shop.example.com/sales?until=${std.time.format_rfc3339(time)}"))?.body.text()?
+}
+
 priv fn handle(req: workers.Request) -> workers.Response needs { workers.Live } fails { workers.Error } {
     match req.path() {
         "/signups" => {
@@ -63,6 +74,7 @@ pub fn main() {
     provide { workers.Live } {
         workers.on_fetch { req => try handle(req) }
         workers.define_workflow("Signup") { run => try sign_up(run) }
+        workers.define_workflow("Report") { run => try report(run) }
     }
 }
 
@@ -94,6 +106,29 @@ test "tells the time" {
         SIGNUPS.create(std.json.Value.Null)?
         tell_time(workers.Workflows.Memory.created(SIGNUPS)[0])?
         assert [mail.text.clone() for mail in workers.Email.Memory.sent(MAIL)] == [.Some("1970-01-01T00:00:00Z")]
+    }
+}
+
+priv const REPORTS: workers.Workflow = workers.workflow("Report")
+
+/// Has sold nothing but the time that it was asked for.
+priv layer Shop: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        .text(request.query("until") ?? "")
+    }
+}
+
+test "reports until the schedule, or until somebody asks" {
+    provide { workers.Memory } {
+        provide { Shop } {
+            REPORTS.create(std.json.Value.Null)?
+            let run = workers.Workflows.Memory.created(REPORTS)[0]
+            report(run)?
+            let schedule = workers.Scheduled { cron: "0 6 * * *", scheduled_time: std.time.parse_rfc3339("2027-01-02T06:00:00Z")? }
+            report(workers.Workflow.Run { schedule: .Some(schedule), ..run.clone() })?
+            let texts = [mail.text.clone() ?? "" for mail in workers.Email.Memory.sent(MAIL)]
+            assert texts == ["1970-01-01T00:00:00Z", "2027-01-02T06:00:00Z"]
+        }
     }
 }
 

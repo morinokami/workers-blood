@@ -97,6 +97,13 @@ export const workflows = defineConfig({
   },
 });
 
+export const reports = defineConfig({
+  worker: {
+    ...worker,
+    exports: { Report: exports.workflow({ name: "reports", schedules: ["0 6 * * *"] }) },
+  },
+});
+
 export const starters = defineConfig({
   worker: {
     ...worker,

@@ -39,9 +39,19 @@ pub shareable service Workflows {
 ///
 /// A failure of `handler` ends the instance, and so does a trap. When someone pauses, restarts or terminates the
 /// instance, `handler` ends where it waits, without a failure that it could catch.
+///
+/// With `schedules: ["0 6 * * *"]` next to the name in the configuration, Cloudflare creates an instance every day at
+/// six, in UTC. `run.schedule` tells such an instance from the others.
 pub fn define_workflow<O: Outcome>(name: str, handler: Workflow.Run -> O) needs { Js } {
     if !is_class("workflow", name) { return }
-    on_event("run", name) { r => handler(Workflow.Run { id: r.text(), timestamp: r.timestamp(), payload: r.text() }) }
+    on_event("run", name) { r =>
+        handler(Workflow.Run {
+            id: r.text()
+            timestamp: r.timestamp()
+            payload: r.text()
+            schedule: r.option_text().map { move cron => Scheduled { cron, scheduled_time: r.timestamp() } }
+        })
+    }
 }
 
 /// An instance of a workflow while it runs.
@@ -53,6 +63,9 @@ pub struct Workflow.Run {
     pub timestamp: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     /// What the instance was created with, as JSON. See `params`.
     pub payload: str
+    /// The schedule that the instance was created for, or nothing when `Workflow.create` made it. It stays the same
+    /// whenever the workflow runs again.
+    pub schedule: Option<Scheduled> = .None
 }
 
 /// What the instance was created with, decoded from JSON.

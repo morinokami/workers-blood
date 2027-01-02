@@ -22,6 +22,8 @@ The hours of a schedule are in UTC. With several schedules, `event.cron` says wh
 curl 'http://localhost:8787/cdn-cgi/local/scheduled?cron=0+*+*+*+*'
 ```
 
+For work in several steps, a schedule can [create an instance of a workflow](workflows.md#starting-on-a-schedule) instead, on Cloudflare's paid plan.
+
 ## Tail Workers
 
 A [tail Worker](https://developers.cloudflare.com/workers/observability/logs/tail-workers/) hears of the requests, logs and exceptions of others, after they are over.

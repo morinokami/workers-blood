@@ -125,6 +125,32 @@ SIGNUPS.get(req.query("id") ?? "").send_event("confirmed", true)?
 To wait without an event, there is `run.sleep(name, duration)`, as in the example above, and `run.sleep_until(name, at)`, which takes a date and time. That has to be in the
 future when the workflow first gets there.
 
+## Starting on a schedule
+
+With `schedules`, Cloudflare creates an instance at each of these times, which are in UTC:
+
+```ts
+exports: { Report: exports.workflow({ name: "reports", schedules: ["0 6 * * *"] }) },
+```
+
+`run.schedule` has the schedule that the instance was created for, and is `.None` when `create` made it:
+
+```blood
+/// Mails what was sold in the 24 hours before the schedule, or before somebody asked for it.
+priv fn report(run: workers.Workflow.Run) needs { workers.Live } fails { workers.Error } {
+    let until = if run.schedule is .Some(schedule) { schedule.scheduled_time } else { run.timestamp }
+    let sales: str = run.do("add up") { try sales_until(until) }?
+    run.command("mail") { try mail("ada@example.com", sales) }?
+}
+```
+
+- `schedule.cron` says which one it was, when there are several.
+- `schedule.scheduled_time` and `run.timestamp` stay the same when Cloudflare runs the function again, so you can use them outside of a step. The clock belongs in one.
+- Nobody gives such an instance parameters. Only read `run.params` when `run.schedule` is `.None`.
+- `schedules` need Cloudflare's paid plan, and without it the deployment fails. On the free one, `create` the instance in
+  [`workers.on_scheduled`](classes.md#cron-triggers), with `event.scheduled_time.ns` as its parameter if it has to know the time.
+- `cf dev` creates no instances on a schedule. To try the workflow there, `create` one.
+
 ## Looking after instances
 
 | Function                                     | What it does                                                                                                                                                    |
@@ -160,6 +186,8 @@ test "charges and welcomes whoever confirms the address" {
 
 A step that fails is tried again at once there, a sleep takes no time, and an event has to be sent before the function waits for it. The function doesn't start
 again in between, so such a test doesn't notice what should be in a step and isn't.
+
+To test what an instance does on a schedule, give its run one: `workers.Workflow.Run { schedule: .Some(schedule), ..run.clone() }`.
 
 ## Good to know
 

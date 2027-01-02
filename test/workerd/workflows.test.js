@@ -278,6 +278,18 @@ test("knows its ID, its parameters and the time", async (t) => {
   assert.match(await run.status(), /^State.Errored BloodError: .*in the past/);
 });
 
+test("tells an instance which schedule it was created for", async () => {
+  // The engine here creates no instances on a schedule. This calls the workflow the way it does.
+  const { CASE } = /** @type {any} */ (await server.getWorker().getEnv());
+  const scheduledTime = Date.UTC(2027, 0, 2, 6);
+  const schedule = { cron: "0 6 * * *", scheduledTime };
+  // Cloudflare doesn't say what it gives an instance that has no parameters.
+  for (const payload of [undefined, null, {}]) {
+    const event = { instanceId: "on-a-schedule", timestamp: new Date(), payload, schedule };
+    assert.equal(await CASE.run(event, {}), `0 6 * * * ${scheduledTime}`);
+  }
+});
+
 test("says what isn't of the type that it should have", async (t) => {
   const run = await start(t, "shop", {
     id: "changed",

@@ -7,6 +7,7 @@
   "kv_namespaces": [{ "binding": "NOTES" }],
   "services": [
     { "binding": "SELF", "service": "workflows" },
+    { "binding": "CASE", "service": "workflows", "entrypoint": "Case" },
     { "binding": "STATES", "service": "engine" },
   ],
 }

@@ -210,19 +210,20 @@ pub fn main() {
 
 ## Workflows
 
-| In JavaScript                                                                | In Blood                                                                                 |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `env.SIGNUPS.create({ id, params })`                                         | `SIGNUPS.create(order, id: .Some(id))?`                                                  |
-| `event.payload`, `event.instanceId`                                          | `run.params<Order>()?`, `run.id`                                                         |
-| `await step.do("charge", { timeout: "1 minute" }, …)`                        | `run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?`                 |
-| `await step.do("charge", { retries: { limit: 3, delay: "10 seconds" } }, …)` | `run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?` |
-| `await step.do("thank", …)`, which returns nothing                           | `run.command("thank") { try thank(receipt) }?`                                           |
-| `await step.sleep("a minute", "1 minute")`                                   | `run.sleep("a minute", std.time.seconds(60))?`                                           |
-| `(await step.waitForEvent("the money", { type: "paid" })).payload`           | `run.wait_for_event<bool>("the money", type: "paid")?`                                   |
-| `throw new NonRetryableError(…)`                                             | `fail workers.Error.non_retryable("there is no receipt")`                                |
-| `return receipt`                                                             | `run.set_output(receipt)?`                                                               |
-| `sendEvent({ type: "paid", payload: true })`                                 | `instance.send_event("paid", true)?`                                                     |
-| `(await instance.status()).output`                                           | `instance.status()?.output_json<str>()?`                                                 |
+| In JavaScript                                                                | In Blood                                                                                       |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `env.SIGNUPS.create({ id, params })`                                         | `SIGNUPS.create(order, id: .Some(id))?`                                                        |
+| `event.payload`, `event.instanceId`                                          | `run.params<Order>()?`, `run.id`                                                               |
+| `event.schedule?.cron`, `event.schedule?.scheduledTime`                      | `if run.schedule is .Some(schedule) { … }`, with `schedule.cron` and `schedule.scheduled_time` |
+| `await step.do("charge", { timeout: "1 minute" }, …)`                        | `run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?`                       |
+| `await step.do("charge", { retries: { limit: 3, delay: "10 seconds" } }, …)` | `run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?`       |
+| `await step.do("thank", …)`, which returns nothing                           | `run.command("thank") { try thank(receipt) }?`                                                 |
+| `await step.sleep("a minute", "1 minute")`                                   | `run.sleep("a minute", std.time.seconds(60))?`                                                 |
+| `(await step.waitForEvent("the money", { type: "paid" })).payload`           | `run.wait_for_event<bool>("the money", type: "paid")?`                                         |
+| `throw new NonRetryableError(…)`                                             | `fail workers.Error.non_retryable("there is no receipt")`                                      |
+| `return receipt`                                                             | `run.set_output(receipt)?`                                                                     |
+| `sendEvent({ type: "paid", payload: true })`                                 | `instance.send_event("paid", true)?`                                                           |
+| `(await instance.status()).output`                                           | `instance.status()?.output_json<str>()?`                                                       |
 
 ## Mail and connections
 
