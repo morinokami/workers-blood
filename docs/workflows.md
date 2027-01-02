@@ -139,7 +139,7 @@ While `cf dev` runs, `http://localhost:8787/cdn-cgi/local/explorer/workflows/sig
 of this [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/) has no workflow without a binding, but the address works. For the instances on
 Cloudflare, there are `npx cf workflows instances list --workflow-name signups` and `npx cf workflows instances get <ID> --workflow-name signups`.
 
-## In a test
+## Testing
 
 In `workers.Memory`, an instance does nothing until the test hands it to your function. `Payments` is a layer that answers in place of the payment server, as on
 the page about [testing](testing.md):
@@ -161,7 +161,7 @@ test "charges and welcomes whoever confirms the address" {
 A step that fails is tried again at once there, a sleep takes no time, and an event has to be sent before the function waits for it. The function doesn't start
 again in between, so such a test doesn't notice what should be in a step and isn't.
 
-## Good to know about workflows
+## Good to know
 
 - Parameters, the results of steps and the payloads of events can have 1 MiB each, as JSON. Put something larger into KV or R2, and hand on its key.
 - Steps come one after the other. Don't do one inside another.

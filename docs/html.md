@@ -1,4 +1,4 @@
-# Rewriting pages
+# Rewriting pages with `HTMLRewriter`
 
 `workers.rewrite_html` answers with a page, and changes some of its elements on the way to the client. This is Cloudflare's
 [`HTMLRewriter`](https://developers.cloudflare.com/workers/runtime-apis/html-rewriter/), and it finds the elements by
@@ -38,6 +38,8 @@ The function gets one element after another while the page arrives. The page wai
 `.Text(…)` shows up in the page as it is, whatever is in it. Only a `<script>` and a `<style>` are no place for it, because browsers read code there. `.Html(…)` becomes a
 part of the page, with all elements and scripts in it. Don't use that for text that somebody else wrote.
 
+## Testing
+
 There is no `HTMLRewriter` in `blood test`, and `rewrite_html` fails there. Test what your function does to an element instead:
 
 ```blood
@@ -47,6 +49,8 @@ test "marks links to other sites" {
     assert link.attribute("rel") == .Some("nofollow")
 }
 ```
+
+## Good to know
 
 - The page always goes to the client. So `rewrite_html` only works in `on_fetch`, and fails in a handler for a queue, an alarm or a workflow. To look for something in a page
   without sending it, search the text that `response.body.text()?` returns.

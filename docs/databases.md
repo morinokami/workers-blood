@@ -113,7 +113,7 @@ priv fn whois(server: str, domain: str) -> str needs { workers.Sockets, std.sys.
 }
 ```
 
-## What to expect
+## Good to know
 
 - Names of hosts are looked up by Cloudflare. `std.sys.Dns.resolve` returns an address that stands for the name, and is good for connecting
   within the same event only.

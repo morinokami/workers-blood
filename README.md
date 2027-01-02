@@ -98,7 +98,7 @@ The names are those of Cloudflare's JavaScript API in Blood's spelling. If you k
 
 |                                                               | In Blood                                                                     |                                                                               |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| HTTP requests, streaming, work after the answer               | `workers.on_fetch`, `workers.stream`, `workers.send`                         | [Requests and responses](docs/requests.md)                                    |
+| HTTP requests, streaming, work after the response             | `workers.on_fetch`, `workers.stream`, `workers.send`                         | [Requests and responses](docs/requests.md)                                    |
 | Routes, cookies                                               | `workers.router`, `with_cookie`                                              | [Routing and cookies](docs/routing.md)                                        |
 | APIs with Blood's package `http`                              | `workers.http.on_fetch`                                                      | [APIs](docs/apis.md)                                                          |
 | Changing HTML on its way                                      | `workers.rewrite_html`                                                       | [Rewriting pages](docs/html.md)                                               |

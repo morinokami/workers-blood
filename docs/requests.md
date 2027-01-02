@@ -130,7 +130,7 @@ priv fn from_server(req: workers.Request, secret: str) -> workers.Response needs
 ```
 
 `tee` makes two of a body that has to go to two places. What only one of them has read so far waits in memory, and that is all of it when the other one comes afterwards.
-[`workers.send`](#going-on-after-the-answer) doesn't wait for the client, so here both read at the same time:
+[`workers.send`](#work-after-the-response-waituntil) doesn't wait for the client, so here both read at the same time:
 
 ```blood
 /// Answers with a file of another server, and keeps a copy of it.
@@ -180,7 +180,7 @@ goes to the client without passing through your program: `workers.Response { bod
 When a response has the header `content-encoding: gzip`, the runtime compresses the body on its way out, so give it the plain text or bytes. A body that is compressed already
 would be compressed twice. Keep such a file in [R2](r2.md#good-to-know), with its `content_encoding`, and `respond` sends it as it is.
 
-## Going on after the answer
+## Work after the response (`waitUntil`)
 
 `workers.send` answers the client right away, and the handler goes on. Cloudflare gives it up to 30 more seconds:
 
@@ -212,7 +212,7 @@ priv fn rates() -> Rates needs { workers.Fetch, workers.Streams } fails { worker
 What a response contains is in its `body`, which has `json<T>()`, `text()` and `bytes()` like the one of a request. `Response.json(value)` makes a response instead.
 
 `workers.Request.post(url).with_json(value)` sends JSON, `.with_form(form)` a form, and `workers.Request.put(url, body)` anything else. For a request to another Worker of yours, a
-[service binding](classes.md#methods-that-other-workers-call) has a `fetch` of its own.
+[service binding](classes.md#service-bindings-and-rpc) has a `fetch` of its own.
 
 The option `cf` is for [settings of Cloudflare's network](https://developers.cloudflare.com/workers/runtime-apis/request/#the-cf-property-requestinitcfproperties), such as how long
 it keeps the response: `workers.fetch(.get(url), cf: .Object([("cacheTtl", .int(300))]))`.

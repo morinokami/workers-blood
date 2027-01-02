@@ -102,7 +102,7 @@ curl 'http://localhost:8787/cdn-cgi/local/email?from=ada@example.com&to=help@exa
     -d $'From: ada@example.com\nTo: help@example.com\nSubject: Hi\nMessage-ID: <1@example.com>\n\nHello'
 ```
 
-## Mail in a test
+## Testing
 
 A test makes up a mail, and looks at what became of it. `Tickets` is a layer that answers in place of the ticket server:
 
@@ -121,7 +121,7 @@ test "opens a ticket for the help desk" {
 
 `workers.Email.Memory.sent(MAIL)` has the mails that went out through a binding, and `forwarded()` those that were sent on.
 
-## Good to know about mail
+## Good to know
 
 - A mail can go to 50 addresses, counting `to`, `cc` and `bcc`, and can have 32 attachments and 25 MiB. Don't put people who don't know each other into the same
   `to`.

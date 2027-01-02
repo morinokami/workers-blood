@@ -173,7 +173,7 @@ This is how the two work together:
   When you build it again while `cf dev` runs, save a file of the Worker afterwards, or start `cf dev` again: it finds new files only when it builds the Worker. While you work on
   the front end with a server of its own, such as Vite's, that one has to pass on what is for the Worker: `server: { proxy: { "/api": "http://localhost:8787" } }` in Vite's
   configuration.
-- A Worker in JavaScript can [call the methods](classes.md#methods-that-other-workers-call) of one in Blood, and the other way round. On your computer, a `wrangler dev` and a
+- A Worker in JavaScript can [call the methods](classes.md#service-bindings-and-rpc) of one in Blood, and the other way round. On your computer, a `wrangler dev` and a
   `cf dev` find each other too.
 
 ## A project with `wrangler.jsonc`

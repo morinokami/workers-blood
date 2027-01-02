@@ -42,7 +42,7 @@ JavaScript, with these functions:
 | `get`, `get_json`, `get_ref`, `set` | The same for a property                                                  |
 | `start(name, args)`                 | A promise, for several calls at once                                     |
 
-`call` returns the value as it is. The `call<T>` of [another Worker](classes.md#methods-that-other-workers-call) decodes it, like `call_json<T>` here.
+`call` returns the value as it is. The `call<T>` of [another Worker](classes.md#service-bindings-and-rpc) decodes it, like `call_json<T>` here.
 
 A name can be a path, such as `crypto.subtle.digest`. Arguments are values: `.text(…)`, `.int(…)`, `.number(…)`, `.bool(…)`, `.timestamp(…)`, and `.json(…)` for anything with
 `@derive(std.Json)`. `.Bytes(…)`, `.List(…)`, `.Object(…)` and `.Ref(…)` take a value that is there already.
@@ -63,7 +63,7 @@ priv fn ask_all(questions: [str]) -> Vec<str> needs { workers.Js } fails { worke
 }
 ```
 
-In a [transaction](storage.md#all-or-nothing) of a Durable Object, only wait for what you started inside. Anything else can't arrive until the transaction is over, and after
+In a [transaction](storage.md#transactions) of a Durable Object, only wait for what you started inside. Anything else can't arrive until the transaction is over, and after
 30 seconds the handler fails.
 
 For KV, Durable Objects and other Workers, there are [functions that know the type of the result](concurrency.md).
@@ -147,7 +147,7 @@ a Worker that is running keeps the old settings until Cloudflare stops it. If th
 - When JavaScript throws, the call fails with a `workers.Error` that has the error's name and message.
 - Where JavaScript has `null` or `undefined`, `call_ref`, `call_bytes` and `get_ref` fail. `call_json` and `get_json` give you a `.None` when you ask for an `Option`.
 - JavaScript can't call back into Blood, so there is no way to pass a callback. Put what needs one into a
-  [Worker in JavaScript](existing-projects.md#a-front-end-or-a-worker-in-javascript), and [call its methods](classes.md#methods-that-other-workers-call). In this library, such
+  [Worker in JavaScript](existing-projects.md#a-front-end-or-a-worker-in-javascript), and [call its methods](classes.md#service-bindings-and-rpc). In this library, such
   functions have [code of their own](how-it-works.md#callbacks).
 - Whole numbers past 2^53 lose digits in a `.Number(…)`, as they do in JavaScript. In JSON they stay exact, and a `BigInt` of JavaScript is one there.
 - In a test there is no JavaScript, and every call fails. Put these calls behind a service of your own to replace them there. See

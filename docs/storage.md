@@ -71,7 +71,7 @@ priv fn messages_after(key: Option<str>) -> Vec<(str, Message)> needs { workers.
 A list has to fit in memory. Give it a `limit` where it can get long, and use its last key as the `start_after` of the next one. `start`, `end` and `reverse` pick
 other parts.
 
-## All or nothing
+## Transactions
 
 A handler that fails keeps what it has written until then. A transaction keeps everything or nothing:
 
@@ -103,7 +103,7 @@ priv fn carry(n: i64, from: str, to: str) needs { workers.Storage } fails { work
 An object has one alarm, and setting it again moves it. When the time comes, `on_alarm` runs, even if the object has to be started for that. It can be up to a minute
 late. When it fails, Cloudflare runs it again, up to six more times: first after two seconds, and then each time after a longer pause.
 
-## In a test
+## Testing
 
 `workers.Memory` has the storage of one object, which starts empty. It answers like the real one, transactions and the limit of 8 MB included. But the alarm doesn't go off, so
 call what handles it.

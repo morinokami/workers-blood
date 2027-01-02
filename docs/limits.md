@@ -70,7 +70,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 - Before 2026-11-17, a Worker doesn't learn that a client has left, unless it has the flag `enable_request_signal`. Its program goes on, and when it waits for more than
   30 seconds longer, it can stay in memory. The log has a warning about this.
 - Before 2026-12-01, the log of a trap names only the function that it happened in, and not the ones that called it.
-- Before 2026-04-21, a failure that goes [from one Worker to another](classes.md#methods-that-other-workers-call) loses its status.
+- Before 2026-04-21, a failure that goes [from one Worker to another](classes.md#service-bindings-and-rpc) loses its status.
 - Before 2025-11-17, a Worker needs a binding for its own Durable Objects, workflows and entrypoints too, unless it has the flag `enable_ctx_exports`.
 
 ## Tools
@@ -93,7 +93,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   the Workers there: those of the tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers,
   and from the internet to the `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
 - On 2026-12-31, R2 worked there too, with an earlier version of Blood and in an ordinary account. The tests found a few differences from workerd: in
-  [uploads in parts](r2.md#large-files-in-parts), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
+  [uploads in parts](r2.md#multipart-uploads), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
 - On 2027-01-01, the release of that day ran there too, in temporary accounts again. This time it was requests, rewritten pages, caches, SQL in D1 and in Durable Objects,
   WebSockets, TCP, the package `http`, queues, a workflow, a project from `init`, and six of the examples. No defect came up, but not every test can tell there: some look into
   the log, for example.

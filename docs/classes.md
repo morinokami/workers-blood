@@ -2,7 +2,7 @@
 
 A Worker can do more than answer HTTP requests. Everything it handles is listed in `main`, next to `workers.on_fetch`.
 
-## Schedules
+## Cron triggers
 
 `workers.on_scheduled` runs at the times that `cloudflare.config.ts` sets, such as `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` for every hour:
 
@@ -22,7 +22,7 @@ The hours of a schedule are in UTC. With several schedules, `event.cron` says wh
 curl 'http://localhost:8787/cdn-cgi/local/scheduled?cron=0+*+*+*+*'
 ```
 
-## What other Workers did
+## Tail Workers
 
 A [tail Worker](https://developers.cloudflare.com/workers/observability/logs/tail-workers/) hears of the requests, logs and exceptions of others, after they are over.
 Those name it in their configuration, as in `tailConsumers: [{ worker: "alerts" }]`. `workers.on_tail` gets a list of what happened:
@@ -38,10 +38,10 @@ priv fn alert(traces: [workers.Trace]) needs { workers.Fetch } fails { workers.E
 }
 ```
 
-The exceptions include what a handler failed with after it had [answered](requests.md#going-on-after-the-answer). `cf dev` leaves out what a request failed with before its answer.
+The exceptions include what a handler failed with after it had [answered](requests.md#work-after-the-response-waituntil). `cf dev` leaves out what a request failed with before its answer.
 To try a tail Worker there, let a schedule fail.
 
-## Methods that other Workers call
+## Service bindings and RPC
 
 A Worker can offer methods to other Workers, over [Workers RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). `on_call` adds one that returns
 something, and `on_command` one that doesn't:

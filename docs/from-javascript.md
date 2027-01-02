@@ -67,7 +67,7 @@ pub fn main() {
 | `env.API_KEY`, `await env.API_KEY.get()`                                    | `workers.secret("API_KEY")?`                                                                                                |
 | `env.NOTES` and other bindings                                              | `workers.kv("NOTES")`, `workers.r2("FILES")`, `workers.queue("ORDERS")` and so on, as a constant                            |
 | `env.AI` and others that [this library has no functions for](javascript.md) | `workers.Js.env("AI")?.call_json("run", [.text(model), .json(input)])?`                                                     |
-| `ctx.waitUntil(work())`                                                     | `workers.send(.json(note))?`, and [then the work](requests.md#going-on-after-the-answer)                                    |
+| `ctx.waitUntil(work())`                                                     | `workers.send(.json(note))?`, and [then the work](requests.md#work-after-the-response-waituntil)                            |
 | `ctx.props` and the rest of `ctx`                                           | `workers.Js.context().get("props")?`                                                                                        |
 
 ## Requests

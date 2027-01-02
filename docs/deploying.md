@@ -89,7 +89,7 @@ The `package.json` of each Worker stays where it is, and lists `cf` and `wrangle
 `"."` is among the `workspaces` in `package.json`, or among the `packages` in `pnpm-workspace.yaml`.
 
 `blood test` runs the tests of all of them. `npm run dev` runs in the folder of a Worker, as always. For Workers that
-[call each other](classes.md#methods-that-other-workers-call), run it in the folder of each, in a terminal of its own. They find each other by the `name` in their
+[call each other](classes.md#service-bindings-and-rpc), run it in the folder of each, in a terminal of its own. They find each other by the `name` in their
 configurations. The first one is at `http://localhost:8787`, and the next one at port 8788. Two things are different from Cloudflare then:
 
 - When a method fails, its status gets lost on the way to the other Worker.

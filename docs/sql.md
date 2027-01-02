@@ -160,7 +160,7 @@ priv struct Reading { day: str, celsius: workers.sql.Real }
 It also rounds integers from 2^53 on. They fail with `Decode` rather than arrive as another number. `CAST(id AS TEXT)` in the query gives you such an integer as text. Integers
 in parameters arrive as they are, however large.
 
-## In a test
+## Testing
 
 `sql.sqlite` is SQLite written in Blood, and `sql.sqlite.Memory` is a database that starts empty. Tests that use it go into a file such as `src/main_tests.blood`, with the same
 `namespace` as `main.blood`. Blood builds the Worker without such files, and without this package:
