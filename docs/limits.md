@@ -92,7 +92,6 @@ These were not, so try them there before you rely on them:
 - Cron triggers, tail Workers, and a Worker at a domain of your own
 - Postgres, Redis and Hyperdrive
 - The Secrets Store, and Durable Objects with `legacy-kv`
-- Reading [many keys of KV at once](kv.md#many-keys-at-once), and [`start_fetch`, `start_get` and `start_call`](concurrency.md)
 - [Spans](platform.md#traces) in Cloudflare's dashboard
 
 The library depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.
