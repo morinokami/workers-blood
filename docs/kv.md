@@ -114,8 +114,8 @@ priv fn move_to(id: str, new_id: str) needs { workers.Kv } fails { workers.Error
 }
 ```
 
-On Cloudflare, `list` can be up to a minute behind. When this was measured, a new key was missing for 20 to 40 seconds, while `get` in the same place found it
-at once. `cf dev` and `blood test` list it right away. A list that always has to be right belongs in [D1](sql.md) or a [Durable Object](storage.md).
+On Cloudflare, `list` can be up to a minute behind, even where `get` finds a new key at once. `cf dev` and `blood test` list it right away. A list that always has
+to be right belongs in [D1](sql.md) or a [Durable Object](storage.md).
 
 ## Good to know
 

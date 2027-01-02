@@ -17,9 +17,8 @@ two versions have to get along.
 [`cf`](https://developers.cloudflare.com/cf/) is Cloudflare's command line tool. It leaves the building to Wrangler, Cloudflare's older tool, so a project needs both packages.
 `cloudflare.config.ts` describes the Worker, and `wrangler.config.ts` says how to build it.
 
-`minify: true` in `wrangler.config.ts` takes about 15 KiB off the compressed Worker, all of it from the JavaScript of this library. `init` didn't write this line at first, so add
-it when your project doesn't have it. The names of Blood's functions in the log stay the same. Only what V8 says about the library's own JavaScript gets shorter, such as
-`r.prepare is not a function` for a binding that is no D1 database.
+`minify: true` in `wrangler.config.ts` takes about 15 KiB off the compressed Worker, all of it from the JavaScript of this library. The names of Blood's functions in the log stay
+the same. Only what V8 says about the library's own JavaScript gets shorter, such as `r.prepare is not a function` for a binding that is no D1 database.
 
 The pages about KV, queues and so on show lines for `cloudflare.config.ts`. They go inside `worker: { … }`. A Worker that uses several things has them all in one `env`, one
 `exports` and one `triggers`, because a second `env` would replace the first.
@@ -60,8 +59,7 @@ which you can keep the account. `--help` doesn't show this option.
 - The account has no access to its [logs](platform.md#logs) and [traces](platform.md#traces). `npx cf observability tail` ends at once, and doesn't say why.
 - One event can send ten requests, to other servers, to other Workers and to the [cache](cache.md) together. The eleventh fails with
   `Too many subrequests by single Worker invocation`. KV, D1 and Durable Objects don't count.
-- The free plan allows 100,000 requests a day, and a temporary account far fewer: in one, the Worker only answered `error code: 1027` after 1,400 of them, and in another
-  after 3,700.
+- The free plan allows 100,000 requests a day, and a temporary account only one to four thousand. After that, the Worker only answers `error code: 1027`.
 
 ## Several Workers in one repository
 

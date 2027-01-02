@@ -75,32 +75,26 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
 
 ## Tools
 
-- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.30. That is why `workspace.blood` names this
-  version in a new project. When you have another one, the command in [Get started](../README.md#get-started) installs this one next to it. It also
-  becomes the default for projects that ask for no version, such as those from `blood new`. Projects that ask for a newer one still get that. In those that ask for an
-  older one, Blood says what to do.
-- Cloudflare's own build service, Workers Builds, has neither Blood nor `wasm-ld`. Deploy from your computer, or [from GitHub](deploying.md#from-github).
+- Blood is young, and every version may change the language. This library was written for and tested with Blood 0.0.30, which `workspace.blood` names in a new project.
+  [Get started](../README.md#get-started) says how to install it, and which systems it runs on. Next to another version, it becomes the default, but projects that ask for a newer one
+  still get that. In those that ask for an older one, Blood says what to do.
+- Cloudflare's own build service, Workers Builds, can't build a Worker in Blood. Deploy from your computer, or [from GitHub](deploying.md#from-github).
 - Blood reads no packages through symbolic links. With pnpm, set `nodeLinker: hoisted` in `pnpm-workspace.yaml`.
-- With the workspaces of npm or pnpm, all Workers of a repository [share one `workspace.blood`](deploying.md#several-workers-in-one-repository).
 - When the `package.json` of a Worker lists Vite, Astro or another framework that `cf` knows, `cf` runs that and doesn't build the Worker. Keep such a front end in a folder with a
   `package.json` of its own, and name what it builds in `wrangler.config.ts`, as in `assetsDirectory: "web/dist"`.
-- The tools were only tested on Linux with an x64 processor, and on macOS with Apple silicon. Nobody has tried them on Linux with an ARM processor yet. Windows isn't supported.
 
 ## What was tested
 
-- The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on computers with Linux and macOS. The one with Postgres only runs on Linux.
-- On 2026-12-29, with an earlier version of Blood, most of them also passed on Cloudflare's network, in a [temporary account](deploying.md#without-an-account). `cf deploy` put
-  the Workers there: those of the tests, a project from `init`, and all [examples](../README.md#examples) except those for R2 and Postgres. The requests came from other Workers,
-  and from the internet to the `workers.dev` addresses, with curl, Node.js and Chrome. Nobody has tried a Worker at a domain of its own.
-- On 2026-12-31, R2 worked there too, with an earlier version of Blood and in an ordinary account. The tests found a few differences from workerd: in
-  [uploads in parts](r2.md#multipart-uploads), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
-- On 2027-01-01, the release of that day ran there too, in temporary accounts again. This time it was requests, rewritten pages, caches, SQL in D1 and in Durable Objects,
-  WebSockets, TCP, the package `http`, queues, a workflow, a project from `init`, and six of the examples. No defect came up, but not every test can tell there: some look into
-  the log, for example.
-- On the same day, [spans](platform.md#traces) did there what they do in workerd, also in a Durable Object, and when the program fails or traps. Nobody has seen them in
-  Cloudflare's dashboard, because a temporary account has no access to its traces.
-- Not tried there: receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store, Durable Objects with `legacy-kv`, reading
-  [many keys of KV at once](kv.md#many-keys-at-once), and [`start_fetch`, `start_get` and `start_call`](concurrency.md). Sending mail got as far as Cloudflare's refusal, because
-  the account had no domain.
-- TCP with and without TLS, StartTLS and WebSockets also worked there with a few servers on the internet. The tests have servers of their own.
+The tests of this library run in workerd, the open source runtime that Cloudflare runs Workers in, on Linux with an x64 processor and on macOS with Apple silicon.
+The one with Postgres only runs on Linux. Most of the library was tried on Cloudflare's network too, but not everything:
+
+|                                         | On Cloudflare's network                                                                                                                                                                                                                                                                   |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worked with the release of 2027-01-01   | Requests, rewritten pages, caches, SQL in D1 and in Durable Objects, WebSockets, TCP, the package `http`, queues, a workflow, [spans](platform.md#traces), and a project from `init`                                                                                                      |
+| Worked with an earlier version of Blood | Most other things, such as KV, R2, Durable Objects, static files, StartTLS, rate limits and Workers AI                                                                                                                                                                                    |
+| Not tried                               | Receiving mail, schedules, tail Workers, Postgres, Redis, Hyperdrive, the Secrets Store, Durable Objects with `legacy-kv`, reading [many keys of KV at once](kv.md#many-keys-at-once), [`start_fetch`, `start_get` and `start_call`](concurrency.md), and a Worker at a domain of its own |
+
+- No defect came up with the release of 2027-01-01, but not every test can tell there: some look into the log, for example.
+- R2 differs from workerd in [multipart uploads](r2.md#multipart-uploads), for [bodies without a length](r2.md#good-to-know), and in details such as the words of errors.
+- Sending mail got as far as Cloudflare's refusal, because the account had no domain. Nobody has seen the spans in Cloudflare's dashboard yet.
 - All of it depends on [JSPI](how-it-works.md#waiting-without-await), which Cloudflare's documentation doesn't mention yet.
