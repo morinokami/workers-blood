@@ -4,6 +4,10 @@ import { json } from "../json.js";
 
 /** How many keys KV takes at a time. */
 const MOST_KEYS = 100;
+/** How much their values can have together. */
+const MOST_BYTES = 25 * 1024 * 1024;
+/** How Cloudflare refuses to hand out several values when one of them isn't UTF-8. */
+const NOT_TEXT = /corresponds to a non-text value/;
 
 /** `Kv.Live` in `pkg/workers/kv.blood` calls these. */
 export const kv = {
@@ -123,7 +127,7 @@ async function readMany(keys, read) {
   const names = distinct.filter((key) => !isIndex(key));
   const parts = [];
   for (let at = 0; at < names.length; at += MOST_KEYS) {
-    parts.push(read(names.slice(at, at + MOST_KEYS)));
+    parts.push(readTogether(names.slice(at, at + MOST_KEYS), read));
   }
   const answer = Promise.all(parts).then((maps) => new Map(maps.flatMap((map) => [...map])));
   const values = new Map();
@@ -134,6 +138,33 @@ async function readMany(keys, read) {
     }),
   );
   return keys.map((key) => values.get(key));
+}
+
+/**
+ * What KV has for these keys. When one of the values isn't UTF-8, `cf dev` hands it out with U+FFFD. Cloudflare only does
+ * that for a key alone, and refuses several. So each of them is read alone then, with the limit that KV has for their
+ * size: without it, they could fill the memory.
+ * @param {string[]} keys
+ * @param {(asked: any) => Promise<any>} read
+ * @returns {Promise<Map<string, any>>}
+ */
+async function readTogether(keys, read) {
+  try {
+    return await read(keys);
+  } catch (error) {
+    if (!NOT_TEXT.test(String(error))) throw error;
+  }
+  let size = 0;
+  const entries = keys.map(async (key) => {
+    const entry = await read(key);
+    // These are characters. KV counts bytes, which are as many or more.
+    size += (entry?.value ?? entry)?.length ?? 0;
+    if (size > MOST_BYTES) {
+      throw new Error("KV GET_BULK failed: 413 Total size of request exceeds the limit of 25MB");
+    }
+    return /** @type {const} */ ([key, entry]);
+  });
+  return new Map(await Promise.all(entries));
 }
 
 /** Whether JavaScript takes `key` for a place in a list. The largest is 2^32 - 2. @param {string} key */

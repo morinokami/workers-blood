@@ -52,3 +52,56 @@ test("asks KV for many keys in few calls, which are all on their way at once", a
   assert.deepEqual(await values, keys.map(valueOf));
   assert.deepEqual(asked, [["gone", options]]);
 });
+
+test("reads keys alone when Cloudflare refuses them together, because a value isn't text", async () => {
+  const notText =
+    "KV GET_BULK failed: 400 At least one of the requested keys corresponds to a non-text value";
+  const tooLarge = "KV GET_BULK failed: 413 Total size of request exceeds the limit of 25MB";
+  /** @type {unknown[]} */
+  const asked = [];
+  /**
+   * A namespace that refuses several keys when "raw" is one of them.
+   * @param {(key: string) => string} valueOf
+   * @returns {any}
+   */
+  const namespaceWith = (valueOf, refusal = notText) => {
+    /** @param {string | string[]} key @param {(key: string) => unknown} found */
+    const read = async (key, found) => {
+      asked.push(typeof key === "string" ? key : key.length);
+      if (typeof key === "string") return found(key);
+      if (key.includes("raw")) throw new Error(refusal);
+      return new Map(key.map((name) => [name, found(name)]));
+    };
+    return {
+      get: (/** @type {string | string[]} */ key) => read(key, valueOf),
+      getWithMetadata: (/** @type {string | string[]} */ key) =>
+        read(key, (name) => ({ value: valueOf(name), metadata: name })),
+    };
+  };
+
+  // Only those that were asked for together with it.
+  const valueOf = (/** @type {string} */ key) => (key === "raw" ? "\u{FFFD}" : `value of ${key}`);
+  const namespace = namespaceWith(valueOf);
+  const keys = [...Array.from({ length: 100 }, (_, i) => `note:${i}`), "a", "raw", "b"];
+  assert.deepEqual(await kv.getMany(namespace, keys), keys.map(valueOf));
+  assert.deepEqual(asked.splice(0), [100, 3, "a", "raw", "b"]);
+  assert.deepEqual(
+    await kv.getManyWithMetadata(namespace, ["a", "raw"]),
+    ["a", "raw"].flatMap((key) => [valueOf(key), JSON.stringify(key)]),
+  );
+  assert.deepEqual(asked.splice(0), [2, "a", "raw"]);
+
+  // KV has a limit for what they have together, but refuses them before it looks at that.
+  const half = "x".repeat(13 * 1024 * 1024);
+  const large = namespaceWith(() => half);
+  for (const many of /** @type {const} */ (["getMany", "getManyWithMetadata"])) {
+    assert.equal((await kv[many](large, ["raw"]))[0], half);
+    await assert.rejects(kv[many](large, ["a", "raw"]), new Error(tooLarge));
+  }
+  asked.splice(0);
+
+  // Any other refusal is one for whoever asked.
+  const refusing = namespaceWith(valueOf, tooLarge);
+  await assert.rejects(kv.getMany(refusing, ["a", "raw"]), new Error(tooLarge));
+  assert.deepEqual(asked, [2]);
+});

@@ -14,8 +14,7 @@ pub shareable service Kv {
     /// Starts to read a value, and returns JavaScript's promise for it. With `.None`, `get` has to read it.
     priv fn start_get(_binding: str, _key: str, _options: Kv.GetOptions) -> Option<Js.Promise> fails { Error } { .None }
 
-    /// The values of many keys, in the order of the keys. KV hands them out as text, in which U+FFFD stands for what isn't
-    /// UTF-8.
+    /// The values of many keys as text, in the order of the keys, with U+FFFD for what isn't UTF-8.
     fn get_many(binding: str, keys: [str], options: Kv.GetOptions) -> Vec<Option<str>> fails { Error } {
         [Kv.get(binding, key, options)?.map { move value => value.into_str_lossy() } for key in keys]
     }
@@ -168,8 +167,8 @@ pub fn Kv.Namespace.get_many_json<T: std.Json>(ns: Kv.Namespace, keys: [str], op
     ]
 }
 
-/// The values of many keys with their metadata. KV only hands out text here, in which U+FFFD stands for bytes that aren't
-/// UTF-8. To get such bytes as they are, use `Kv.Namespace.get_with_metadata`. See `Kv.Namespace.get_many`.
+/// The values of many keys with their metadata. They are text here too, with U+FFFD for bytes that aren't UTF-8. To get
+/// such bytes as they are, use `Kv.Namespace.get_with_metadata`. See `Kv.Namespace.get_many`.
 pub fn Kv.Namespace.get_many_with_metadata(ns: Kv.Namespace, keys: [str], options: Kv.GetOptions = .{}) -> Vec<Option<Kv.Entry>> needs { Kv } fails { Error } {
     Kv.get_many_with_metadata(ns.binding, [copy_of(key) for key in keys], options)?
 }

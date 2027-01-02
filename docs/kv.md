@@ -76,7 +76,8 @@ The results are in the order of the keys, and `.None` stands for a key without a
   times in the free plan, and 10,000 times in the paid one unless you set another limit. 100 keys count as one call, but you pay for each key, as with `get`.
 - A key that is a whole number below 2^32, such as `42`, takes a call of its own, because Cloudflare's runtime leaves it out of an answer for several keys. A key such as
   `note:42` doesn't.
-- The values come as text, with U+FFFD for bytes that aren't UTF-8. To get such bytes as they are, use `get_bytes` or `get_with_metadata`.
+- The values come as text, with U+FFFD for bytes that aren't UTF-8. To get such bytes as they are, use `get_bytes` or `get_with_metadata`. Keep them out of `get_many`: Cloudflare
+  refuses a call for several keys when one of the values isn't UTF-8, and this library then reads each of its keys, up to 100, in a call of its own.
 
 ## Listing
 
