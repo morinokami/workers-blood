@@ -26,6 +26,7 @@
   service take the whole struct
 - A service has a layer that calls JavaScript and one that works in memory for tests. "Adding a binding" in `docs/how-it-works.md` has the steps, also for one more function
 - Code in `README.md` and `docs/` is a copy of code in `examples/`, `templates/` or `test/fixtures/`, where it compiles and runs. Change both
+- `README.md` and `docs/` only say what holds and what to do about it. When and how something was tried, and with which version, goes into the commit message
 - This repository uses Vite+ with pnpm. What is for users says `npm` and `npx`, because those come with Node.js: the examples, the template, and the docs other than "Development" in
   `README.md` and `docs/how-it-works.md`
 - An error message begins in lower case, has no period at the end, and says what to do about it
