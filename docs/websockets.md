@@ -22,7 +22,7 @@ priv fn talk(socket: workers.WebSocket) needs { workers.WebSockets } fails { wor
 }
 ```
 
-`receive` waits for the next message, and returns `.None` when the client is gone. Your code has up to 30 more seconds then. When it is done, the connection
+`receive` waits for the next message, and returns `.None` when the client is gone. From then on, your code has up to 30 more seconds. When it is done, the connection
 closes with code 1000. When it fails, the client gets code 1011, and the log says why. A request that doesn't ask for a WebSocket fails with status 426.
 
 | Function                                              | What it does                                                                                                                                                           |
@@ -162,8 +162,8 @@ returns `.None`, or fails if it has a `timeout`.
 - The messages of one client are handled one after another. In a Durable Object, those of others can come in between while a handler waits for something other
   than storage.
 - When `on_websocket_message` or `on_websocket_close` fails, the log says why, and the connection stays as it is.
-- A message can have up to 32 MiB. A longer one ends the connection, and so does anything that isn't a proper WebSocket message. The client gets the code 1009 or 1002 then.
-  In the Worker, `closed()` has 1006 for both, and the reason.
+- A message can have up to 32 MiB. A longer one ends the connection, and the client gets the code 1009. Anything that isn't a proper WebSocket message ends it too, and the client
+  gets 1002. In the Worker, `closed()` has 1006 for both, and the reason.
 - To Cloudflare, a connection to a Worker is one request, and all of its messages share that request's
   [limit of CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). In a Durable Object, every message has the whole limit to itself.
 - A client that a Durable Object sends away while it handles something else hears the reason at once, but its `close` event can come some seconds later.

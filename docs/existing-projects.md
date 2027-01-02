@@ -71,8 +71,8 @@ A package can also have a program and a Worker. `init` doesn't help with that, s
 makes, in the folder with its `package.blood`. When others get your package from Git, put the Worker [next to it](#a-worker-next-to-your-program) instead: Blood doesn't fetch
 packages that depend on something in `node_modules`.
 
-The tools come first. This is for a folder without a `package.json`. If you have one, leave out the first line, and add `"type": "module"` and the two scripts to yours. JavaScript
-files that use `require` or `module.exports` have to end in `.cjs` then. If your `package.json` lists Vite or another framework, put the Worker
+The tools come first. This is for a folder without a `package.json`. If you have one, leave out the first line, and add `"type": "module"` and the two scripts to yours. Because of
+`"type": "module"`, JavaScript files that use `require` or `module.exports` have to end in `.cjs`. If your `package.json` lists Vite or another framework, put the Worker
 [next to your program](#a-worker-next-to-your-program) instead, because `cf` [would run the framework](limits.md#tools).
 
 ```bash
@@ -154,7 +154,7 @@ Some packages need something else:
 - When the code is in `src`, `worker.blood` goes there too, and in `watchDir`, `"src"` takes the place of `"main.blood"` and `"worker.blood"`. That also notices new files. `["."]`
   doesn't work, because every build writes into `build` and would start the next one.
 - When there is a `workspace.blood` further up, add the library to its `members`, with the path from there, such as `"app/node_modules/workers-blood/pkg/workers"`. In `watchDir`,
-  its name is `"../workspace.blood"` then.
+  `"../workspace.blood"` takes the place of `"workspace.blood"`.
 - In a workspace, only `workspace.blood` can have a `toolchain`. If `package.blood` has one, delete it there.
 - If `package.blood` limits its `caps`, they have to include `.Clock`.
 
@@ -168,8 +168,8 @@ npx workers-blood init worker
 
 This is how the two work together:
 
-- For a front end, `worker/wrangler.config.ts` names the folder that it is built into, as in `assetsDirectory: "../dist"`. The Worker gets
-  [the paths without a file](requests.md#static-files) then. Build the front end before the first `cf dev`, which doesn't start without this folder, and before every deployment.
+- For a front end, `worker/wrangler.config.ts` names the folder that it is built into, as in `assetsDirectory: "../dist"`. Only
+  [paths without a file](requests.md#static-files) reach the Worker. Build the front end before the first `cf dev`, which doesn't start without this folder, and before every deployment.
   When you build it again while `cf dev` runs, save a file of the Worker afterwards, or start `cf dev` again: it finds new files only when it builds the Worker. While you work on
   the front end with a server of its own, such as Vite's, that one has to pass on what is for the Worker: `server: { proxy: { "/api": "http://localhost:8787" } }` in Vite's
   configuration.

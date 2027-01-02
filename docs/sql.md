@@ -59,9 +59,12 @@ The tables come from files such as `migrations/0001_notes.sql`. `cf` runs those 
 npx cf d1 migrations apply 00000000000000000000000000000000 --local
 ```
 
-That is for the database on your computer, where the zeros are enough. **Without `--local`, it is the one on Cloudflare.** `npx cf d1 create --name notes` makes that one, and
-prints its ID as `uuid`. Before the first deployment, write this ID into the configuration, and run the files with it, once without `--local` and once with it: on your computer,
-the new ID stands for another database, which starts empty.
+That is for the database on your computer, where the zeros are enough. **Without `--local`, it is the one on Cloudflare.** Before the first deployment:
+
+1. `npx cf d1 create --name notes` makes the database on Cloudflare, and prints its ID as `uuid`.
+2. Write this ID into `cloudflare.config.ts` in place of the zeros.
+3. `npx cf d1 migrations apply <ID>` makes the tables there.
+4. `npx cf d1 migrations apply <ID> --local` makes them on your computer again, where the new ID stands for another database, which starts empty.
 
 A batch sends several statements at once, and either all of them count or none:
 

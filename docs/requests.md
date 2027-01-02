@@ -217,8 +217,8 @@ What a response contains is in its `body`, which has `json<T>()`, `text()` and `
 The option `cf` is for [settings of Cloudflare's network](https://developers.cloudflare.com/workers/runtime-apis/request/#the-cf-property-requestinitcfproperties), such as how long
 it keeps the response: `workers.fetch(.get(url), cf: .Object([("cacheTtl", .int(300))]))`.
 
-`workers.fetch` fails when there is no response at all. A response with status 500 is a response. When Cloudflare doesn't find the server, it answers with status 530 itself. In
-`cf dev`, `workers.fetch` fails then. If you don't read the body of a response, `response.body.cancel()` frees the memory that it takes. Without that, it stays there until the
+`workers.fetch` fails when there is no response at all. A response with status 500 is a response. When Cloudflare doesn't find the server, it answers with status 530 itself, while
+`workers.fetch` fails in `cf dev`. If you don't read the body of a response, `response.body.cancel()` frees the memory that it takes. Without that, it stays there until the
 handler is done.
 
 It follows redirects, except when it sends on the request of a client: then the client gets the redirect, as it would without the Worker in between.
@@ -251,19 +251,20 @@ of its own, after `build: { … },`:
 assetsDirectory: "public",
 ```
 
-The folder has to exist when the build starts, even if the build puts the files there. A `cf dev` that is running finds new files there only after its next build. Only paths
-without a file reach the Worker then. `cloudflare.config.ts` can change that:
+Only paths without a file reach the Worker. To have all requests reach it, change `cloudflare.config.ts`:
 
 ```ts
 env: { ASSETS: bindings.assets() },
 assets: { runWorkerFirst: true },
 ```
 
-Now all requests reach the Worker, and it passes on what it likes:
+The Worker then passes on what it likes:
 
 ```blood
         _ => workers.service_binding("ASSETS").fetch(req)?
 ```
+
+The folder has to exist when the build starts, even if the build puts the files there. A `cf dev` that is running finds new files there only after its next build.
 
 ## Where the client is
 

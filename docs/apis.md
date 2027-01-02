@@ -144,7 +144,7 @@ priv fn handle(req: workers.Request) -> workers.Response needs { http.App, worke
 }
 ```
 
-`main` has `workers.on_fetch { req => try handle(req) }` in place of `workers.http.on_fetch()` then. A [Durable Object](classes.md#durable-objects) gets an API the same
+For this, `main` has `workers.on_fetch { req => try handle(req) }` in place of `workers.http.on_fetch()`. A [Durable Object](classes.md#durable-objects) gets an API the same
 way: `object.on_fetch { req => try workers.http.answer(req) }`.
 
 ## Streamed responses

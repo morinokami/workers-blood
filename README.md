@@ -59,9 +59,10 @@ You need
   curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
   ```
 
-- Clang 16 or newer, and LLVM's linker for WebAssembly: `apt install clang lld`, or `brew install llvm lld`. Those of Ubuntu 22.04
-  are too old, and [apt.llvm.org](https://apt.llvm.org) has newer ones for it. On a Mac and on Linux with ARM, `blood test` needs
-  Clang 18 or newer, or Apple's 17, which comes with Xcode 16.3 and its Command Line Tools
+- Clang 16 or newer, and LLVM's linker for WebAssembly
+  - On Linux: `apt install clang lld`. Those of Ubuntu 22.04 are too old, and [apt.llvm.org](https://apt.llvm.org) has newer ones for it. With an ARM processor,
+    `blood test` needs Clang 18 or newer
+  - On a Mac: `brew install llvm lld`. `blood test` needs Clang 18 or newer, or Apple's 17, which comes with Xcode 16.3 and its Command Line Tools
 - [Node.js](https://nodejs.org) 24 or newer
 
 Then make a Worker, and run it:
@@ -74,9 +75,10 @@ npx workers-blood init my-worker
 cd my-worker && npm install && npm run dev
 ```
 
-The first build can take a minute, because it compiles the library too. After that, the Worker in `src/main.blood` is built again whenever you change
-it. When it has a mistake, the terminal shows Blood's message, above a long report of Wrangler's, and requests wait until you have repaired it.
-`blood test` runs the Worker's tests. `npx cf auth login` logs you in to Cloudflare, and `npm run deploy` puts the Worker there.
+- `npm run dev` runs the Worker in `src/main.blood`, and builds it again whenever you change it. The first build can take a minute, because it compiles the library too. When
+  the Worker has a mistake, the terminal shows Blood's message, above a long report of Wrangler's, and requests wait until you have repaired it.
+- `blood test` runs the Worker's tests.
+- `npx cf auth login` logs you in to Cloudflare, and `npm run deploy` puts the Worker there.
 
 To try the link shortener from the top of this page, put it into `src/main.blood`, and in `cloudflare.config.ts`, replace `env: {},` with the namespace that it uses:
 

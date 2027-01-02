@@ -10,7 +10,7 @@ The Worker's variables are environment variables. In `cloudflare.config.ts` they
 env: { GREETING: bindings.text("hi"), LIMITS: bindings.json({ size: 3 }) },
 ```
 
-`std.sys.Env.var("GREETING")` is `"hi"` then. A variable that isn't text in the configuration comes as JSON:
+With this, `std.sys.Env.var("GREETING")` is `"hi"`. A variable that isn't text in the configuration comes as JSON:
 
 ```blood
 @derive(Copy, std.Json)
@@ -25,22 +25,21 @@ priv fn limits() -> Limits needs { std.sys.Env } fails { std.json.Bad } {
 }
 ```
 
-Read variables in the handlers, and not in `main` before them. The build runs `main` too, to see which events it handles, and no variable is set then.
+Read variables in the handlers, and not in `main` before them. The build runs `main` too, without any variables, to see which events it handles.
 
-Secrets are environment variables too. This asks for the value of one, and stores it on Cloudflare, where the Worker has to be already:
+Secrets are environment variables too. Where the Worker runs decides how you set them:
 
-```bash
-npx cf workers secrets update RATES_KEY --worker my-worker --type secret_text
-```
+| Where                                           | How                                                                                                       |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| On your computer                                | In a file called `.dev.vars`, with a line such as `RATES_KEY=abc` for each                                |
+| On Cloudflare, with the first deployment        | `npx cf deploy --secrets-file <file>`, with JSON such as `{ "RATES_KEY": "abc" }` in the file             |
+| On Cloudflare, when the Worker is there already | `npx cf workers secrets update RATES_KEY --worker my-worker --type secret_text`, which asks for the value |
 
-On your computer they are in a file called `.dev.vars`, with a line such as `RATES_KEY=abc` for each, which doesn't belong in Git. `cf dev` reads it only when it starts.
-
-The configuration doesn't have to name the secrets. If it names one, with `RATES_KEY: bindings.secret()`, `cf dev` hands out only those that it names, and `cf deploy` fails while
-one of them isn't on Cloudflare. The [test server](testing.md#in-the-real-runtime) hands out a secret only when the configuration names it.
-
-A new Worker brings its secrets along: `npx cf deploy --secrets-file <file>` reads them from a file with JSON, such as `{ "RATES_KEY": "abc" }`. Later deployments keep them
-without the file. A file like `.dev.vars` works too, but there a `$` has to be `\$`, because `cf deploy` takes `$word` for a variable. And when your shell has a variable with
-the name of a secret, that one is uploaded instead, even if it is empty.
+- `.dev.vars` doesn't belong in Git. `cf dev` reads it only when it starts.
+- You need the file for `--secrets-file` only once, because later deployments keep the secrets. It can also have lines like those in `.dev.vars`. In such a line, a `$` has to be
+  `\$`, because `cf deploy` takes `$word` for a variable. And when your shell has a variable with the name of the secret, that one is uploaded instead, even if it is empty.
+- The configuration doesn't have to name the secrets. If it names one, with `RATES_KEY: bindings.secret()`, `cf dev` hands out only those that it names, and `cf deploy` fails
+  while one of them isn't on Cloudflare. The [test server](testing.md#in-the-real-runtime) hands out a secret only when the configuration names it.
 
 The program reads a secret like every variable:
 

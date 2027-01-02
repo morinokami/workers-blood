@@ -165,9 +165,9 @@ again in between, so such a test doesn't notice what should be in a step and isn
 
 - Parameters, the results of steps and the payloads of events can have 1 MiB each, as JSON. Put something larger into KV or R2, and hand on its key.
 - Steps come one after the other. Don't do one inside another.
-- An output can't have an integer past 2^53, and `set_output` fails then. Write such an integer as text. Everywhere else, 64-bit integers stay exact.
+- `set_output` fails when the output has an integer past 2^53. Write such an integer as text. Everywhere else, 64-bit integers stay exact.
 - An instance that starts within seconds of the first deployment can end with the error `Worker not found.` Start another one.
-- Cloudflare forgets an instance some days after its end, and its ID can be used again then. [Its
+- Cloudflare forgets an instance some days after its end. From then on, its ID can be used again. [Its
   limits](https://developers.cloudflare.com/workflows/reference/limits/) say when, and how many steps an instance can have.
 - `cf dev` runs workflows on your computer, and is less strict: it takes an event for an instance that is over, for example. It is stricter with
   `run.sleep_until`, which fails there when the function runs again after that time. An instance that sleeps while you stop `cf dev` doesn't wake up after the next start until

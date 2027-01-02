@@ -15,14 +15,14 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   it. `std.time.sleep` is fine.
 - Even so, requests, calls and reads of KV can [be on their way at once](concurrency.md). To limit how long a request takes, set the `timeout` option of
   `workers.fetch`.
-- **About eight responses can be open at a time** in one event, when they come from servers on Cloudflare's network, whose documentation doesn't mention it.
-  The next request waits until all of the body of one of them is there, and most of a large body only comes when somebody reads it. A WebSocket to such a
-  server counts for as long as it is open. What your other Workers and Durable Objects answer doesn't count.
+- **Read the body of each response, or `cancel()` it, before you send the next request.** About eight responses can be open at a time in one event, when they
+  come from servers on Cloudflare's network. The next request waits until all of the body of one of them is there, and most of a large body only comes when
+  somebody reads it. A WebSocket to such a server counts for as long as it is open. What your other Workers and Durable Objects answer doesn't count.
 - A Worker behind a service binding shares the eight with the event that calls it. In a Durable Object, all messages of one WebSocket share them, and so do all
   calls that come from one event.
-- So while a request waits for its response, this library reads ahead the bodies of other responses that your program hasn't used yet, up to 96 MB
-  in one event or one Durable Object. That is most of the memory that a Worker has for all its events. So read each body, or `cancel()` it, before you send the
-  next request.
+- While a request waits for its response, this library reads ahead the bodies of other responses that your program hasn't used yet, up to 96 MB in one event or
+  one Durable Object. That is most of the memory that a Worker has for all its events. Reading ahead can begin with the seventh request, because Cloudflare's
+  documentation doesn't mention the eight, and only promises [six](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
 - When these bodies are larger, or never end, the request that waits fails once nothing has come for 30 seconds. The `timeout` option sets another limit. You
   need it for streams of events, which never end but give something now and then, and next to what this library can't read ahead: WebSockets, bodies that your
   program has begun to read or has passed on, and those of another Worker that shares the eight.
@@ -53,7 +53,7 @@ What this library can't do, and what may surprise you. Cloudflare has [limits of
   after a few hundred calls inside each other, depending on the function, and later in a release build.
 - Don't let a handler wait for something that may never come: set the `timeout` of `workers.fetch`, `workers.connect`, `workers.connect_websocket` and `receive`.
   Calls of another Worker's methods have none. Cloudflare gives such a handler up at some point: a Worker's method half a minute after its caller has left, and a
-  schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Its memory stays taken even then. And until then, an
+  schedule, a batch of messages, an alarm, or a Durable Object that nobody else waits for, after 15 minutes. Even after that, its memory stays taken. And until then, an
   object can't sleep, and costs money.
 - What you attach to a WebSocket can have 16 KB, and what you store at a key of a Durable Object 8 MB. Cloudflare counts a small whole number as two or three
   bytes, but as nine once the same field of another object had a number like `0.5`, even long before and in another value. So a value that just fits can be

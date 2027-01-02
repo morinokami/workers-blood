@@ -128,6 +128,6 @@ at once. `cf dev` and `blood test` list it right away. A list that always has to
   without it, Cloudflare takes 60.
 - Cloudflare remembers for that long too that a key wasn't there. Whoever asks for it before it is written, for example before the handler of a queue has stored a result, can go
   on getting nothing for a minute. `cf dev` and `blood test` find it at once.
-- Metadata is at most 1024 bytes of JSON. It can't have an integer past 2^53, which JavaScript would round. `put` fails then. Write such an integer as text.
+- `put` fails when the metadata is more than 1024 bytes of JSON, or has an integer past 2^53, which JavaScript would round. Write such an integer as text.
 - In a test, `workers.Memory` has every namespace, and each starts empty. Nothing expires there, because its clock stands still. To see what happens when a key is gone, bring a
   clock that you can move, as in [the test of `is_stale`](r2.md#testing).

@@ -45,7 +45,7 @@ pub fn main() {
   [several things at once](concurrency.md), there are functions such as `start_get`.
 - **There is no `env` and no `ctx`.** A binding is a constant that every function can use, and `needs` says which services a function uses.
 - **Options stand at the end of the call**, by their names. One that is an `Option`, such as `ttl`, takes a `.Some(…)`. Any other, such as `status`, takes the value itself.
-- **What can be missing is an `Option`**, and not `null` or `undefined`. `??` says what to do then.
+- **What can be missing is an `Option`**, and not `null` or `undefined`. `??` says what to do when it is missing.
 - **Times have types.** `std.time.seconds(60)` is a `std.time.Duration`, and a point in time is a `std.time.Timestamp`.
 - **JSON has a type.** `get_json<Note>` fails when there is something else.
 - **Nothing stays in memory** from one event to the next. What is worth keeping can [stay in JavaScript](javascript.md#keeping-something-between-events).
