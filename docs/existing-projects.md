@@ -219,3 +219,6 @@ They are in `node_modules/workers-blood/docs`, and `node_modules/workers-blood/R
 ```
 
 When the Worker is in `worker`, both paths start with `worker/`.
+
+An `AGENTS.md` from an older `init` sends agents to the pages on GitHub, which can be for a newer version than yours. Put the two lines in place of the sentence with
+`github.com/morinokami/workers-blood/tree/main/docs`.
