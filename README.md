@@ -123,6 +123,7 @@ The names are those of Cloudflare's JavaScript API in Blood's spelling. If you k
 
 More pages: [existing projects](docs/existing-projects.md), [testing](docs/testing.md), [deploying](docs/deploying.md), [limits](docs/limits.md), and
 [how it works](docs/how-it-works.md). In a project, `blood map --sig 'workers.Kv.*'` lists what there is, and `blood show --docs workers.Kv.Namespace.put` explains one of them.
+`node_modules/workers-blood/docs` has these pages for the version that is installed, also for [coding agents](docs/existing-projects.md#an-agentsmd-or-a-claudemd).
 
 ## Examples
 

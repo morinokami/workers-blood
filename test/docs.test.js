@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "vite-plus/test";
@@ -112,6 +113,30 @@ test("links to headings that exist", () => {
   );
   assert.deepEqual(
     broken.map(({ link }) => link),
+    [],
+  );
+});
+
+test("leads only to what is in npm's package", () => {
+  // Agents read the pages there, in `node_modules`.
+  const { status, stdout, stderr } = spawnSync("npm", ["pack", "--dry-run", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(status, 0, stderr);
+  /** @type {[{ files: { path: string }[] }]} */
+  const [{ files: packed }] = JSON.parse(stdout);
+  const isMissing = (/** @type {string} */ target) =>
+    !packed.some((file) => `${file.path}/`.startsWith(`${target}/`));
+  const named = [...pages, "templates/default/AGENTS.md"].flatMap((page) =>
+    Array.from(
+      read(page).matchAll(/node_modules\/workers-blood\/([\w./-]+)/g),
+      ([link, target]) => ({ link: `${page}: ${link}`, target }),
+    ),
+  );
+  assert.ok(named.some(({ target }) => target.startsWith("docs/")));
+  assert.deepEqual(
+    [...links, ...named].filter(({ target }) => isMissing(target)).map(({ link }) => link),
     [],
   );
 });

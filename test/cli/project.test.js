@@ -196,7 +196,12 @@ beforeAll(() => {
   const paths = files.map((/** @type {{ path: string }} */ file) => file.path);
   for (const needed of ["templates/default/gitignore", "pkg/workers/host.c"])
     assert.ok(paths.includes(needed), needed);
-  assert.ok(!paths.some((/** @type {string} */ file) => /test/.test(file)), paths.join("\n"));
+  // A page and an example can be about tests. Those of the library stay here.
+  const tests = paths.filter((/** @type {string} */ file) => /^(?!docs|examples).*test/.test(file));
+  assert.deepEqual(tests, []);
+  // `files` in package.json goes before .gitignore, and whoever runs an example has its build there, and maybe a secret.
+  const ignored = run("git", ["check-ignore", ...paths], { cwd: ROOT });
+  assert.equal(ignored.status, 1, ignored.stdout + ignored.stderr);
   library = path.join(FOLDER, filename);
   init(PROJECT);
   addTools(PROJECT, PROJECT);

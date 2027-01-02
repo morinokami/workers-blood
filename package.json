@@ -24,7 +24,10 @@
     "src",
     "pkg",
     "!pkg/**/*_tests.blood",
-    "templates"
+    "templates",
+    "docs/*.md",
+    "examples/*/*.config.ts",
+    "examples/*/{migrations,public,src}/**"
   ],
   "type": "module",
   "exports": {

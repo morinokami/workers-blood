@@ -50,6 +50,8 @@
 - `templates/default` and `test/fixtures/{existing,monorepo,project,same-package}` are projects of their own. Neither `vp run check` nor `blood test` sees their Blood code, but
   `test/cli/project.test.js` does. That takes three minutes. For a change in the template, `-t "own tests|in workerd"` is enough
 - `templates/default/AGENTS.md` is for the projects that `workers-blood init` makes, and not for this repository
+- `docs/*.md` and the code in `examples` are in npm's package too, because agents read them in `node_modules`. `files` in `package.json` goes before `.gitignore`, so name there what
+  belongs in the package, and not a folder in which somebody can have a build or a `.dev.vars`
 - Write `pub` or `priv` in front of every function, type and constant, also in the examples and the docs. What has neither is public today, and a later Blood will
   hide it. `test/fixtures/compat` does without, because it stands for the programs of others, and so do the operations of services and layers. In a service, `priv`
   seals an operation: nobody else can call it then, or write a layer for it

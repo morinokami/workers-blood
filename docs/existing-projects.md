@@ -5,6 +5,7 @@
 - A program in Blood. The Worker can be [a package next to it](#a-worker-next-to-your-program), or a part of [the same package](#a-worker-in-the-same-package).
 - [A front end, or a Worker in JavaScript](#a-front-end-or-a-worker-in-javascript).
 - [A Worker with a `wrangler.jsonc`](#a-project-with-wranglerjsonc).
+- [An `AGENTS.md` or a `CLAUDE.md`](#an-agentsmd-or-a-claudemd) for coding agents.
 
 Not all code can run in a Worker. There are no files, processes or threads, and nothing stays in memory from one event to the next. The page about [limits](limits.md) says more.
 The library also needs Blood 0.0.30, and all packages of a workspace are compiled by the same version. So yours have to work with this one.
@@ -206,3 +207,15 @@ The commands are `npx wrangler dev` and `npx wrangler deploy`, and the bindings 
   for another database, which starts empty.
 - To keep the data on your computer, run `mkdir -p .cloudflare && cp -r .wrangler/state .cloudflare/` before the first `cf dev`.
 - Delete `wrangler.jsonc`, so that nobody changes only one of the two.
+
+## An `AGENTS.md` or a `CLAUDE.md`
+
+The `AGENTS.md` that `init` writes sends coding agents to these pages in `node_modules`, where they match the version that is installed. Without `init`, there is no such file, and an
+agent that starts at the top of your project can miss the one in `worker`. So add this to the file that your agents read:
+
+```markdown
+The Worker is written in Blood with the library workers-blood. Before you write code for it, read the library's pages about what you need.
+They are in `node_modules/workers-blood/docs`, and `node_modules/workers-blood/README.md` lists them.
+```
+
+When the Worker is in `worker`, both paths start with `worker/`.
