@@ -169,6 +169,11 @@ layer LaterKv: workers.Kv needs { workers.Kv } {
     ..
 }
 
+layer LaterWorkflows: workers.Workflows needs { workers.Workflows } {
+    fn attempt(_run: str) -> u64 { 4 }
+    ..
+}
+
 // Matches with every variant of what a program can get.
 
 fn name_of(to: workers.Fetcher) -> str {
@@ -443,13 +448,16 @@ test "with layers of its own" {
 }
 
 test "with operations that came later" {
-    // `NoKv` and `NoFetch` are from before them, so what they do comes from the service.
+    // `NoKv`, `NoFetch` and `NoWorkflows` are from before them, so what they do comes from the service.
+    let run = a_run()
     provide { workers.Memory } {
-        provide { NoKv, NoFetch } {
+        provide { NoKv, NoFetch, NoWorkflows } {
             assert NOTES.get_many(["a", "b"])? == [.None, .None] && NOTES.get_many_with_metadata(["a"])? == [.None]
             assert NOTES.start_get("a").wait()? == .None && SHOP.start_call<str>("open").wait()? == "SHOP open"
             assert (try SHOP.start_fetch(.get("/")).wait()) is .Err(workers.Error { name: "Refused", status: 503, .. })
+            assert run.do("a") { Result<u64, str>.Ok(run.attempt()) }? == 0
         }
+        provide { LaterWorkflows } { assert run.do("a") { Result<u64, str>.Ok(run.attempt()) }? == 4 }
     }
     provide { NoKv, LaterKv } {
         assert NOTES.get_many(["a"])? == [.Some("a")] && NOTES.get("a")? == .None

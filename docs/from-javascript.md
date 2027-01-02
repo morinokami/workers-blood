@@ -218,6 +218,7 @@ pub fn main() {
 | `await step.do("charge", { timeout: "1 minute" }, …)`                        | `run.do("charge", timeout: std.time.seconds(60)) { try charge(order) }?`                       |
 | `await step.do("charge", { retries: { limit: 3, delay: "10 seconds" } }, …)` | `run.do("charge", retries: 3, retry_delay: std.time.seconds(10)) { try charge(order) }?`       |
 | `await step.do("thank", …)`, which returns nothing                           | `run.command("thank") { try thank(receipt) }?`                                                 |
+| `ctx.attempt`, in the callback of `step.do`                                  | `run.attempt()`                                                                                |
 | `await step.sleep("a minute", "1 minute")`                                   | `run.sleep("a minute", std.time.seconds(60))?`                                                 |
 | `(await step.waitForEvent("the money", { type: "paid" })).payload`           | `run.wait_for_event<bool>("the money", type: "paid")?`                                         |
 | `throw new NonRetryableError(…)`                                             | `fail workers.Error.non_retryable("there is no receipt")`                                      |

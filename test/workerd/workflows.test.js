@@ -128,6 +128,23 @@ test("tries a step again until it works", async (t) => {
   assert.equal(await run.status(), 'State.Complete "attempt 3"');
 });
 
+test("counts the attempts at a step, and goes on with that after a pause", async (t) => {
+  const run = await start(t, "counts", { nap: 1000 });
+  await run.untilNoted("attempt 2");
+  assert.equal(await run.tell("pause"), "ok");
+  await run.until("State.Paused");
+  assert.equal(await run.tell("resume"), "ok");
+  await run.until("State.Complete");
+  const again = ["before: 0", "attempt 3", "attempt 4", "another step: 1", "after: 0"];
+  assert.deepEqual(await run.notes(), ["before: 0", "attempt 1", "attempt 2", ...again]);
+});
+
+test("counts an attempt whose time was over before it began", async (t) => {
+  const run = await start(t, "counts on");
+  await run.until("State.Complete");
+  assert.deepEqual(await run.notes(), ["attempt 1", "attempt 3"]);
+});
+
 test("waits longer before every retry when it is told to", async (t) => {
   const run = await start(t, "tries patiently");
   await run.until("State.Complete");

@@ -5,6 +5,7 @@ import { hasBigInt, json } from "../json.js";
 import { Turns } from "../turns.js";
 
 /** @typedef {import("cloudflare:workers").WorkflowStep} WorkflowStep */
+/** @typedef {import("cloudflare:workers").WorkflowStepContext} WorkflowStepContext */
 
 /** How the text of an `Error.non_retryable` in `pkg/workers/workflows.blood` begins. */
 const NON_RETRYABLE = /^NonRetryableError: /;
@@ -37,6 +38,8 @@ class RunEvent extends Event {
   signal = this.#stop.signal;
   /** @type {unknown} */
   output;
+  /** Which attempt at a step Blood is making, as the engine counts them, or 0 outside of a step. */
+  attempt = 0;
 
   /**
    * @param {import("../event.js").Scope} scope
@@ -150,15 +153,15 @@ class Step {
   #asked = 0;
 
   /**
-   * @param {Event} event
-   * @param {(attempt: () => Promise<any>) => Promise<unknown>} start
+   * @param {RunEvent} event
+   * @param {(attempt: (ctx: WorkflowStepContext) => Promise<any>) => Promise<unknown>} start
    */
   constructor(event, start) {
     this.#event = event;
     this.#turns = new Turns((attempt) =>
-      start(() => {
+      start((ctx) => {
         this.#hurry();
-        return attempt(++this.#asked);
+        return attempt(++this.#asked, ctx.attempt);
       }).finally(() => this.#hurry()),
     );
   }
@@ -167,8 +170,13 @@ class Step {
   async next() {
     // Whatever interrupted the last attempt came too late to do so.
     this.#event.interrupt();
+    this.#event.attempt = 0;
     while (await this.#turns.next()) {
-      if (this.#turns.args[0] === this.#asked) return undefined;
+      const [asked, attempt] = this.#turns.args;
+      if (asked === this.#asked) {
+        this.#event.attempt = attempt;
+        return undefined;
+      }
       this.#turns.fail(new Error("the engine has asked for another attempt since"));
     }
     return json(this.#turns.value) ?? "null";

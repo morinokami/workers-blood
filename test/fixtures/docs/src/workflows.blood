@@ -30,6 +30,14 @@ priv fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams
     response.body.text()?
 }
 
+/// What a euro costs.
+priv fn rate(run: workers.Workflow.Run) -> str needs { workers.Live } fails { workers.Error } {
+    let server = if run.attempt() <= 3 { "https://rates.example.com" } else { "https://backup.example.com" }
+    let response = workers.fetch(.get("$server/euro"))?
+    if !response.is_ok() { fail workers.Error { message: "$server answered ${response.status}" } }
+    response.body.text()?
+}
+
 /// Whether the address was confirmed within a day.
 priv fn confirmed(run: workers.Workflow.Run) -> bool needs { workers.Workflows } fails { workers.Error } {
     match try run.wait_for_event<bool>("the confirmation", type: "confirmed", timeout: std.time.seconds(24 * 60 * 60)) {
@@ -106,6 +114,25 @@ test "tells the time" {
         SIGNUPS.create(std.json.Value.Null)?
         tell_time(workers.Workflows.Memory.created(SIGNUPS)[0])?
         assert [mail.text.clone() for mail in workers.Email.Memory.sent(MAIL)] == [.Some("1970-01-01T00:00:00Z")]
+    }
+}
+
+/// Only knows the rate on the second server.
+priv layer Rates: workers.Fetch {
+    fn fetch(_to: workers.Fetcher, request: workers.Request, _options: workers.FetchOptions) -> workers.Response fails { workers.Error } {
+        if request.url == "https://backup.example.com/euro" { .text("1.17") } else { .empty(503) }
+    }
+}
+
+test "asks another server after three failures" {
+    provide { workers.Memory } {
+        provide { Rates } {
+            let run = workers.Workflow.Run { id: "1", payload: "{}" }
+            assert run.do("rate") { try rate(run) }? == "1.17"
+            assert (try run.do("rate", retries: 2) { try rate(run) }) == .Err(workers.Error {
+                message: "https://rates.example.com answered 503",
+            })
+        }
     }
 }
 

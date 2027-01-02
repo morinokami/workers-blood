@@ -129,6 +129,22 @@ priv fn perform(run: workers.Workflow.Run) needs { workers.Live } fails { worker
             let n = run.do("flaky", retries: 2, retry_delay: SOON, backoff: .Constant) { try flaky(run) }?
             run.set_output("attempt $n")?
         }
+        "counts" => {
+            note(run, "before: ${run.attempt()}")?
+            run.command("works", retries: 3, retry_delay: std.time.millis(params.nap), backoff: .Constant) { try {
+                note(run, "attempt ${run.attempt()}")?
+                if run.attempt() < 4 { fails("not yet")? }
+            } }?
+            run.command("works") { try note(run, "another step: ${run.attempt()}") }?
+            note(run, "after: ${run.attempt()}")?
+        }
+        "counts on" => {
+            run.command("slow", retry_delay: SOON, timeout: std.time.millis(500)) { try {
+                // This goes on until the engine has asked for a third attempt.
+                if run.attempt() == 1 { for _ in 0..2 { std.time.sleep(std.time.seconds(20)); note(run, "this gets lost") ?? () } }
+                note(run, "attempt ${run.attempt()}")?
+            } }?
+        }
         "tries patiently" => {
             for backoff in [workers.Workflow.Backoff.Constant, .Linear] {
                 let options = workers.Workflow.StepOptions { retries: 2, retry_delay: std.time.millis(600), backoff }

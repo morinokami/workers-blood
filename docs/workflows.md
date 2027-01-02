@@ -100,6 +100,21 @@ priv fn charge(card: str, id: str) -> str needs { workers.Fetch, workers.Streams
 `workers.Error.non_retryable` ends the step without another attempt. Whatever a step fails with, the workflow only gets the text of it. When it has to decide by
 the reason, let the step return the reason as its result.
 
+In a step, `run.attempt()` is the number of the attempt, beginning with 1. Within `run.do("rate") { try rate(run) }`, this function asks another server after three
+failures:
+
+```blood
+/// What a euro costs.
+priv fn rate(run: workers.Workflow.Run) -> str needs { workers.Live } fails { workers.Error } {
+    let server = if run.attempt() <= 3 { "https://rates.example.com" } else { "https://backup.example.com" }
+    let response = workers.fetch(.get("$server/euro"))?
+    if !response.is_ok() { fail workers.Error { message: "$server answered ${response.status}" } }
+    response.body.text()?
+}
+```
+
+Compare the number with `<=` or `>`, and not with `==`: it can skip one, when an attempt takes much longer than its `timeout`.
+
 ## Waiting for an event
 
 `run.wait_for_event` waits until somebody sends the instance an event of this type, for 24 hours unless `timeout` says otherwise. When none comes in time, it fails with a

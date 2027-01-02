@@ -112,6 +112,17 @@ test "tries a step again, but not for ever" {
     }
 }
 
+test "counts the attempts at a step" {
+    provide { workers.Memory } {
+        let run = workers.Workflow.Run { id: "x", payload: "null" }
+        let calls: i64 = 0
+        assert run.do("works") { Result<u64, str>.Ok(run.attempt()) }? == 1
+        assert run.do("works") { try { let _ = work_at_call(3, mut calls)?; run.attempt() } }? == 3
+        assert (try run.command("fails") { Result<(), u64>.Err(run.attempt()) }) == .Err(workers.Error { message: "6" })
+        assert run.attempt() == 0
+    }
+}
+
 test "delivers each event once, by its type and in order" {
     provide { workers.Memory } {
         let instance = ORDERS.create("")?

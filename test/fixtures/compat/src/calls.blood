@@ -432,6 +432,7 @@ fn short_workflow(run: workers.Workflow.Run, name: str, retries: u64) needs { wo
     let tea: Tea = run.params<Tea>()?
     let again: Tea = run.do(name) { Result<Tea, workers.Error>.Ok(tea.clone()) }?
     let _: Tea = run.do(name, retries: retries) { Result<Tea, workers.Error>.Ok(again.clone()) }?
+    let _: u64 = run.attempt()
     let _: Tea = run.wait_for_event<Tea>(name, type: "paid")?
     let _: [workers.Workflow.Instance; 2] = [compat.SIGNUPS.create(tea)?, compat.SIGNUPS.get(name)]
     run.set_output(tea)?

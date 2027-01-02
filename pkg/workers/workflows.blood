@@ -19,6 +19,8 @@ pub shareable service Workflows {
     fn sleep_until(run: str, name: str, at: std.time.Timestamp) fails { Error }
     fn wait_for_event(run: str, name: str, options: Workflow.EventOptions) -> str fails { Error }
     fn set_output(run: str, output: str) fails { Error }
+    /// Which attempt at a step is being made, or 0 outside of a step. A layer that doesn't count them can leave this out.
+    fn attempt(_run: str) -> u64 { 0 }
 }
 
 /// Defines the workflow `name`, which `workers.workflow` finds by this name. The Worker's configuration has to name it
@@ -137,6 +139,15 @@ pub fn Workflow.Run.command<O: Outcome>(
         }
     }?
 }
+
+/// The number of the attempt that is being made, in the `work` of `do` or `command`: 1 the first time, 2 at the first
+/// retry and so on. Outside of a step, this is 0.
+///
+///     let server = if run.attempt() <= 3 { "https://rates.example.com" } else { "https://backup.example.com" }
+///
+/// It is Cloudflare that counts, and it goes on after a pause. It can skip a number, when an attempt took so long that
+/// the time of the next one was over too.
+pub fn Workflow.Run.attempt(run: Workflow.Run) -> u64 needs { Workflows } { Workflows.attempt(run.id) }
 
 /// What a step fails with when there is no point in trying it again.
 ///
@@ -363,6 +374,7 @@ pub layer Workflows.Live: Workflows needs { Js } {
     }
 
     fn set_output(_run: str, output: str) fails { Error } { tell(EVENT, "setOutput", args().json(output))? }
+    fn attempt(_run: str) -> u64 { EVENT.get_json<u64>("attempt") ?? 0 }
 }
 
 /// Calls a function of `src/runtime/bindings/workflows.js`.
@@ -422,6 +434,8 @@ priv struct Workflows.Stored {
 /// waits for it. No result is kept: a function that is called once more does all its steps again.
 pub layer Workflows.Memory: Workflows, Workflows.TestControl {
     let all: Shared<Mutex<Vec<Workflows.Stored>>> = Shared.new_mutex([])
+    /// The attempt that is being made, by the ID of the instance.
+    let attempts: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex(Map.new())
 
     fn create(binding: str, params: str, options: Workflow.CreateOptions) -> str fails { Error } {
         Shared.with_mutex(all) { mut all =>
@@ -466,9 +480,13 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
         }
     }
 
-    fn step(_run: str, _name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error } {
+    fn step(run: str, _name: str, options: Workflow.StepOptions, work: () -> Result<str, str>) -> str fails { Error } {
         let retries = options.retries
+        let attempt: u64 = 0
+        defer { Shared.with_mutex(attempts) { mut all => let _ = all.remove(run) } }
         loop {
+            attempt += 1
+            Shared.with_mutex(attempts) { mut all => all.insert(run.clone(), attempt) }
             match work() {
                 .Ok(result) => return result
                 .Err(why) => {
@@ -479,6 +497,8 @@ pub layer Workflows.Memory: Workflows, Workflows.TestControl {
             }
         }
     }
+
+    fn attempt(run: str) -> u64 { Shared.with_mutex(attempts) { mut all => all.get_str(run) ?? 0 } }
 
     fn sleep(_run: str, _name: str, _duration: std.time.Duration) fails { Error } {}
     fn sleep_until(_run: str, _name: str, _at: std.time.Timestamp) fails { Error } {}
